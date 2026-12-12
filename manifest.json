@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.1.1.0",
+        "changelog": "New episodes: single episodes, seasons and multi-season packs are all taken when they hold a missing episode. A release that shares episodes with the library is added next to it; Jellyfin shows the shared episodes as versions of one episode. Only the season's own release, re-released with more episodes, still replaces the old torrent in place.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.1.1.0/Torr2Jelly_1.1.1.0.zip",
+        "checksum": "8321a853fcfed1e1caae25ed727e944a",
+        "timestamp": "2026-12-12T20:05:11Z"
+      },
+      {
         "version": "1.1.0.1",
         "changelog": "New episodes: a scheduled task (every 3 hours) checks the library's series against TMDb and adds episodes that have aired once a tracker has them, under the usual tracker and freeleech rules. A season re-released with more episodes replaces the old torrent in place, so episode files keep their names and watched state. Releases that only partly overlap what is there are refused. New section on the admin page: switches, per-series status, per-series watch checkbox, Check now. Optional: fill series placeholders automatically. Trending Add can optionally take releases without ids when title and year match exactly (off by default).",
         "targetAbi": "10.9.0.0",

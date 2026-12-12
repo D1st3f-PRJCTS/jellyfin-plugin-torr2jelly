@@ -9,12 +9,12 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
-        "version": "1.1.0.0",
+        "version": "1.1.0.1",
         "changelog": "New episodes: a scheduled task (every 3 hours) checks the library's series against TMDb and adds episodes that have aired once a tracker has them, under the usual tracker and freeleech rules. A season re-released with more episodes replaces the old torrent in place, so episode files keep their names and watched state. Releases that only partly overlap what is there are refused. New section on the admin page: switches, per-series status, per-series watch checkbox, Check now. Optional: fill series placeholders automatically. Trending Add can optionally take releases without ids when title and year match exactly (off by default).",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.1.0.0/Torr2Jelly_1.1.0.0.zip",
-        "checksum": "2b00a9ba3dba67086edb3c1fa56c2263",
-        "timestamp": "2026-12-12T14:24:50Z"
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.1.0.1/Torr2Jelly_1.1.0.1.zip",
+        "checksum": "be4ffed4f5eef2c0a6d89a6fad922a38",
+        "timestamp": "2026-12-12T14:32:32Z"
       },
       {
         "version": "1.0.25.0",

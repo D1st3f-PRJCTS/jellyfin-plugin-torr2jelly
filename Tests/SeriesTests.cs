@@ -109,20 +109,49 @@ public static class SeriesTests
             check(f.Downloads == 0, "a release whose name shows no new episode is not fetched");
         }
 
-        // ---- partial overlap would show episodes twice; a single new episode beside the old torrent is fine
+        // ---- a release that overlaps what is there is added next to it: shared episodes become second versions
         using (var f = new SeriesFixture())
         {
             var old = await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
             f.Air(2, 3);
-            f.Offer("B", "Show S02 other 1080p UKR", 2, 2, 3);
-            await f.Service.RunAsync(false, null, default);
-            check(f.Uploads == 0 && f.Strm().Count == 2, "a release that overlaps without containing the old one is refused");
-            f.Offers.Clear();
-            var single = f.Offer("C", "Show S02E03 1080p UKR", 2, 3, 3);
-            await f.Service.RunAsync(true, null, default);
+            var other = f.Offer("B", "Show S02 other 1080p UKR", 2, 2, 3);
+            var report = await f.Service.RunAsync(false, null, default);
             var strm = f.Strm();
-            check(strm.Count == 3 && strm.Values.Count(h => h == old) == 2 && strm.Values.Count(h => h == single) == 1 && f.Server.ContainsKey(old),
-                "a torrent with only the new episode is added next to the old one");
+            check(report.Added == 1 && strm.Count == 4 && strm.Values.Count(h => h == old) == 2 && strm.Values.Count(h => h == other) == 2 && f.Server.ContainsKey(old),
+                "a release that partly overlaps is added; the old torrent stays");
+            check(strm.Keys.Count(k => k.Contains("S02E02")) == 2 && strm.Keys.Count(k => k.Contains('[')) == 1,
+                "the shared episode becomes a second version of the same episode");
+            f.Offers.Clear();
+            f.Air(2, 4);
+            var single = f.Offer("C", "Show S02E04 1080p UKR", 2, 4, 4);
+            await f.Service.RunAsync(true, null, default);
+            check(f.Strm().Count == 5 && f.Strm().Values.Count(h => h == single) == 1, "a torrent with only the new episode is added next to the others");
+        }
+
+        // ---- another release that contains everything is a second version, not a replacement
+        using (var f = new SeriesFixture())
+        {
+            var old = await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            var other = f.Offer("B", "Show S02E01-03 720p ENG", 2, 1, 3);
+            await f.Service.RunAsync(false, null, default);
+            var strm = f.Strm();
+            check(strm.Count == 5 && strm.Values.Count(h => h == old) == 2 && strm.Values.Count(h => h == other) == 3 && f.Server.ContainsKey(old),
+                "only the season's own release is replaced; another one is added as versions");
+        }
+
+        // ---- a pack of seasons that holds the missing episodes is taken
+        using (var f = new SeriesFixture())
+        {
+            var first = await f.Have("A", "Show S01 1080p UKR", 1, 1, 8);
+            f.Air(2, 2);
+            var pack = f.OfferPack("P", "Show S01-S02 1080p UKR", (1, 1, 8), (2, 1, 2));
+            var report = await f.Service.RunAsync(false, null, default);
+            var strm = f.Strm();
+            var state = f.Service.Status().Single();
+            check(report.Added == 2 && state.LastAdded == "S02E01, S02E02" && state.Missing.Count == 0, "a multi-season pack supplies the new season");
+            check(strm.Count == 18 && strm.Values.Count(h => h == first) == 8 && strm.Values.Count(h => h == pack) == 10 && f.Server.ContainsKey(first),
+                "the pack's copy of the old season is added as versions, the old season stays");
         }
 
         // ---- identity: wrong id never, no id only with the exact title
@@ -137,7 +166,7 @@ public static class SeriesTests
             f.Offers.Clear();
             var exact = f.Offer("D", "Шоу / Show (Сезон 2, серії 1-3 з 8) 1080p Ukr", 2, 1, 3, tvdb: null);
             await f.Service.RunAsync(true, null, default);
-            check(f.Strm().Values.All(h => h == exact) && f.Strm().Count == 3, "a tracker without ids is trusted on the exact title");
+            check(f.Strm().Values.Count(h => h == exact) == 3 && f.Strm().Count == 5, "a tracker without ids is trusted on the exact title");
         }
 
         // ---- the search's own rules still apply
@@ -442,17 +471,32 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
 
     public IEnumerable<string> AllStrmText() => Directory.GetFiles(SeriesDir, "*.strm", SearchOption.AllDirectories).Select(File.ReadAllText);
 
-    private static byte[] Build(string seed, string title, int season, int from, int to)
+    private static byte[] Build(string seed, string title, int season, int from, int to) => Build(seed, (season, from, to));
+
+    private static byte[] Build(string seed, params (int Season, int From, int To)[] parts)
     {
         var name = "Show." + seed;
         var files = new StringBuilder();
-        for (var e = from; e <= to; e++)
+        foreach (var (season, from, to) in parts)
         {
-            var file = $"Show.S{season:D2}E{e:D2}.mkv";
-            files.Append("d6:lengthi").Append(1000 + e).Append("e4:pathl").Append(file.Length).Append(':').Append(file).Append("ee");
+            for (var e = from; e <= to; e++)
+            {
+                var file = $"Show.S{season:D2}E{e:D2}.mkv";
+                files.Append("d6:lengthi").Append(1000 + e).Append("e4:pathl").Append(file.Length).Append(':').Append(file).Append("ee");
+            }
         }
 
         return Encoding.UTF8.GetBytes("d4:infod5:filesl" + files + "e4:name" + name.Length + ":" + name + "ee");
+    }
+
+    /// <summary>A release of several seasons the indexer returns. Returns its hash.</summary>
+    public string OfferPack(string seed, string title, params (int Season, int From, int To)[] parts)
+    {
+        var bytes = Build(seed, parts);
+        var hash = TorrentMetadata.Read(bytes)!.Hash;
+        _torrents[seed] = bytes;
+        Offers.Add(new { title, size = 1000, seeders = 5, protocol = "torrent", indexer = "Test", infoHash = hash, downloadUrl = "http://indexer.test/download/" + seed, tvdbId = (int?)77, indexerFlags = new[] { "freeleech" } });
+        return hash;
     }
 
     private string Put(string seed, string title, int season, int from, int to, out byte[] bytes)

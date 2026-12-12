@@ -47,10 +47,12 @@ public sealed class EpisodesRunReport
 /// says has aired it searches the trackers (same rules as every search: tracker rules, freeleech), reads the candidate
 /// .torrent to see which episodes are really inside, and adds it to the series folder.
 ///
-/// Ukrainian trackers re-release a season under the same topic with one more episode each week, and the old torrent
-/// stops being tracked. So a new torrent that contains everything an old one of that series has replaces it: the
-/// episode files keep their names (and with them the Jellyfin items and watched state) and the old torrent leaves
-/// TorrServer. A torrent that only partly overlaps what is there is not taken: it would show episodes twice.
+/// Single episodes, seasons and multi-season packs are all candidates: what counts is that the .torrent holds an
+/// episode the library lacks. Ukrainian trackers re-release a season under the same topic with one more episode each
+/// week, and the old torrent stops being tracked: a new torrent of the same release (same name, other counters) that
+/// contains everything the old one has replaces it in place, so the episode files keep their names (and with them the
+/// Jellyfin items and watched state). Every other release is added next to what is there; episodes it shares with the
+/// library become second versions, which Jellyfin groups under the episode.
 /// </summary>
 public sealed class NewEpisodesService
 {
@@ -348,16 +350,17 @@ public sealed class NewEpisodesService
         // The releases the season's episodes come from now, by name: a release with the same name and other counters
         // is the tracker's updated copy of it.
         var owners = real.Where(f => f.Season == season).Select(f => f.Hash!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var allOwners = real.Select(f => f.Hash!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var ownerKeys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var owner in owners)
+        var keyOf = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var owner in real.Select(f => f.Hash!).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var playing = await _torr.GetTorrentAsync(owner, ct);
             if (!string.IsNullOrWhiteSpace(playing?.Title))
             {
-                ownerKeys.Add(SeasonTag.ReleaseKey(playing.Title));
+                keyOf[owner] = SeasonTag.ReleaseKey(playing.Title);
             }
         }
+
+        var ownerKeys = owners.Where(keyOf.ContainsKey).Select(o => keyOf[o]).ToHashSet(StringComparer.Ordinal);
 
         var haveLast = real.Where(f => f.Season == season).Select(f => f.LastEpisode).DefaultIfEmpty(0).Max();
         var phrases = titles.Select(t => SearchTitles.Tokenize(t)).Where(words => words.Length > 0).ToList();
@@ -468,13 +471,14 @@ public sealed class NewEpisodesService
                 continue;
             }
 
-            // Old torrents this one fully contains are replaced. Anything else it overlaps would show twice.
-            var superseded = byOwner.Where(o => o.Value.Count > 0 && o.Value.IsSubsetOf(inside)).Select(o => o.Key).ToList();
-            var kept = byOwner.Where(o => !superseded.Contains(o.Key, StringComparer.OrdinalIgnoreCase)).SelectMany(o => o.Value).ToHashSet();
-            if (inside.Overlaps(kept) || inside.Overlaps(otherFolders))
-            {
-                continue;
-            }
+            // The tracker's updated copy of a release we play (same name, other counters, every old episode inside)
+            // replaces it: the old torrent stops being tracked. Anything else is added next to what is there; an
+            // episode that is already there becomes a second version of it, which Jellyfin groups under the episode.
+            var key = SeasonTag.ReleaseKey(release.Title);
+            var superseded = byOwner
+                .Where(o => o.Value.Count > 0 && o.Value.IsSubsetOf(inside) && keyOf.TryGetValue(o.Key, out var k) && k == key)
+                .Select(o => o.Key)
+                .ToList();
 
             var category = _engine.GetCategoryNameForPath(item.Dir) ?? string.Empty;
             var torrent = await _torr.AddTorrentFileAsync(bytes!, Truncate(release.Title, 200), null, category, true, ct);
@@ -524,7 +528,7 @@ public sealed class NewEpisodesService
                 await RemoveIfUnreferencedAsync(old, ct);
             }
 
-            foreach (var episode in inside.Where(e => !current.Contains(e)))
+            foreach (var episode in inside.Where(e => !current.Contains(e) && !otherFolders.Contains(e)))
             {
                 outcome.Added.Add(episode);
             }

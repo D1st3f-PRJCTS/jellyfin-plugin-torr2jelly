@@ -55,6 +55,7 @@ public sealed class EpisodesRunReport
 public sealed class NewEpisodesService
 {
     private const int MaxCandidates = 5;
+    private const int MaxPassesPerSeries = 8;
     private static readonly TimeSpan RetryMissing = TimeSpan.FromHours(6);
     private static readonly TimeSpan RetryStale = TimeSpan.FromHours(24);
     private static readonly TimeSpan StaleAfter = TimeSpan.FromDays(7);
@@ -136,7 +137,8 @@ public sealed class NewEpisodesService
         try
         {
             var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-            var series = ListSeries().Where(s => onlyItem == null || s.ItemId == onlyItem).ToList();
+            var all = ListSeries();
+            var series = all.Where(s => onlyItem == null || s.ItemId == onlyItem).ToList();
             ForgetMissingSeries(series, onlyItem);
             var now = Clock();
             var due = series
@@ -153,7 +155,8 @@ public sealed class NewEpisodesService
                 var searched = false;
                 try
                 {
-                    searched = await CheckSeriesAsync(item, state, config, report, report.Searched < limit || onlyItem != null, ct);
+                    var siblings = all.Where(other => other.Dir != item.Dir && SameSeries(other, item)).ToList();
+                    searched = await CheckSeriesAsync(item, siblings, state, config, report, report.Searched < limit || onlyItem != null, ct);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -195,7 +198,7 @@ public sealed class NewEpisodesService
     // ------------------------------------------------------------------------------------------------------------
 
     /// <summary>Returns true when the trackers were searched (counts against the per-run limit).</summary>
-    private async Task<bool> CheckSeriesAsync(SeriesRef item, EpisodeWatchDto state, PluginConfiguration config, EpisodesRunReport report, bool maySearch, CancellationToken ct)
+    private async Task<bool> CheckSeriesAsync(SeriesRef item, IReadOnlyList<SeriesRef> siblings, EpisodeWatchDto state, PluginConfiguration config, EpisodesRunReport report, bool maySearch, CancellationToken ct)
     {
         var now = Clock();
         state.LastCheckedUtc = now;
@@ -220,14 +223,29 @@ public sealed class NewEpisodesService
 
         var files = _engine.ListSeriesEpisodes(item.Dir);
         var real = files.Where(f => f.Hash != null).ToList();
+
+        // The same series in several folders (torrents added one by one, each as an item of its own) is one series:
+        // what any folder has is not missing, and new episodes go to the folder that already has the most.
+        var elsewhere = new List<StrmEngine.SeriesEpisodeFile>();
+        foreach (var twin in siblings)
+        {
+            var theirs = _engine.ListSeriesEpisodes(twin.Dir).Where(f => f.Hash != null).ToList();
+            if (theirs.Count > real.Count || (theirs.Count == real.Count && string.CompareOrdinal(twin.Dir, item.Dir) < 0))
+            {
+                return Rest(state, "duplicate", $"той самий серіал лежить у кількох теках; нові серії додаються в «{Path.GetFileName(twin.Dir)}»", now + RetryStale);
+            }
+
+            elsewhere.AddRange(theirs);
+        }
+
         if (real.Count == 0 && !config.AutoEpisodesFillPlaceholders)
         {
             return Rest(state, "placeholder", "серіал лише заглушкою; автоприв'язку заглушок вимкнено", now + RetryStale);
         }
 
         var airing = await _tmdb.GetSeriesStateAsync(tmdbId.Value, ct);
-        var have = Episodes(real);
-        var firstSeason = real.Count == 0 ? 1 : Math.Max(1, real.Max(f => f.Season));
+        var have = Episodes(real.Concat(elsewhere));
+        var firstSeason = real.Count == 0 ? 1 : Math.Max(1, real.Concat(elsewhere).Max(f => f.Season));
         var missing = new SortedSet<(int Season, int Episode)>();
         for (var season = firstSeason; season <= airing.LastSeason; season++)
         {
@@ -257,9 +275,27 @@ public sealed class NewEpisodesService
             return false;
         }
 
-        var target = missing.Min.Season;
-        var wanted = missing.Where(m => m.Season == target).ToHashSet();
-        var outcome = await FindAndAddAsync(item, airing, real, wanted, target, config, ct);
+        // Episodes often come one torrent each: keep going while a pass adds something.
+        var outcome = new AddOutcome();
+        for (var pass = 0; pass < MaxPassesPerSeries && missing.Count > 0; pass++)
+        {
+            var target = missing.Min.Season;
+            var wanted = missing.Where(m => m.Season == target).ToHashSet();
+            var step = await FindAndAddAsync(item, airing, real, elsewhere, wanted, target, config, ct);
+            outcome.Reason = step.Reason;
+            outcome.Transient = step.Transient;
+            if (step.Added.Count == 0)
+            {
+                break;
+            }
+
+            outcome.Added.UnionWith(step.Added);
+            outcome.Replaced += step.Replaced;
+            outcome.ReleaseTitle = step.ReleaseTitle;
+            missing.ExceptWith(step.Added);
+            real = _engine.ListSeriesEpisodes(item.Dir).Where(f => f.Hash != null).ToList();
+        }
+
         if (outcome.Added.Count > 0)
         {
             var added = string.Join(", ", outcome.Added.OrderBy(e => e).Select(Tag));
@@ -267,9 +303,9 @@ public sealed class NewEpisodesService
             state.LastAdded = added;
             state.LastAddedUtc = Clock();
             state.Message = outcome.Replaced > 0 ? $"додано {added}; роздачу сезону оновлено" : $"додано {added}";
-            state.Missing = missing.Except(outcome.Added).Select(Tag).ToList();
+            state.Missing = missing.Select(Tag).ToList();
             state.MissingSinceUtc = state.Missing.Count > 0 ? Clock() : null;
-            state.NextCheckUtc = state.Missing.Count > 0 ? Clock() : Clock() + Interval(config);
+            state.NextCheckUtc = Clock() + (state.Missing.Count > 0 ? RetryMissing : Interval(config));
             report.Added += outcome.Added.Count;
             report.Changes.Add($"{item.Name}: {added}");
             _logger.LogInformation("New episodes of '{Name}': {Episodes} ({Release})", item.Name, added, outcome.ReleaseTitle);
@@ -297,6 +333,7 @@ public sealed class NewEpisodesService
         SeriesRef item,
         TmdbSeriesState airing,
         List<StrmEngine.SeriesEpisodeFile> real,
+        List<StrmEngine.SeriesEpisodeFile> elsewhere,
         HashSet<(int Season, int Episode)> wanted,
         int season,
         PluginConfiguration config,
@@ -324,6 +361,19 @@ public sealed class NewEpisodesService
 
         var haveLast = real.Where(f => f.Season == season).Select(f => f.LastEpisode).DefaultIfEmpty(0).Max();
         var phrases = titles.Select(t => SearchTitles.Tokenize(t)).Where(words => words.Length > 0).ToList();
+        // A torrent that TorrServer or the library already holds belongs to something else (another folder, a movie
+        // version, a manual add): it is never taken, and above all never cleaned up after.
+        var before = await _torr.ListTorrentsAsync(ct);
+        if (before == null)
+        {
+            outcome.Transient = true;
+            outcome.Reason = "TorrServer недоступний";
+            return outcome;
+        }
+
+        var library = _engine.BuildStrmIndex();
+        bool Held(string hash) => before.Any(t => TorrentHash.Equal(t.Hash, hash)) || (library.TryGetValue(hash, out var used) && used.Any(File.Exists));
+
         var candidates = new List<Candidate>();
         foreach (var release in results)
         {
@@ -350,9 +400,9 @@ public sealed class NewEpisodesService
                 continue; // says itself it has nothing we lack
             }
 
-            if (!string.IsNullOrWhiteSpace(release.InfoHash) && allOwners.Any(h => TorrentHash.Equal(h, release.InfoHash)))
+            if (!string.IsNullOrWhiteSpace(release.InfoHash) && Held(release.InfoHash))
             {
-                continue; // the torrent we already play
+                continue; // a torrent we already have, here or elsewhere
             }
 
             var same = ownerKeys.Contains(SeasonTag.ReleaseKey(release.Title));
@@ -378,6 +428,7 @@ public sealed class NewEpisodesService
         }
 
         var current = Episodes(real);
+        var otherFolders = Episodes(elsewhere);
         var byOwner = real.GroupBy(f => f.Hash!, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => Episodes(g), StringComparer.OrdinalIgnoreCase);
         var sawNothingNew = false;
@@ -404,7 +455,7 @@ public sealed class NewEpisodesService
             var metadata = bytes == null ? null : TorrentMetadata.Read(bytes);
             if (metadata == null ||
                 (!string.IsNullOrWhiteSpace(release.InfoHash) && !TorrentHash.Equal(metadata.Hash, release.InfoHash)) ||
-                allOwners.Any(h => TorrentHash.Equal(h, metadata.Hash)))
+                Held(metadata.Hash))
             {
                 continue;
             }
@@ -420,20 +471,11 @@ public sealed class NewEpisodesService
             // Old torrents this one fully contains are replaced. Anything else it overlaps would show twice.
             var superseded = byOwner.Where(o => o.Value.Count > 0 && o.Value.IsSubsetOf(inside)).Select(o => o.Key).ToList();
             var kept = byOwner.Where(o => !superseded.Contains(o.Key, StringComparer.OrdinalIgnoreCase)).SelectMany(o => o.Value).ToHashSet();
-            if (inside.Overlaps(kept))
+            if (inside.Overlaps(kept) || inside.Overlaps(otherFolders))
             {
                 continue;
             }
 
-            var before = await _torr.ListTorrentsAsync(ct);
-            if (before == null)
-            {
-                outcome.Transient = true;
-                outcome.Reason = "TorrServer недоступний";
-                return outcome;
-            }
-
-            var preExisting = before.Any(t => TorrentHash.Equal(t.Hash, metadata.Hash));
             var category = _engine.GetCategoryNameForPath(item.Dir) ?? string.Empty;
             var torrent = await _torr.AddTorrentFileAsync(bytes!, Truncate(release.Title, 200), null, category, true, ct);
             if (torrent == null || !TorrentHash.Equal(torrent.Hash, metadata.Hash))
@@ -467,11 +509,10 @@ public sealed class NewEpisodesService
             {
                 // Nothing may be left half-done: a registered torrent without files would be written by a later
                 // sync next to the old episodes instead of over them.
+                // The torrent is ours alone (Held() ruled out anything that was there before), so taking it back
+                // touches nobody else's files.
                 await _engine.DeleteTorrentFilesAsync(metadata.Hash, ct);
-                if (!preExisting)
-                {
-                    await RemoveIfUnreferencedAsync(metadata.Hash, ct);
-                }
+                await RemoveIfUnreferencedAsync(metadata.Hash, ct);
 
                 outcome.Transient = true;
                 outcome.Reason = added.Pending ? "TorrServer ще не прочитав список файлів торента" : "не вдалося записати серії, див. журнал Jellyfin";
@@ -633,6 +674,9 @@ public sealed class NewEpisodesService
 
         return list;
     }
+
+    private static bool SameSeries(SeriesRef a, SeriesRef b) =>
+        (a.Tmdb != null && a.Tmdb == b.Tmdb) || (a.Tvdb != null && a.Tvdb == b.Tvdb) || (a.Imdb != null && a.Imdb == b.Imdb);
 
     private static int? ParseId(string? value) =>
         int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0 ? id : null;

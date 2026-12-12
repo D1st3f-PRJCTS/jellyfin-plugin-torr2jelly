@@ -233,6 +233,45 @@ public static class SeriesTests
             check(report.Searched == 1 && f.Service.Status().All(s => s.Message == null || !s.Message.Contains("ліміт")), "the waiting series is searched on the next run");
         }
 
+        // ---- episodes that come one torrent each are all added in one check
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 5);
+            f.Offer("C", "Show S02E03 1080p UKR", 2, 3, 3);
+            f.Offer("D", "Show S02E04 1080p UKR", 2, 4, 4);
+            f.Offer("E", "Show S02E05 1080p UKR", 2, 5, 5);
+            var report = await f.Service.RunAsync(false, null, default);
+            check(report.Added == 3 && f.Strm().Count == 5 && f.Service.Status().Single().LastAdded == "S02E03, S02E04, S02E05", "single-episode torrents are collected in one check");
+        }
+
+        // ---- a torrent the library already holds elsewhere is never taken, and never cleaned up
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            var other = await f.AddSecondSeries();          // another series holds torrent Z
+            f.Air(2, 3);
+            f.OfferExisting("Z", "Show S02E01-03 1080p UKR"); // the indexer offers that very torrent for this series
+            await f.Service.RunAsync(false, null, default);
+            check(f.Server.ContainsKey(other.Hash) && Directory.GetFiles(other.Dir, "*.strm", SearchOption.AllDirectories).Length == 2 && f.Uploads == 0,
+                "a torrent already used by another item is left exactly as it was");
+        }
+
+        // ---- one series in several folders is one series
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            var twin = await f.AddTwinFolder("T", 2, 3, 3);   // S02E03 lives in a folder of its own
+            f.Air(2, 4);
+            f.Offer("C", "Show S02E03 1080p UKR", 2, 3, 3);   // already there, in the twin folder
+            var fourth = f.Offer("D", "Show S02E04 1080p UKR", 2, 4, 4);
+            await f.Service.RunAsync(false, null, default);
+            var states = f.Service.Status();
+            check(f.Strm().Count == 3 && f.Strm().Values.Contains(fourth) && Directory.GetFiles(twin, "*.strm", SearchOption.AllDirectories).Length == 1,
+                "an episode another folder of the series has is not added again; the new one goes to the fuller folder");
+            check(states.Count(x => x.State == "duplicate") == 1, "the smaller folder is reported as a duplicate, not searched");
+        }
+
         // ---- TorrServer without a file list: nothing half-done is left
         using (var f = new SeriesFixture())
         {
@@ -341,11 +380,29 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
         return dir;
     }
 
-    public async Task AddSecondSeries()
+    public async Task<(string Dir, string Hash)> AddSecondSeries()
     {
         var dir = AddSeries("Other (2023)", "Other", 4343, 78);
-        var hash = Put("Z", "Other S02E01-02 1080p UKR", 2, 1, 2, out _);
+        var hash = Put("Z", "Other S02E01-02 1080p UKR", 2, 1, 2, out var bytes);
+        _torrents["Z"] = bytes;
         await Engine.AddTorrentToSeriesAsync(dir, Torrent(hash));
+        return (dir, hash);
+    }
+
+    /// <summary>Another library folder of the same series (same ids), holding one torrent.</summary>
+    public async Task<string> AddTwinFolder(string seed, int season, int from, int to)
+    {
+        var dir = AddSeries("Show E03 (2024)", "Show", 4242, 77);
+        var hash = Put(seed, "Show extra", season, from, to, out _);
+        await Engine.AddTorrentToSeriesAsync(dir, Torrent(hash));
+        return dir;
+    }
+
+    /// <summary>The indexer offers a torrent that is already in TorrServer.</summary>
+    public void OfferExisting(string seed, string title)
+    {
+        var hash = TorrentMetadata.Read(_torrents[seed])!.Hash;
+        Offers.Add(new { title, size = 1000, seeders = 5, protocol = "torrent", indexer = "Test", infoHash = hash, downloadUrl = "http://indexer.test/download/" + seed, tvdbId = 77, indexerFlags = new[] { "freeleech" } });
     }
 
     /// <summary>TMDb says the series has aired up to this episode.</summary>

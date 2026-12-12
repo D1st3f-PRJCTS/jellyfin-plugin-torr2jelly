@@ -174,6 +174,17 @@ internal static class SettingsMerger
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        // New episodes: TMDb ids are positive numbers; the interval and the per-run limit stay within sane bounds.
+        config.AutoEpisodesDisabledSeries = (config.AutoEpisodesDisabledSeries ?? new List<string>())
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Select(t => t.Trim())
+            .Where(t => t.Length <= 10 && t.All(char.IsAsciiDigit))
+            .Distinct(StringComparer.Ordinal)
+            .Take(2000)
+            .ToList();
+        config.AutoEpisodesIntervalMinutes = Math.Clamp(config.AutoEpisodesIntervalMinutes, 15, 7 * 24 * 60);
+        config.AutoEpisodesMaxSeriesPerRun = Math.Clamp(config.AutoEpisodesMaxSeriesPerRun, 1, 100);
+
         var rules = new List<TrackerRule>();
         foreach (var rule in config.TrackerRules ?? new List<TrackerRule>())
         {

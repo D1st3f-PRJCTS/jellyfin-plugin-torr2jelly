@@ -37,6 +37,16 @@ public static class SeriesTests
         check(SeasonTag.ReleaseKey("Show S02E01-05 of 8 1080p UKR") == SeasonTag.ReleaseKey("Show S02E01-06 of 8 1080p UKR"), "same release with one more episode has the same key");
         check(SeasonTag.ReleaseKey("Show S02E01-05 1080p UKR") != SeasonTag.ReleaseKey("Show S02E01-05 2160p UKR"), "another picture quality is another release");
 
+        // ---- settings sent by the page
+        using (var f = new SeriesFixture())
+        {
+            var payload = JsonDocument.Parse("{\"AutoEpisodesEnabled\":false,\"AutoEpisodesIntervalMinutes\":1,\"AutoEpisodesFillPlaceholders\":true,\"AutoEpisodesDisabledSeries\":[\"4242\",\" 4242 \",\"x1\",null,\"77\"]}").RootElement;
+            var ok = Jellyfin.Plugin.Torr2Jelly.Api.SettingsMerger.TryMerge(f.Config, payload, out var merged, out _);
+            check(ok && !merged.AutoEpisodesEnabled && merged.AutoEpisodesFillPlaceholders && merged.AutoEpisodesIntervalMinutes == 15 &&
+                merged.AutoEpisodesDisabledSeries.SequenceEqual(new[] { "4242", "77" }) && merged.AutoEpisodesAllowOtherRelease,
+                "new-episode settings are saved, cleaned and bounded");
+        }
+
         // ---- a finished series costs no tracker search
         using (var f = new SeriesFixture())
         {

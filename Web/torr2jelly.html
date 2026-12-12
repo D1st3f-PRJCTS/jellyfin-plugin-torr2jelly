@@ -298,6 +298,27 @@
                 </div>
             </div>
 
+            <!-- New episodes -->
+            <div class="verticalSection" id="t2jEpisodesSection">
+                <h2 class="sectionTitle" data-t2j-ep="title">New episodes</h2>
+
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgAutoEpisodesCheck" checked><span data-t2j-ep="enabled">Add new episodes automatically</span></label>
+                <div class="fieldDescription checkboxFieldDescription" data-t2j-ep="enabledSub">Checks the series of the library against TMDb and adds episodes that have aired once a tracker has them. A season re-released with more episodes replaces the old torrent; watched state is kept.</div>
+
+                <div class="inputContainer">
+                    <input is="emby-input" type="number" min="15" step="15" id="cfgAutoEpisodesIntervalInput" label="Check every (minutes)">
+                </div>
+
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgAutoEpisodesOtherCheck" checked><span data-t2j-ep="other">Take another release when the season's own one was not updated</span></label>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgAutoEpisodesPlaceholdersCheck"><span data-t2j-ep="placeholders">Also find releases for series that are only placeholders</span></label>
+
+                <div style="display:flex;align-items:center;gap:1em;flex-wrap:wrap;margin:.8em 0;">
+                    <button is="emby-button" type="button" class="raised" id="t2jEpisodesCheckBtn"><span data-t2j-ep="check">Check now</span></button>
+                    <span class="fieldDescription" id="t2jEpisodesNote"></span>
+                </div>
+                <div id="t2jEpisodesList" style="max-height:26em;overflow:auto;"></div>
+            </div>
+
             <!-- Indexers -->
             <div class="verticalSection">
                 <h2 class="sectionTitle" id="cfgIndexersTitle">Indexers</h2>
@@ -1253,6 +1274,115 @@
         }
     }
     window.t2jApplyTranslations = applyTranslations;
+
+    // ---- New episodes: texts, status list, "check now" ---------------------------------------------------------
+    var T2J_EP_TEXT = {
+        en: {
+            title: 'New episodes', enabled: 'Add new episodes automatically',
+            enabledSub: 'Checks the series of the library against TMDb and adds episodes that have aired once a tracker has them. A season re-released with more episodes replaces the old torrent; watched state is kept.',
+            interval: 'Check every (minutes)', other: "Take another release when the season's own one was not updated",
+            placeholders: 'Also find releases for series that are only placeholders', check: 'Check now',
+            running: 'Checking…', none: 'No series checked yet. The first check runs on schedule or with the button.',
+            series: 'Series', state: 'State', missing: 'Missing', added: 'Last added', next: 'Next check', watch: 'Watch',
+            unsaved: 'Save the settings to apply.', failed: 'Check failed: ',
+            states: { complete: 'up to date', missing: 'waiting for a release', added: 'added', placeholder: 'placeholder', disabled: 'off', no_id: 'no id', error: 'error' }
+        },
+        uk: {
+            title: 'Нові серії', enabled: 'Додавати нові серії автоматично',
+            enabledSub: 'Звіряє серіали бібліотеки з TMDb і додає серії, що вийшли, щойно вони з’являються на трекері. Сезон, перевикладений з новими серіями, заміщає старий торент; позначки перегляду зберігаються.',
+            interval: 'Перевіряти кожні (хвилин)', other: 'Брати іншу роздачу, якщо роздачу сезону не оновили',
+            placeholders: 'Шукати роздачі й для серіалів, які поки лише заглушки', check: 'Перевірити зараз',
+            running: 'Перевіряю…', none: 'Серіали ще не перевірялись. Перша перевірка пройде за розкладом або з кнопки.',
+            series: 'Серіал', state: 'Стан', missing: 'Бракує', added: 'Додано востаннє', next: 'Наступна перевірка', watch: 'Стежити',
+            unsaved: 'Збережіть налаштування, щоб застосувати.', failed: 'Перевірка не вдалася: ',
+            states: { complete: 'усе є', missing: 'чекає роздачі', added: 'додано', placeholder: 'заглушка', disabled: 'вимкнено', no_id: 'немає id', error: 'помилка' }
+        }
+    };
+    function t2jEpText() { return T2J_EP_TEXT[getLang()] || T2J_EP_TEXT.en; }
+
+    function t2jEpDate(value) {
+        if (!value) return '—';
+        var d = new Date(value);
+        return isNaN(d) ? '—' : d.toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    }
+
+    function t2jEpisodesRender(page, data) {
+        var t = t2jEpText();
+        var list = page.querySelector('#t2jEpisodesList');
+        var note = page.querySelector('#t2jEpisodesNote');
+        var button = page.querySelector('#t2jEpisodesCheckBtn');
+        if (!list) return;
+        if (button) button.disabled = !!data.running;
+        if (note) note.textContent = data.running ? t.running : '';
+        var series = data.series || [];
+        if (!series.length) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.none) + '</div>'; return; }
+        var disabled = (window.t2jState && window.t2jState.episodesDisabled) || [];
+        var rows = series.map(function (s) {
+            var id = s.TmdbId == null ? '' : String(s.TmdbId);
+            var watched = id && disabled.indexOf(id) < 0;
+            var stateText = t.states[s.State] || s.State || '';
+            var detail = s.Message ? '<div class="fieldDescription" style="margin:0;">' + escapeHtml(s.Message) + '</div>' : '';
+            var added = s.LastAdded ? escapeHtml(s.LastAdded) + '<div class="fieldDescription" style="margin:0;">' + t2jEpDate(s.LastAddedUtc) + '</div>' : '—';
+            var toggle = id ? '<input type="checkbox" data-t2j-ep-watch="' + escapeHtml(id) + '"' + (watched ? ' checked' : '') + ' aria-label="' + escapeHtml(t.watch + ': ' + s.Name) + '">' : '';
+            return '<tr><td style="padding:.35em .6em .35em 0;">' + toggle + '</td>' +
+                '<td style="padding:.35em .6em;">' + escapeHtml(s.Name) + '</td>' +
+                '<td style="padding:.35em .6em;">' + escapeHtml(stateText) + detail + '</td>' +
+                '<td style="padding:.35em .6em;">' + escapeHtml((s.Missing || []).join(', ') || '—') + '</td>' +
+                '<td style="padding:.35em .6em;">' + added + '</td>' +
+                '<td style="padding:.35em 0 .35em .6em;white-space:nowrap;">' + t2jEpDate(s.NextCheckUtc) + '</td></tr>';
+        }).join('');
+        list.innerHTML = '<table style="width:100%;border-collapse:collapse;text-align:left;font-size:.92em;"><thead><tr>' +
+            ['', t.series, t.state, t.missing, t.added, t.next].map(function (h) { return '<th style="padding:.35em .6em;opacity:.7;font-weight:500;">' + escapeHtml(h) + '</th>'; }).join('') +
+            '</tr></thead><tbody>' + rows + '</tbody></table>';
+    }
+
+    async function t2jEpisodesLoad(page) {
+        try {
+            var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Episodes'), { headers: getAuthHeaders() });
+            if (!res.ok) return null;
+            var data = await res.json();
+            t2jEpisodesRender(page, data);
+            return data;
+        } catch (e) { console.error(e); return null; }
+    }
+
+    function t2jEpisodesInit(page) {
+        var t = t2jEpText();
+        page.querySelectorAll('[data-t2j-ep]').forEach(function (el) { var text = t[el.getAttribute('data-t2j-ep')]; if (text) el.textContent = text; });
+        var interval = page.querySelector('#cfgAutoEpisodesIntervalInput');
+        if (interval) { interval.setAttribute('label', t.interval); var label = interval.parentElement && interval.parentElement.querySelector('label'); if (label) label.textContent = t.interval; }
+        t2jEpisodesLoad(page);
+        if (page.dataset.t2jEpBound) return;
+        page.dataset.t2jEpBound = '1';
+        var button = page.querySelector('#t2jEpisodesCheckBtn');
+        if (button) button.addEventListener('click', async function () {
+            var text = t2jEpText();
+            button.disabled = true;
+            var note = page.querySelector('#t2jEpisodesNote');
+            if (note) note.textContent = text.running;
+            try {
+                var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Episodes/Check'), { method: 'POST', headers: getAuthHeaders() });
+                if (!res.ok && res.status !== 409) { showToast(text.failed + (await readHttpError(res))); button.disabled = false; if (note) note.textContent = ''; return; }
+            } catch (e) { showToast(text.failed + e.message); button.disabled = false; if (note) note.textContent = ''; return; }
+            var polls = 0;
+            var timer = setInterval(async function () {
+                var data = await t2jEpisodesLoad(page);
+                if (++polls > 150 || (data && !data.running)) clearInterval(timer);
+            }, 4000);
+        });
+        var list = page.querySelector('#t2jEpisodesList');
+        if (list) list.addEventListener('change', function (event) {
+            var box = event.target;
+            var id = box && box.getAttribute && box.getAttribute('data-t2j-ep-watch');
+            if (!id) return;
+            var disabled = (window.t2jState.episodesDisabled || []).filter(function (x) { return x !== id; });
+            if (!box.checked) disabled.push(id);
+            window.t2jState.episodesDisabled = disabled;
+            var note = page.querySelector('#t2jEpisodesNote');
+            if (note) note.textContent = t2jEpText().unsaved;
+        });
+    }
+    window.t2jEpisodesInit = t2jEpisodesInit;
 
     function getApiUrl(path) {
         if (window.ApiClient && typeof window.ApiClient.getUrl === 'function') {
@@ -2484,6 +2614,18 @@
             renderIndexersUI(cfg.TrackerRules);
             updateCategorySelects();
 
+            // New episodes
+            var epCheck = page.querySelector('#cfgAutoEpisodesCheck');
+            if (epCheck) epCheck.checked = cfg.AutoEpisodesEnabled !== false;
+            var epInterval = page.querySelector('#cfgAutoEpisodesIntervalInput');
+            if (epInterval) epInterval.value = cfg.AutoEpisodesIntervalMinutes || 180;
+            var epOther = page.querySelector('#cfgAutoEpisodesOtherCheck');
+            if (epOther) epOther.checked = cfg.AutoEpisodesAllowOtherRelease !== false;
+            var epPlaceholders = page.querySelector('#cfgAutoEpisodesPlaceholdersCheck');
+            if (epPlaceholders) epPlaceholders.checked = cfg.AutoEpisodesFillPlaceholders === true;
+            window.t2jState.episodesDisabled = (cfg.AutoEpisodesDisabledSeries || []).map(String);
+            t2jEpisodesInit(page);
+
             // On unless the stored configuration explicitly turned it off (a missing value means the default, on).
             var cfgFreeleechOnlyCheck = page.querySelector('#cfgFreeleechOnlyCheck');
             if (cfgFreeleechOnlyCheck) cfgFreeleechOnlyCheck.checked = cfg.FreeleechOnly !== false;
@@ -2624,6 +2766,11 @@
         putStr('TorznabApiKey', cfgTorznabKeyInput);
         putStr('MediaRootPath', cfgMediaDirInput);
         putBool('FreeleechOnly', page.querySelector('#cfgFreeleechOnlyCheck'));
+        putBool('AutoEpisodesEnabled', page.querySelector('#cfgAutoEpisodesCheck'));
+        putInt('AutoEpisodesIntervalMinutes', page.querySelector('#cfgAutoEpisodesIntervalInput'));
+        putBool('AutoEpisodesAllowOtherRelease', page.querySelector('#cfgAutoEpisodesOtherCheck'));
+        putBool('AutoEpisodesFillPlaceholders', page.querySelector('#cfgAutoEpisodesPlaceholdersCheck'));
+        if (window.t2jState && Array.isArray(window.t2jState.episodesDisabled)) payload.AutoEpisodesDisabledSeries = window.t2jState.episodesDisabled;
         // The TMDb key is a secret that the server returns on load; it is only sent when the user changed it.
         var cfgTmdbKeyInput = page.querySelector('#cfgTmdbKeyInput');
         var tmdbKeyNow = cfgTmdbKeyInput ? String(cfgTmdbKeyInput.value || '').trim() : null;

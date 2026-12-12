@@ -87,6 +87,12 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool AutoSyncTorrents { get; set; } = true;
     public int AutoSyncIntervalMinutes { get; set; } = 15;
 
+    /// <summary>
+    /// "Trending now" may add a release that carries no IMDb/TMDb id (Toloka, Mazepa) when its name has the movie's
+    /// exact title and year. Off by default: without ids only the name vouches for the release.
+    /// </summary>
+    public bool AutoPickAllowTitleMatch { get; set; } = false;
+
     // New episodes: a scheduled task that adds episodes of the library's series as they air (Engine/NewEpisodesService).
     public bool AutoEpisodesEnabled { get; set; } = true;
     public int AutoEpisodesIntervalMinutes { get; set; } = 180;

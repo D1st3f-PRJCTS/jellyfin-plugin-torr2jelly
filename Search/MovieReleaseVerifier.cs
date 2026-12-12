@@ -23,7 +23,12 @@ public static class MovieReleaseVerifier
     private static readonly Regex Brackets = Rx(@"\[[^\]]*\]");
     private static Regex Rx(string pattern) => new(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeout);
 
-    public static string? CheckResult(DiscoveryMovieDto movie, TorrentSearchResult release)
+    /// <summary>
+    /// Null when <paramref name="release"/> may be added as <paramref name="movie"/> automatically, otherwise the reason
+    /// it may not. A release without ids is refused unless <paramref name="allowTitleMatch"/> is on (trackers that file
+    /// no ids): then its name must carry the movie's exact title followed by its year, like every other release.
+    /// </summary>
+    public static string? CheckResult(DiscoveryMovieDto movie, TorrentSearchResult release, bool allowTitleMatch = false)
     {
         if (!release.IsFreeleech) return "not_freeleech";
         if (release.Seeders <= 0) return "no_seeders";
@@ -31,7 +36,7 @@ public static class MovieReleaseVerifier
         var hasTmdb = release.TmdbId.HasValue;
         if ((hasImdb && !string.Equals(release.ImdbId, movie.ImdbId, StringComparison.OrdinalIgnoreCase)) ||
             (hasTmdb && release.TmdbId != movie.TmdbId)) return "id_conflict";
-        if (!hasImdb && !hasTmdb) return "id_missing";
+        if (!hasImdb && !hasTmdb && !allowTitleMatch) return "id_missing";
         if (Episodes.IsMatch(release.Title) || Packs.IsMatch(release.Title)) return "not_single_movie";
         return TitleMatches(movie, release.Title, requireYear: true) ? null : "title_or_year_mismatch";
     }

@@ -121,6 +121,22 @@ Jellyfin then offers the versions in its normal version picker. A torrent is rem
 
 Administrators see an **Add torrents to this series** button on series pages. It opens with the releases of that series: found by its IMDb / TVDB id on the indexers that support id search, and by its name on the others (with and without the year the series began, so later seasons are not left out). Releases of the series itself come first, then by seeders. The search box is prefilled with a title the trackers can be searched for, and you can type your own query. **Add to this series** adds the release to TorrServer and writes its episodes straight into that series' existing folder, one `Season NN` folder per season, so a new season pack lands next to the seasons you already have. The series' own `tvshow.nfo` and artwork are left untouched. If TorrServer is still loading the torrent's file list, the episodes appear on the next sync.
 
+### New episodes (automatic)
+
+A scheduled task (**Torr2Jelly New Episodes**, every 3 hours by default) keeps the series of the library up to date:
+
+1. For every series it asks TMDb how far the series has aired. A series that has everything costs one TMDb call and no tracker search; an ended one is looked at again in two weeks.
+2. When the latest season in the library is behind, the trackers are searched for that season under the usual rules (tracker rules, freeleech). A release counts as this series when it carries the series' id, or, for trackers that file no ids, the series' exact title.
+3. The candidate's `.torrent` is read before anything is added: it must contain at least one missing episode.
+4. Trackers usually re-release a season under the same topic with one more episode, and the old torrent stops being tracked. So a torrent that contains everything an old torrent of the series has **replaces** it: the episode files keep their names (the Jellyfin items and their watched state stay), and the old torrent leaves TorrServer. A torrent with only new episodes is added next to the old one. A torrent that overlaps the old one without containing it is refused, because episodes would show twice.
+5. Preference: the release the season already comes from (same name, other counters), then Ukrainian audio, then seeders.
+
+Nothing found is retried after 6 hours, and daily once the episode has been missing for a week. At most 10 series are searched per run (the others wait for the next run). Series that are only placeholders are left alone unless the switch for them is on.
+
+**Dashboard → Torr2Jelly → New episodes** has the switches, the list of series with what is missing and what was added last, a per-series "watch" checkbox, and **Check now**. `GET /Plugins/Torr2Jelly/Episodes` returns the same list; `POST /Plugins/Torr2Jelly/Episodes/Check` (optionally `?itemId=`) starts a check.
+
+Seasons older than the latest one in the library are not back-filled, and a fully aired season is not re-checked for a re-release: add those from the series page.
+
 ### Trending movies on the home screen (admins)
 
 Administrators using Jellyfin Web get a **Trending now** row below the library folders, with today's or this week's TMDB movies. A poster opens the overview, cast, year, runtime, genres and the TMDB and IMDb ratings (shown separately). The row needs the TMDb API key from **Settings → Indexers**. IMDb ratings come from IMDb's [daily non-commercial dataset](https://data.imdb.com/non-commercial-datasets/), which is refreshed in the background and kept compressed on disk; a rating that is missing there is shown as unavailable.

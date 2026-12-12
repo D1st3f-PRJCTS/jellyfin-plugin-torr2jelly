@@ -91,7 +91,7 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
             var verified = new List<TorrentSearchResult>();
             foreach (var release in releases)
             {
-                var rejection = MovieReleaseVerifier.CheckResult(movie, release);
+                var rejection = MovieReleaseVerifier.CheckResult(movie, release, config.AutoPickAllowTitleMatch);
                 if (rejection == null) verified.Add(release);
                 else Reject(result, rejection);
             }

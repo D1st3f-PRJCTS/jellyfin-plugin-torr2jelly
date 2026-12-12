@@ -326,6 +326,9 @@
                 <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgFreeleechOnlyCheck" checked><span id="lblCfgFreeleechOnly">Show only freeleech torrents</span></label>
                 <div class="fieldDescription checkboxFieldDescription" id="lblCfgFreeleechOnlySub">Hides every torrent that counts against your download statistics on the tracker. Turn it off to see all releases; freeleech ones are marked.</div>
 
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgAutoPickTitleCheck"><span data-t2j-ep="titleMatch">"Trending now": allow releases without ids when title and year match exactly</span></label>
+                <div class="fieldDescription checkboxFieldDescription" data-t2j-ep="titleMatchSub">Toloka and Mazepa file no IMDb/TMDb ids, so by default only UTOPIA releases are picked automatically.</div>
+
                 <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgEnableProwlarrCheck"><span id="lblCfgEnableProwlarr">Use Prowlarr</span></label>
                 <div class="inputContainer">
                     <input is="emby-input" type="text" id="cfgProwlarrUrlInput" label="Prowlarr URL">
@@ -1282,6 +1285,8 @@
             enabledSub: 'Checks the series of the library against TMDb and adds episodes that have aired once a tracker has them. A season re-released with more episodes replaces the old torrent; watched state is kept.',
             interval: 'Check every (minutes)', other: "Take another release when the season's own one was not updated",
             placeholders: 'Also find releases for series that are only placeholders', check: 'Check now',
+            titleMatch: '"Trending now": allow releases without ids when title and year match exactly',
+            titleMatchSub: 'Toloka and Mazepa file no IMDb/TMDb ids, so by default only UTOPIA releases are picked automatically.',
             running: 'Checking…', none: 'No series checked yet. The first check runs on schedule or with the button.',
             series: 'Series', state: 'State', missing: 'Missing', added: 'Last added', next: 'Next check', watch: 'Watch',
             unsaved: 'Save the settings to apply.', failed: 'Check failed: ',
@@ -1292,6 +1297,8 @@
             enabledSub: 'Звіряє серіали бібліотеки з TMDb і додає серії, що вийшли, щойно вони з’являються на трекері. Сезон, перевикладений з новими серіями, заміщає старий торент; позначки перегляду зберігаються.',
             interval: 'Перевіряти кожні (хвилин)', other: 'Брати іншу роздачу, якщо роздачу сезону не оновили',
             placeholders: 'Шукати роздачі й для серіалів, які поки лише заглушки', check: 'Перевірити зараз',
+            titleMatch: '«Популярне зараз»: дозволити роздачі без id, якщо назва й рік збігаються точно',
+            titleMatchSub: 'Toloka і Mazepa не вказують IMDb/TMDb id, тому без цього автоматично беруться лише роздачі UTOPIA.',
             running: 'Перевіряю…', none: 'Серіали ще не перевірялись. Перша перевірка пройде за розкладом або з кнопки.',
             series: 'Серіал', state: 'Стан', missing: 'Бракує', added: 'Додано востаннє', next: 'Наступна перевірка', watch: 'Стежити',
             unsaved: 'Збережіть налаштування, щоб застосувати.', failed: 'Перевірка не вдалася: ',
@@ -2623,6 +2630,8 @@
             if (epOther) epOther.checked = cfg.AutoEpisodesAllowOtherRelease !== false;
             var epPlaceholders = page.querySelector('#cfgAutoEpisodesPlaceholdersCheck');
             if (epPlaceholders) epPlaceholders.checked = cfg.AutoEpisodesFillPlaceholders === true;
+            var pickTitle = page.querySelector('#cfgAutoPickTitleCheck');
+            if (pickTitle) pickTitle.checked = cfg.AutoPickAllowTitleMatch === true;
             window.t2jState.episodesDisabled = (cfg.AutoEpisodesDisabledSeries || []).map(String);
             t2jEpisodesInit(page);
 
@@ -2766,6 +2775,7 @@
         putStr('TorznabApiKey', cfgTorznabKeyInput);
         putStr('MediaRootPath', cfgMediaDirInput);
         putBool('FreeleechOnly', page.querySelector('#cfgFreeleechOnlyCheck'));
+        putBool('AutoPickAllowTitleMatch', page.querySelector('#cfgAutoPickTitleCheck'));
         putBool('AutoEpisodesEnabled', page.querySelector('#cfgAutoEpisodesCheck'));
         putInt('AutoEpisodesIntervalMinutes', page.querySelector('#cfgAutoEpisodesIntervalInput'));
         putBool('AutoEpisodesAllowOtherRelease', page.querySelector('#cfgAutoEpisodesOtherCheck'));

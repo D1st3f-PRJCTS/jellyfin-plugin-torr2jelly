@@ -53,6 +53,12 @@ foreach (var (title, expected) in new[] {
 }
 var rel = Release(); rel.ImdbId = null; rel.TmdbId = null;
 Check(MovieReleaseVerifier.CheckResult(Movie(), rel) == "id_missing", "title/year alone cannot authorize an add");
+Check(MovieReleaseVerifier.CheckResult(Movie(), rel, allowTitleMatch: true) == null, "with the switch on, the exact title and year authorize a release without ids");
+rel.Title = "The Matrix Reloaded 1999 1080p";
+Check(MovieReleaseVerifier.CheckResult(Movie(), rel, allowTitleMatch: true) == "title_or_year_mismatch", "the switch never accepts another title");
+rel = Release(); rel.ImdbId = null; rel.TmdbId = 604;
+Check(MovieReleaseVerifier.CheckResult(Movie(), rel, allowTitleMatch: true) == "id_conflict", "the switch never overrides a conflicting id");
+rel = Release(); rel.ImdbId = null; rel.TmdbId = null;
 rel = Release(); rel.TmdbId = 604;
 Check(MovieReleaseVerifier.CheckResult(Movie(), rel) == "id_conflict", "matching IMDb never overrides conflicting TMDB");
 rel = Release(); rel.ImdbId = "tt9999999";

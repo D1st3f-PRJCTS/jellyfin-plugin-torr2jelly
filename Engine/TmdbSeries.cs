@@ -74,6 +74,20 @@ public partial class TmdbClient
         return new TmdbSeriesState(tmdbId, GetString(root, "name"), GetString(root, "original_name"), year, ended, lastSeason, lastEpisode, counts);
     }
 
+    /// <summary>The TMDb id of the movie an IMDb id names (<c>/find</c>), or null.</summary>
+    public async Task<int?> FindMovieIdAsync(string imdbId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(imdbId))
+        {
+            return null;
+        }
+
+        var key = GetKey();
+        using var doc = await GetJsonAsync(key, "/find/" + Uri.EscapeDataString(imdbId.Trim()), new[] { ("external_source", "imdb_id") }, ct);
+        var found = JsonArray(doc.RootElement, "movie_results").Select(e => Int(e, "id")).FirstOrDefault(v => v > 0);
+        return found > 0 ? found : null;
+    }
+
     /// <summary>The TMDb id of the series an IMDb or TVDB id names (<c>/find</c>), or null.</summary>
     public async Task<int?> FindSeriesIdAsync(string? imdbId, int? tvdbId, CancellationToken ct = default)
     {

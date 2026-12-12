@@ -42,6 +42,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<DiscoveryJobs>());
         serviceCollection.AddSingleton<PlaceholderTitleResolver>();
         serviceCollection.AddSingleton<NewEpisodesService>();
+        serviceCollection.AddSingleton<PlaceholderMoviesService>();
+        serviceCollection.AddHostedService<WatchedStateGuard>();
         serviceCollection.AddSingleton<ProwlarrSearchProvider>();
         serviceCollection.AddSingleton<TorznabSearchProvider>();
         serviceCollection.AddSingleton<TorrentSearchService>();

@@ -1,0 +1,302 @@
+using System.Globalization;
+using System.Text.Json;
+using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using MediaBrowser.Common.Configuration;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.Torr2Jelly.Engine;
+
+/// <summary>One movie placeholder as the placeholder check sees it. Shown on the settings page.</summary>
+public sealed class MovieWatchDto
+{
+    public string Key { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public int? TmdbId { get; set; }
+
+    /// <summary>waiting | added | exists | no_id | error.</summary>
+    public string State { get; set; } = string.Empty;
+    public string? Message { get; set; }
+    public string? ReleaseTitle { get; set; }
+    public DateTime? AddedUtc { get; set; }
+    public DateTime? LastCheckedUtc { get; set; }
+    public DateTime? NextCheckUtc { get; set; }
+
+    /// <summary>When the movie was first found without a release: the longer ago, the rarer the search.</summary>
+    public DateTime? WaitingSinceUtc { get; set; }
+}
+
+public sealed class MoviesRunReport
+{
+    public int Checked { get; set; }
+    public int Added { get; set; }
+    public List<string> Changes { get; set; } = new();
+}
+
+/// <summary>
+/// Finds a release for movies that are only placeholders in the library. Each one goes through exactly the "Trending
+/// now" Add (<see cref="MovieDiscoveryService.AddAsync"/>): the release must name the movie by id (or, with
+/// <see cref="PluginConfiguration.AutoPickAllowTitleMatch"/>, by exact title and year), pass the tracker and freeleech
+/// rules and hold exactly one movie file; then it takes the placeholder's place. Movies without a release are looked
+/// at again after a day, and weekly once they have waited for two weeks.
+/// </summary>
+public sealed class PlaceholderMoviesService
+{
+    private static readonly TimeSpan RetryWaiting = TimeSpan.FromHours(24);
+    private static readonly TimeSpan RetryStale = TimeSpan.FromDays(7);
+    private static readonly TimeSpan StaleAfter = TimeSpan.FromDays(14);
+    private static readonly TimeSpan RetryError = TimeSpan.FromHours(6);
+    private static readonly TimeSpan RetryTransient = TimeSpan.FromHours(1);
+    private static readonly TimeSpan RecheckExists = TimeSpan.FromDays(30);
+
+    private static readonly HashSet<string> TransientReasons = new(StringComparer.Ordinal)
+    {
+        "search_failed", "torrserver_unavailable", "rollback_pending", "recovery_pending", "write_failed", "intake_superseded"
+    };
+
+    private readonly TmdbClient _tmdb;
+    private readonly StrmEngine _engine;
+    private readonly MovieDiscoveryService _discovery;
+    private readonly ILogger<PlaceholderMoviesService> _logger;
+    private readonly string _statePath;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly object _stateLock = new();
+    private Dictionary<string, MovieWatchDto>? _state;
+
+    /// <summary>Pause between two movies that were searched (indexer rate limits).</summary>
+    internal TimeSpan SearchDelay { get; set; } = TimeSpan.FromSeconds(3);
+
+    internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
+
+    public PlaceholderMoviesService(TmdbClient tmdb, StrmEngine engine, MovieDiscoveryService discovery, IApplicationPaths paths, ILogger<PlaceholderMoviesService> logger)
+    {
+        _tmdb = tmdb;
+        _engine = engine;
+        _discovery = discovery;
+        _logger = logger;
+        _statePath = Path.Combine(paths.DataPath, "torr2jelly-movies.json");
+    }
+
+    /// <summary>The movie placeholders seen by the last runs, the ones still waiting first.</summary>
+    public List<MovieWatchDto> Status()
+    {
+        lock (_stateLock)
+        {
+            return LoadState().Values
+                .OrderByDescending(m => m.State == "added")
+                .ThenByDescending(m => m.AddedUtc ?? DateTime.MinValue)
+                .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+    }
+
+    /// <summary>One pass over the movie placeholders; <paramref name="force"/> ignores the per-movie schedule.</summary>
+    public async Task<MoviesRunReport> RunAsync(bool force, CancellationToken ct)
+    {
+        var report = new MoviesRunReport();
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+            var placeholders = _engine.ListMoviePlaceholders();
+            Forget(placeholders);
+            var now = Clock();
+            var due = placeholders
+                .Select(p => (Placeholder: p, State: StateOf(p)))
+                .Where(x => force || x.State.NextCheckUtc == null || x.State.NextCheckUtc <= now)
+                .OrderBy(x => x.State.NextCheckUtc ?? DateTime.MinValue)
+                .Take(Math.Max(1, config.AutoMoviesMaxPerRun))
+                .ToList();
+
+            for (var i = 0; i < due.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var (placeholder, state) = due[i];
+                try
+                {
+                    await CheckAsync(placeholder, state, report, ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Codes and type names only: tracker links and TMDb URLs carry keys.
+                    _logger.LogWarning("Placeholder check of '{Name}' failed ({Type})", state.Name, ex.GetType().Name);
+                    state.State = "error";
+                    state.Message = ex is TmdbException or DiscoveryException ? "помилка: " + ex.Message : "помилка перевірки, див. журнал Jellyfin";
+                    state.LastCheckedUtc = Clock();
+                    state.NextCheckUtc = Clock() + RetryError;
+                }
+
+                report.Checked++;
+                SaveState();
+                if (i + 1 < due.Count && SearchDelay > TimeSpan.Zero)
+                {
+                    await Task.Delay(SearchDelay, ct);
+                }
+            }
+
+            return report;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task CheckAsync(StrmEngine.MoviePlaceholder placeholder, MovieWatchDto state, MoviesRunReport report, CancellationToken ct)
+    {
+        var now = Clock();
+        state.LastCheckedUtc = now;
+        var tmdbId = placeholder.TmdbId ?? (placeholder.ImdbId != null ? await _tmdb.FindMovieIdAsync(placeholder.ImdbId, ct) : null);
+        state.TmdbId = tmdbId;
+        if (tmdbId == null)
+        {
+            Set(state, "no_id", "TMDb не знає цього фільму за id із заглушки", now + RetryStale);
+            return;
+        }
+
+        // The Add fills the placeholder it finds for these ids: it must be this one, never a second folder.
+        var details = await _tmdb.GetMovieDetailsAsync(tmdbId.Value, ct);
+        var folder = _engine.FindMoviePlaceholderDirectory(tmdbId.Value, details.ImdbId ?? placeholder.ImdbId);
+        if (folder == null || !string.Equals(Path.GetFullPath(folder), Path.GetFullPath(placeholder.Folder), StringComparison.Ordinal))
+        {
+            Set(state, "error", "id фільму на TMDb не збігаються з заглушкою", now + RetryStale);
+            return;
+        }
+
+        var result = await _discovery.AddAsync(tmdbId.Value, ct);
+        now = Clock();
+        if (result.Status == "stream")
+        {
+            state.State = "added";
+            state.ReleaseTitle = result.ReleaseTitle;
+            state.AddedUtc = now;
+            state.WaitingSinceUtc = null;
+            state.Message = "додано: " + result.ReleaseTitle;
+            state.NextCheckUtc = null;
+            report.Added++;
+            report.Changes.Add(state.Name);
+            _logger.LogInformation("Placeholder movie '{Name}' got a release: {Release}", state.Name, result.ReleaseTitle);
+            return;
+        }
+
+        if (result.Status == "exists")
+        {
+            Set(state, "exists", "фільм уже є в бібліотеці з роздачею", now + RecheckExists);
+            return;
+        }
+
+        if (TransientReasons.Contains(result.Reason))
+        {
+            Set(state, "waiting", Explain(result.Reason, result.Rejections), now + RetryTransient);
+            return;
+        }
+
+        state.WaitingSinceUtc ??= now;
+        var next = now - state.WaitingSinceUtc.Value >= StaleAfter ? RetryStale : RetryWaiting;
+        Set(state, "waiting", Explain(result.Reason, result.Rejections), now + next);
+    }
+
+    private static string Explain(string reason, IReadOnlyCollection<string> rejections) => reason switch
+    {
+        "no_verified_release" when rejections.Contains("id_missing") =>
+            "є лише роздачі без id (Toloka, Mazepa); їх бере перемикач «дозволити без id» в «Популярне зараз»",
+        "no_verified_release" when rejections.Contains("not_freeleech") => "є лише роздачі не freeleech",
+        "no_verified_release" => "на трекерах немає роздачі, що точно є цим фільмом",
+        "no_verified_files" => "роздачі знайдено, але жодна не містить рівно один файл фільму",
+        "metadata_unavailable" => "не вдалося завантажити .torrent роздачі",
+        "search_failed" => "пошук не вдався, повтор за годину",
+        "torrserver_unavailable" => "TorrServer недоступний, повтор за годину",
+        _ => "роздачу не додано (" + reason + ")"
+    };
+
+    private static void Set(MovieWatchDto state, string code, string message, DateTime next)
+    {
+        state.State = code;
+        state.Message = message;
+        state.NextCheckUtc = next;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // State (small JSON file in the plugin data folder)
+    // ------------------------------------------------------------------------------------------------------------
+
+    private MovieWatchDto StateOf(StrmEngine.MoviePlaceholder placeholder)
+    {
+        lock (_stateLock)
+        {
+            var state = LoadState();
+            if (!state.TryGetValue(placeholder.Folder, out var entry))
+            {
+                entry = new MovieWatchDto { Key = placeholder.Folder };
+                state[placeholder.Folder] = entry;
+            }
+
+            entry.Name = Path.GetFileName(placeholder.Folder);
+            return entry;
+        }
+    }
+
+    // A placeholder that is gone (filled by hand, deleted) is forgotten; an added one stays listed for a week.
+    private void Forget(IReadOnlyList<StrmEngine.MoviePlaceholder> placeholders)
+    {
+        lock (_stateLock)
+        {
+            var known = placeholders.Select(p => p.Folder).ToHashSet(StringComparer.Ordinal);
+            var state = LoadState();
+            var cutoff = Clock() - TimeSpan.FromDays(7);
+            foreach (var (key, entry) in state.ToList())
+            {
+                if (!known.Contains(key) && !(entry.State == "added" && entry.AddedUtc > cutoff))
+                {
+                    state.Remove(key);
+                }
+            }
+        }
+    }
+
+    private Dictionary<string, MovieWatchDto> LoadState()
+    {
+        if (_state != null)
+        {
+            return _state;
+        }
+
+        try
+        {
+            if (File.Exists(_statePath))
+            {
+                var list = JsonSerializer.Deserialize<List<MovieWatchDto>>(File.ReadAllText(_statePath)) ?? new List<MovieWatchDto>();
+                _state = list.Where(e => !string.IsNullOrWhiteSpace(e.Key)).GroupBy(e => e.Key, StringComparer.Ordinal)
+                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+                return _state;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("The placeholder-movie state file could not be read ({Type}); starting empty", ex.GetType().Name);
+        }
+
+        _state = new Dictionary<string, MovieWatchDto>(StringComparer.Ordinal);
+        return _state;
+    }
+
+    private void SaveState()
+    {
+        lock (_stateLock)
+        {
+            try
+            {
+                var temp = _statePath + ".tmp";
+                File.WriteAllText(temp, JsonSerializer.Serialize(LoadState().Values.ToList()));
+                File.Move(temp, _statePath, overwrite: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning("The placeholder-movie state file could not be written ({Type})", ex.GetType().Name);
+            }
+        }
+    }
+}

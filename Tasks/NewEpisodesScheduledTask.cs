@@ -12,18 +12,20 @@ public class NewEpisodesScheduledTask : IScheduledTask
 
     private readonly ILogger<NewEpisodesScheduledTask> _logger;
     private readonly NewEpisodesService _service;
+    private readonly PlaceholderMoviesService _movies;
 
-    public NewEpisodesScheduledTask(ILogger<NewEpisodesScheduledTask> logger, NewEpisodesService service)
+    public NewEpisodesScheduledTask(ILogger<NewEpisodesScheduledTask> logger, NewEpisodesService service, PlaceholderMoviesService movies)
     {
         _logger = logger;
         _service = service;
+        _movies = movies;
     }
 
-    public string Name => "Torr2Jelly New Episodes";
+    public string Name => "Torr2Jelly New Episodes & Placeholders";
 
     public string Key => "Torr2JellyNewEpisodesTask";
 
-    public string Description => "Adds newly aired episodes of the library's series from the trackers";
+    public string Description => "Adds newly aired episodes of the library's series and finds releases for placeholder movies";
 
     public string Category => "Library";
 
@@ -48,19 +50,26 @@ public class NewEpisodesScheduledTask : IScheduledTask
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        if (!config.AutoEpisodesEnabled)
-        {
-            _logger.LogInformation("Torr2Jelly new-episode check is disabled. Skipping task.");
-            return;
-        }
-
         progress?.Report(0);
         try
         {
-            var report = await _service.RunAsync(force: false, onlyItem: null, cancellationToken, progress);
-            _logger.LogInformation(
-                "Torr2Jelly new-episode check: {Checked} series checked, {Searched} searched, {Added} episode(s) added",
-                report.Checked, report.Searched, report.Added);
+            if (config.AutoEpisodesEnabled)
+            {
+                var report = await _service.RunAsync(force: false, onlyItem: null, cancellationToken, new Progress<double>(p => progress?.Report(p * 0.7)));
+                _logger.LogInformation(
+                    "Torr2Jelly new-episode check: {Checked} series checked, {Searched} searched, {Added} episode(s) added",
+                    report.Checked, report.Searched, report.Added);
+            }
+            else
+            {
+                _logger.LogInformation("Torr2Jelly new-episode check is disabled.");
+            }
+
+            if (config.AutoMoviesFillPlaceholders)
+            {
+                var movies = await _movies.RunAsync(force: false, cancellationToken);
+                _logger.LogInformation("Torr2Jelly placeholder movies: {Checked} checked, {Added} filled", movies.Checked, movies.Added);
+            }
         }
         finally
         {

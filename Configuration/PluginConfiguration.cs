@@ -106,6 +106,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Also find a release for series that are only a placeholder in the library.</summary>
     public bool AutoEpisodesFillPlaceholders { get; set; } = false;
 
+    /// <summary>Look for a release for every movie that is only a placeholder (same checks as "Trending now" Add).</summary>
+    public bool AutoMoviesFillPlaceholders { get; set; } = true;
+
+    /// <summary>Movie placeholders searched per run.</summary>
+    public int AutoMoviesMaxPerRun { get; set; } = 5;
+
     /// <summary>TMDb ids of series that are not watched for new episodes.</summary>
     public List<string> AutoEpisodesDisabledSeries { get; set; } = new();
 

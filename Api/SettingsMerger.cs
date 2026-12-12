@@ -184,6 +184,7 @@ internal static class SettingsMerger
             .ToList();
         config.AutoEpisodesIntervalMinutes = Math.Clamp(config.AutoEpisodesIntervalMinutes, 15, 7 * 24 * 60);
         config.AutoEpisodesMaxSeriesPerRun = Math.Clamp(config.AutoEpisodesMaxSeriesPerRun, 1, 100);
+        config.AutoMoviesMaxPerRun = Math.Clamp(config.AutoMoviesMaxPerRun, 1, 50);
 
         var rules = new List<TrackerRule>();
         foreach (var rule in config.TrackerRules ?? new List<TrackerRule>())

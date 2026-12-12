@@ -2985,6 +2985,75 @@ public class StrmEngine
         return keys;
     }
 
+    /// <summary>A movie placeholder: its folder and the ids its .strm names.</summary>
+    public sealed record MoviePlaceholder(string Folder, string? ImdbId, int? TmdbId);
+
+    /// <summary>
+    /// Every movie placeholder in the category folders (series placeholders are left out), one per folder. A folder
+    /// that already holds a real stream next to its placeholder is left out too: it is no longer waiting.
+    /// </summary>
+    public IReadOnlyList<MoviePlaceholder> ListMoviePlaceholders()
+    {
+        var list = new List<MoviePlaceholder>();
+        var seen = new HashSet<string>(PathComparer);
+        foreach (var root in GetScanRoots(GetCategoryRoots()))
+        {
+            try
+            {
+                if (!Directory.Exists(root))
+                {
+                    continue;
+                }
+
+                foreach (var file in Directory.EnumerateFiles(root, "*.strm", StrmTreeEnumeration))
+                {
+                    var text = TryReadStrmText(file);
+                    if (!IsPlaceholderText(text) || text!.Contains("kind=tv", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var dir = Path.GetDirectoryName(file);
+                    if (string.IsNullOrEmpty(dir) || File.Exists(Path.Combine(dir, "tvshow.nfo")) ||
+                        FindSeriesFolderOfPlaceholder(dir, root) != null || !seen.Add(dir))
+                    {
+                        continue;
+                    }
+
+                    if (Directory.EnumerateFiles(dir, "*.strm").Any(other => TryReadStrmHash(other) != null))
+                    {
+                        continue;
+                    }
+
+                    var keys = PlaceholderKeysFromText(text);
+                    if (keys.Any(k => k.StartsWith(KeyTmdbSeries, StringComparison.Ordinal) || k.StartsWith(KeyTvdb, StringComparison.Ordinal)))
+                    {
+                        continue;
+                    }
+
+                    var imdb = keys.FirstOrDefault(k => k.StartsWith("tt", StringComparison.OrdinalIgnoreCase));
+                    int? tmdb = null;
+                    var tmdbKey = keys.FirstOrDefault(k => k.StartsWith(KeyTmdbMovie, StringComparison.Ordinal));
+                    if (tmdbKey != null && int.TryParse(tmdbKey.AsSpan(KeyTmdbMovie.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0)
+                    {
+                        tmdb = id;
+                    }
+
+                    if (imdb != null || tmdb != null)
+                    {
+                        list.Add(new MoviePlaceholder(dir, imdb?.ToLowerInvariant(), tmdb));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not enumerate .strm files in {Root}", root);
+            }
+        }
+
+        return list;
+    }
+
     // Maps the ids (see PlaceholderKeysFromText) of every placeholder .strm in the category folders to the folder it
     // sits in (first one wins).
     private Dictionary<string, string> BuildPlaceholderIndex(IReadOnlyList<CategoryRoot> roots)

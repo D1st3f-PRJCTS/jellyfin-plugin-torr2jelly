@@ -137,6 +137,14 @@ Nothing found is retried after 6 hours, and daily once the episode has been miss
 
 Seasons older than the latest one in the library are not back-filled, and a fully aired season is not re-checked for a re-release: add those from the series page.
 
+### Placeholder movies (automatic)
+
+The same task looks for a release for every movie that is only a placeholder (5 per run by default). Each one goes through exactly the "Trending now" **Add**: the release must name the movie by id (or, with "allow releases without ids", by exact title and year), pass the tracker and freeleech rules and hold one movie file; then it takes the placeholder's place. A movie without a release is looked at again after a day, and weekly once it has waited two weeks. The admin page lists every placeholder movie with the reason it is still waiting.
+
+### Watched state of new episodes
+
+Jellyfin keeps watched state by the series' ids and the episode number, not by the file, so an episode that was missing (or a series marked watched as a whole) can make a file that arrives later show as watched. The plugin takes that inherited mark off new episodes in its folders when they were never played on the server (play count 0). Real playbacks are never touched.
+
 ### Trending movies on the home screen (admins)
 
 Administrators using Jellyfin Web get a **Trending now** row below the library folders, with today's or this week's TMDB movies. A poster opens the overview, cast, year, runtime, genres and the TMDB and IMDb ratings (shown separately). The row needs the TMDb API key from **Settings → Indexers**. IMDb ratings come from IMDb's [daily non-commercial dataset](https://data.imdb.com/non-commercial-datasets/), which is refreshed in the background and kept compressed on disk; a rating that is missing there is shown as unavailable.

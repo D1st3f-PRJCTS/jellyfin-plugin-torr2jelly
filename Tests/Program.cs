@@ -500,6 +500,7 @@ using (var f = new Fixture())
     Check(found.Count == 1 && found[0].ImdbId == "tt0133093", "Torznab id results are merged with the name results");
 }
 await SeriesTests.RunAsync(Check);
+await GuardAndMovieTests.RunAsync(Check);
 Console.WriteLine($"{passed} checks passed.");
 
 public class Proxy : DispatchProxy
@@ -522,6 +523,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
     public bool IgnoreUploadCategory, IgnoreSetCategory, FailFinalCategory;
     public bool QueueManualAfterUpload;
     public bool LibraryLookupFails;
+    public bool FindReturnsMatrix;
     public BaseItem? LibraryMovie;
     public Task<TorrTorrent?>? SlowManualAdd;
     public TaskCompletionSource? ManualAddStarted, ReleaseManualAdd;
@@ -586,6 +588,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
         if (uri.Host == "api.themoviedb.org")
         {
             var movie = new { id = 603, title = "Матриця", original_title = "The Matrix", imdb_id = "tt0133093", release_date = "1999-03-30", overview = "Опис", adult = false, runtime = 136, vote_average = 8.2, vote_count = 100, genres = new[] { new { id = 28, name = "Бойовик" } }, credits = new { cast = new[] { new { name = "Keanu Reeves", character = "Neo", profile_path = "/actor.jpg" } } }, alternative_titles = new { titles = new[] { new { title = "Матриця" } } } };
+            if (uri.AbsolutePath.StartsWith("/3/find/")) return Json(new { movie_results = FindReturnsMatrix ? new object[] { new { id = 603 } } : Array.Empty<object>() });
             return Json(uri.AbsolutePath.Contains("trending") ? new { results = new object[] { movie, new { id = 999, adult = true } } } : movie);
         }
         if (uri.Host == "indexer.test")

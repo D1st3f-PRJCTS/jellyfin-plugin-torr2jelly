@@ -1,0 +1,455 @@
+using System.Net;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using Jellyfin.Plugin.Torr2Jelly;
+using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using Jellyfin.Plugin.Torr2Jelly.Daemon;
+using Jellyfin.Plugin.Torr2Jelly.Engine;
+using Jellyfin.Plugin.Torr2Jelly.Search;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Serialization;
+using Microsoft.Extensions.Logging.Abstractions;
+
+/// <summary>New episodes of library series: a fake TMDb, indexer and TorrServer around the real engine and service.</summary>
+public static class SeriesTests
+{
+    public static async Task RunAsync(Action<bool, string> check)
+    {
+        // ---- what a release name says
+        foreach (var (title, seasons, last) in new (string, int[], int?)[]
+        {
+            ("Show S02E01-07 1080p", new[] { 2 }, 7),
+            ("Дім дракона (Сезон 2, серії 1-5 з 8) / House of the Dragon (Season 2) (2024) WEB-DL 1080p", new[] { 2 }, 5),
+            ("Show.S03.1080p.WEB-DL", new[] { 3 }, null),
+            ("Show S01-S03 BDRip", new[] { 1, 2, 3 }, null),
+            ("Show (2 сезон) 6 з 10 WEB-DLRip", new[] { 2 }, 6),
+            ("Show S02E04 2160p", new[] { 2 }, 4),
+            ("Show 2019 1080p BluRay", Array.Empty<int>(), null),
+        })
+        {
+            var tag = SeasonTag.Parse(title);
+            check(tag.Seasons.SequenceEqual(seasons) && tag.LastEpisode == last, "season tag: " + title);
+        }
+
+        check(SeasonTag.ReleaseKey("Show S02E01-05 of 8 1080p UKR") == SeasonTag.ReleaseKey("Show S02E01-06 of 8 1080p UKR"), "same release with one more episode has the same key");
+        check(SeasonTag.ReleaseKey("Show S02E01-05 1080p UKR") != SeasonTag.ReleaseKey("Show S02E01-05 2160p UKR"), "another picture quality is another release");
+
+        // ---- a finished series costs no tracker search
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S01 1080p UKR", 1, 1, 8);
+            f.Air(1, 8, ended: true);
+            var report = await f.Service.RunAsync(false, null, default);
+            var state = f.Service.Status().Single();
+            check(report.Checked == 1 && report.Searched == 0 && f.Searches.Count == 0 && state.State == "complete", "a complete series is not searched");
+            check(state.NextCheckUtc > f.Now.AddDays(13), "an ended, complete series is looked at again in two weeks");
+        }
+
+        // ---- the tracker updated the season's release: the new torrent replaces the old one in place
+        using (var f = new SeriesFixture())
+        {
+            var old = await f.Have("A", "Show S02E01-02 of 8 1080p UKR", 2, 1, 2);
+            var before = f.Strm();
+            f.Air(2, 3);
+            var update = f.Offer("B", "Show S02E01-03 of 8 1080p UKR", 2, 1, 3);
+            var report = await f.Service.RunAsync(false, null, default);
+            var after = f.Strm();
+            check(report.Added == 1 && after.Count == 3 && after.Values.All(h => h == update), "the updated release supplies every episode");
+            check(before.Keys.All(after.ContainsKey), "old episodes keep their file names (watched state stays)");
+            check(!f.Server.ContainsKey(old) && f.Server.ContainsKey(update), "the replaced torrent leaves TorrServer");
+            var state = f.Service.Status().Single();
+            check(state.State == "added" && state.LastAdded == "S02E03" && state.Missing.Count == 0, "the status names the added episode");
+            check(!Directory.GetFiles(f.SeriesDir, "*[*", SearchOption.AllDirectories).Any(), "no duplicate episode files are left");
+
+            // a normal sync afterwards changes nothing
+            var sync = await f.Engine.FullSyncFromServerAsync(f.Client, purgeOrphans: true, default);
+            check(sync.Failed == 0 && f.Strm().Count == 3 && f.Strm().Values.All(h => h == update), "a later sync keeps the replaced season as it is");
+        }
+
+        // ---- a release that has nothing new is not added
+        using (var f = new SeriesFixture())
+        {
+            var old = await f.Have("A", "Show S02 WEB-DL 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            f.Offer("B", "Show S02 WEB-DL 720p ENG", 2, 1, 2); // no episode count in the name: only the file list tells
+            var report = await f.Service.RunAsync(false, null, default);
+            var state = f.Service.Status().Single();
+            check(report.Added == 0 && f.Uploads == 0 && f.Strm().Values.All(h => h == old), "a release without the missing episode is left alone");
+            check(state.State == "missing" && state.Missing.SequenceEqual(new[] { "S02E03" }) && state.NextCheckUtc == f.Now.AddHours(6), "missing episodes are retried in six hours");
+
+            f.Now = f.Now.AddHours(1);
+            var searches = f.Searches.Count;
+            await f.Service.RunAsync(false, null, default);
+            check(f.Searches.Count == searches, "nothing is searched before the retry time");
+            f.Now = f.Now.AddDays(8);
+            await f.Service.RunAsync(false, null, default);
+            check(f.Service.Status().Single().NextCheckUtc == f.Now.AddHours(24), "after a week without a release the search runs daily");
+        }
+
+        // ---- a release that says itself it is not ahead is not even downloaded
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 of 8 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            f.Offer("B", "Show S02E01-02 of 8 720p UKR", 2, 1, 2);
+            await f.Service.RunAsync(false, null, default);
+            check(f.Downloads == 0, "a release whose name shows no new episode is not fetched");
+        }
+
+        // ---- partial overlap would show episodes twice; a single new episode beside the old torrent is fine
+        using (var f = new SeriesFixture())
+        {
+            var old = await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            f.Offer("B", "Show S02 other 1080p UKR", 2, 2, 3);
+            await f.Service.RunAsync(false, null, default);
+            check(f.Uploads == 0 && f.Strm().Count == 2, "a release that overlaps without containing the old one is refused");
+            f.Offers.Clear();
+            var single = f.Offer("C", "Show S02E03 1080p UKR", 2, 3, 3);
+            await f.Service.RunAsync(true, null, default);
+            var strm = f.Strm();
+            check(strm.Count == 3 && strm.Values.Count(h => h == old) == 2 && strm.Values.Count(h => h == single) == 1 && f.Server.ContainsKey(old),
+                "a torrent with only the new episode is added next to the old one");
+        }
+
+        // ---- identity: wrong id never, no id only with the exact title
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            f.Offer("B", "Show S02E01-03 1080p UKR", 2, 1, 3, tvdb: 999999);
+            f.Offer("C", "Showdown S02E01-03 1080p UKR", 2, 1, 3, tvdb: null);
+            await f.Service.RunAsync(false, null, default);
+            check(f.Downloads == 0 && f.Strm().Count == 2, "another series' id or a merely similar title is not taken");
+            f.Offers.Clear();
+            var exact = f.Offer("D", "Шоу / Show (Сезон 2, серії 1-3 з 8) 1080p Ukr", 2, 1, 3, tvdb: null);
+            await f.Service.RunAsync(true, null, default);
+            check(f.Strm().Values.All(h => h == exact) && f.Strm().Count == 3, "a tracker without ids is trusted on the exact title");
+        }
+
+        // ---- the search's own rules still apply
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            f.Offer("B", "Show S02E01-03 1080p UKR", 2, 1, 3, freeleech: false);
+            await f.Service.RunAsync(false, null, default);
+            check(f.Uploads == 0 && f.Service.Status().Single().State == "missing", "a release that is not freeleech is not added");
+        }
+
+        // ---- "same release only"
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            f.Config.AutoEpisodesAllowOtherRelease = false;
+            f.Offer("B", "Show S02E01-03 BDRip 720p ENG", 2, 1, 3);
+            await f.Service.RunAsync(false, null, default);
+            check(f.Uploads == 0, "with other releases disallowed only the updated release counts");
+            f.Offer("C", "Show S02E01-03 1080p UKR", 2, 1, 3);
+            await f.Service.RunAsync(true, null, default);
+            check(f.Uploads == 1 && f.Strm().Count == 3, "the updated release is still taken");
+        }
+
+        // ---- same release beats more seeders; Ukrainian audio beats seeders among the others
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            f.Offer("B", "Show S02E01-03 2160p ENG", 2, 1, 3, seeders: 500);
+            var same = f.Offer("C", "Show S02E01-03 1080p UKR", 2, 1, 3, seeders: 2);
+            await f.Service.RunAsync(false, null, default);
+            check(f.Strm().Values.All(h => h == same), "the season's own release is preferred over a better-seeded one");
+        }
+
+        // ---- a new season is added, the finished one stays
+        using (var f = new SeriesFixture())
+        {
+            var first = await f.Have("A", "Show S01 1080p UKR", 1, 1, 8);
+            f.Air(2, 2);
+            var second = f.Offer("B", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Offer("C", "Show S01 2160p UKR", 1, 1, 8);
+            await f.Service.RunAsync(false, null, default);
+            var strm = f.Strm();
+            check(strm.Count == 10 && strm.Values.Count(h => h == first) == 8 && strm.Values.Count(h => h == second) == 2, "a new season joins the series, the old season is untouched");
+        }
+
+        // ---- placeholders: off by default, on by switch
+        using (var f = new SeriesFixture())
+        {
+            f.Placeholder();
+            f.Air(1, 3);
+            var pack = f.Offer("B", "Show S01E01-03 1080p UKR", 1, 1, 3);
+            await f.Service.RunAsync(false, null, default);
+            check(f.Searches.Count == 0 && f.Service.Status().Single().State == "placeholder", "a placeholder series is left alone by default");
+            f.Config.AutoEpisodesFillPlaceholders = true;
+            await f.Service.RunAsync(true, null, default);
+            var strm = f.Strm();
+            check(strm.Count == 3 && strm.Values.All(h => h == pack) && !f.AllStrmText().Any(t => t.Contains("t2j-placeholder")), "with the switch on the placeholder becomes real episodes");
+        }
+
+        // ---- a switched-off series, and a series without ids
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            f.Offer("B", "Show S02E01-03 1080p UKR", 2, 1, 3);
+            f.Config.AutoEpisodesDisabledSeries.Add("4242");
+            await f.Service.RunAsync(false, null, default);
+            check(f.Searches.Count == 0 && f.Service.Status().Single().State == "disabled", "a switched-off series is not searched");
+        }
+
+        using (var f = new SeriesFixture(ids: false))
+        {
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            await f.Service.RunAsync(false, null, default);
+            check(f.Service.Status().Single().State == "no_id" && f.TmdbCalls == 0, "a series without ids is reported, not guessed");
+        }
+
+        // ---- per-run limit
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            await f.AddSecondSeries();
+            f.Air(2, 3);
+            f.Config.AutoEpisodesMaxSeriesPerRun = 1;
+            var report = await f.Service.RunAsync(false, null, default);
+            var states = f.Service.Status();
+            check(report.Searched == 1 && states.Count(s => s.Message != null && s.Message.Contains("ліміт")) == 1, "only so many series are searched per run; the rest wait their turn");
+            report = await f.Service.RunAsync(false, null, default);
+            check(report.Searched == 1 && f.Service.Status().All(s => s.Message == null || !s.Message.Contains("ліміт")), "the waiting series is searched on the next run");
+        }
+
+        // ---- TorrServer without a file list: nothing half-done is left
+        using (var f = new SeriesFixture())
+        {
+            var old = await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            var update = f.Offer("B", "Show S02E01-03 1080p UKR", 2, 1, 3);
+            f.ServerHidesFiles = true;
+            f.Service.PollDelay = TimeSpan.Zero;
+            await f.Service.RunAsync(false, null, default);
+            check(!f.Server.ContainsKey(update) && f.Strm().Count == 2 && f.Strm().Values.All(h => h == old), "a torrent whose files TorrServer does not list is taken back");
+            check(f.Service.Status().Single().NextCheckUtc == f.Now.AddHours(1), "a TorrServer problem is retried within the hour");
+        }
+
+        // ---- TMDb down: reported, retried soon, nothing touched
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.TmdbDown = true;
+            await f.Service.RunAsync(false, null, default);
+            var state = f.Service.Status().Single();
+            check(state.State == "error" && state.NextCheckUtc == f.Now.AddHours(1) && f.Strm().Count == 2, "a TMDb failure is a retry, not a change");
+        }
+
+        // ---- the state survives a restart of the service
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            await f.Service.RunAsync(false, null, default);
+            var again = f.NewService();
+            check(again.Status().Single().Missing.SequenceEqual(new[] { "S02E03" }), "what is missing is remembered across restarts");
+        }
+    }
+}
+
+public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDisposable
+{
+    public string Root = Path.Combine(Path.GetTempPath(), "t2j-series-test-" + Guid.NewGuid().ToString("N"));
+    public DateTime Now = new(2026, 12, 12, 10, 0, 0, DateTimeKind.Utc);
+    public PluginConfiguration Config;
+    public StrmEngine Engine;
+    public TorrClientService Client;
+    public NewEpisodesService Service;
+    public string SeriesDir;
+    public List<string> Searches = new();
+    public int Uploads, Downloads, TmdbCalls;
+    public bool ServerHidesFiles, TmdbDown;
+
+    // TorrServer: hash -> (title, files)
+    public Dictionary<string, (string Title, List<TorrTorrentFile> Files)> Server = new(StringComparer.OrdinalIgnoreCase);
+
+    // The indexer's answer and the .torrent behind every download link.
+    public List<object> Offers = new();
+    private readonly Dictionary<string, byte[]> _torrents = new();
+    private readonly List<BaseItem> _series = new();
+    private readonly IApplicationPaths _paths;
+    private readonly ILibraryManager _lib;
+    private readonly TmdbClient _tmdb;
+    private readonly TorrentSearchService _search;
+    private int _lastSeason = 1, _lastEpisode = 1;
+    private bool _ended;
+
+    public HttpClient CreateClient(string name) => new(this, false);
+
+    public SeriesFixture(bool ids = true)
+    {
+        Directory.CreateDirectory(Root);
+        _paths = DispatchProxy.Create<IApplicationPaths, Proxy>();
+        ((Proxy)(object)_paths).Handler = (m, _) => m.Name.StartsWith("get_") ? m.Name switch {
+            "get_DataPath" => Path.Combine(Root, "data"), "get_ConfigurationDirectoryPath" or "get_PluginConfigurationsPath" => Path.Combine(Root, "config"),
+            _ => Root } : null;
+        Directory.CreateDirectory(Path.Combine(Root, "data")); Directory.CreateDirectory(Path.Combine(Root, "config"));
+        var plugin = new Plugin(_paths, DispatchProxy.Create<IXmlSerializer, Proxy>());
+        if (plugin.Configuration == null) typeof(MediaBrowser.Common.Plugins.BasePlugin<PluginConfiguration>).GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
+            .First(f => f.FieldType == typeof(PluginConfiguration)).SetValue(plugin, new PluginConfiguration());
+        Config = plugin.Configuration!;
+        Config.MediaRootPath = Path.Combine(Root, "media"); Directory.CreateDirectory(Config.MediaRootPath);
+        Config.Categories = new() { new("Shows", "shows", "show", new() { 5000 }, true) };
+        Config.TmdbApiKey = "test-key"; Config.EnableProwlarr = true; Config.EnableTorznab = false;
+        Config.ProwlarrUrl = "http://indexer.test"; Config.ProwlarrApiKey = "private-test-key";
+        Config.ExternalTorrServerUrl = "http://torrserver.test"; Config.TorrServerStreamUrl = "http://torrserver.test";
+        _lib = DispatchProxy.Create<ILibraryManager, Proxy>();
+        ((Proxy)(object)_lib).Handler = (m, _) => m.Name switch { "GetItemList" => new List<BaseItem>(_series), "GetVirtualFolders" => new List<MediaBrowser.Model.Entities.VirtualFolderInfo>(), _ => null };
+        var daemon = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, this, _paths);
+        Engine = new StrmEngine(NullLogger<StrmEngine>.Instance, _lib, DispatchProxy.Create<ILibraryMonitor, Proxy>(), _paths, daemon, this);
+        _tmdb = new TmdbClient(NullLogger<TmdbClient>.Instance, this);
+        _search = new TorrentSearchService(NullLogger<TorrentSearchService>.Instance, new ProwlarrSearchProvider(NullLogger<ProwlarrSearchProvider>.Instance, this), new TorznabSearchProvider(NullLogger<TorznabSearchProvider>.Instance, this));
+        Client = new TorrClientService(NullLogger<TorrClientService>.Instance, this, daemon, _paths);
+        SeriesDir = AddSeries("Show (2024)", "Show", ids ? 4242 : null, ids ? 77 : null);
+        Service = NewService();
+    }
+
+    public NewEpisodesService NewService() => new(_tmdb, Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<NewEpisodesService>.Instance)
+    {
+        SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1), Clock = () => Now
+    };
+
+    private string AddSeries(string folder, string name, int? tmdb, int? tvdb)
+    {
+        var dir = Path.Combine(Config.MediaRootPath, "shows", folder);
+        Directory.CreateDirectory(dir);
+        var item = new MediaBrowser.Controller.Entities.TV.Series { Id = Guid.NewGuid(), Name = name, Path = dir, ProductionYear = 2024 };
+        if (tmdb != null) MediaBrowser.Model.Entities.ProviderIdsExtensions.SetProviderId(item, MediaBrowser.Model.Entities.MetadataProvider.Tmdb, tmdb.Value.ToString());
+        if (tvdb != null) MediaBrowser.Model.Entities.ProviderIdsExtensions.SetProviderId(item, MediaBrowser.Model.Entities.MetadataProvider.Tvdb, tvdb.Value.ToString());
+        _series.Add(item);
+        return dir;
+    }
+
+    public async Task AddSecondSeries()
+    {
+        var dir = AddSeries("Other (2023)", "Other", 4343, 78);
+        var hash = Put("Z", "Other S02E01-02 1080p UKR", 2, 1, 2, out _);
+        await Engine.AddTorrentToSeriesAsync(dir, Torrent(hash));
+    }
+
+    /// <summary>TMDb says the series has aired up to this episode.</summary>
+    public void Air(int season, int episode, bool ended = false) { _lastSeason = season; _lastEpisode = episode; _ended = ended; }
+
+    /// <summary>A torrent already in TorrServer and in the series folder.</summary>
+    public async Task<string> Have(string seed, string title, int season, int from, int to)
+    {
+        var hash = Put(seed, title, season, from, to, out _);
+        var added = await Engine.AddTorrentToSeriesAsync(SeriesDir, Torrent(hash));
+        if (!added.Success || added.EpisodesWritten != to - from + 1) throw new Exception("fixture: series torrent was not written");
+        _lastSeason = season; _lastEpisode = to;
+        return hash;
+    }
+
+    /// <summary>A release the indexer returns. Returns its hash.</summary>
+    public string Offer(string seed, string title, int season, int from, int to, int? tvdb = 77, bool freeleech = true, int seeders = 5)
+    {
+        var bytes = Build(seed, title, season, from, to);
+        var hash = TorrentMetadata.Read(bytes)!.Hash;
+        _torrents[seed] = bytes;
+        Offers.Add(new { title, size = 1000, seeders, protocol = "torrent", indexer = "Test", infoHash = hash, downloadUrl = "http://indexer.test/download/" + seed, tvdbId = tvdb, indexerFlags = freeleech ? new[] { "freeleech" } : Array.Empty<string>() });
+        return hash;
+    }
+
+    public void Placeholder()
+    {
+        var season = Path.Combine(SeriesDir, "Season 01");
+        Directory.CreateDirectory(season);
+        File.WriteAllText(Path.Combine(season, "Show - S01E01.strm"), "http://torrserver.test/t2j-placeholder?tmdb=4242&kind=tv\n");
+    }
+
+    /// <summary>Episode file (relative to the series folder) -> hash it plays.</summary>
+    public Dictionary<string, string> Strm() => Directory.GetFiles(SeriesDir, "*.strm", SearchOption.AllDirectories)
+        .Where(p => TorrentHash.TryExtractFromStrm(File.ReadAllText(p), out _))
+        .ToDictionary(p => Path.GetRelativePath(SeriesDir, p), p => { TorrentHash.TryExtractFromStrm(File.ReadAllText(p), out var h); return h; });
+
+    public IEnumerable<string> AllStrmText() => Directory.GetFiles(SeriesDir, "*.strm", SearchOption.AllDirectories).Select(File.ReadAllText);
+
+    private static byte[] Build(string seed, string title, int season, int from, int to)
+    {
+        var name = "Show." + seed;
+        var files = new StringBuilder();
+        for (var e = from; e <= to; e++)
+        {
+            var file = $"Show.S{season:D2}E{e:D2}.mkv";
+            files.Append("d6:lengthi").Append(1000 + e).Append("e4:pathl").Append(file.Length).Append(':').Append(file).Append("ee");
+        }
+
+        return Encoding.UTF8.GetBytes("d4:infod5:filesl" + files + "e4:name" + name.Length + ":" + name + "ee");
+    }
+
+    private string Put(string seed, string title, int season, int from, int to, out byte[] bytes)
+    {
+        bytes = Build(seed, title, season, from, to);
+        var meta = TorrentMetadata.Read(bytes)!;
+        Server[meta.Hash] = (title, meta.Files);
+        return meta.Hash;
+    }
+
+    private TorrTorrent Torrent(string hash) => new() { Hash = hash, Title = Server[hash].Title, Category = "Shows", FileStats = ServerHidesFiles ? new() : Server[hash].Files };
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        var uri = request.RequestUri!;
+        if (uri.Host == "api.themoviedb.org")
+        {
+            TmdbCalls++;
+            if (TmdbDown) return new(HttpStatusCode.ServiceUnavailable);
+            var seasons = Enumerable.Range(1, _lastSeason).Select(n => new { season_number = n, episode_count = 8 }).Prepend(new { season_number = 0, episode_count = 3 });
+            return Json(new { id = 4242, name = "Шоу", original_name = "Show", first_air_date = "2024-01-05", status = _ended ? "Ended" : "Returning Series", last_episode_to_air = new { season_number = _lastSeason, episode_number = _lastEpisode }, seasons });
+        }
+
+        if (uri.Host == "indexer.test")
+        {
+            if (uri.AbsolutePath.StartsWith("/download/"))
+            {
+                Downloads++;
+                return new(HttpStatusCode.OK) { Content = new ByteArrayContent(_torrents[uri.AbsolutePath["/download/".Length..]]) };
+            }
+
+            lock (Searches) Searches.Add(uri.AbsolutePath + Uri.UnescapeDataString(uri.Query));
+            return Json(Offers);
+        }
+
+        if (uri.Host == "torrserver.test")
+        {
+            if (uri.AbsolutePath == "/torrent/upload")
+            {
+                Uploads++;
+                var part = ((MultipartFormDataContent)request.Content!).First(p => p.Headers.ContentDisposition?.Name?.Trim('"') == "file");
+                var title = ((MultipartFormDataContent)request.Content!).FirstOrDefault(p => p.Headers.ContentDisposition?.Name?.Trim('"') == "title");
+                var meta = TorrentMetadata.Read(await part.ReadAsByteArrayAsync(ct))!;
+                Server[meta.Hash] = (title == null ? meta.Name : await title.ReadAsStringAsync(ct), meta.Files);
+                return Json(Torrent(meta.Hash));
+            }
+
+            using var doc = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var action = doc.RootElement.GetProperty("action").GetString();
+            var hash = doc.RootElement.TryGetProperty("hash", out var h) ? h.GetString() ?? "" : "";
+            if (action == "list") return Json(Server.Keys.Select(Torrent).ToArray());
+            if (action == "get") return Server.ContainsKey(hash) ? Json(Torrent(hash)) : new(HttpStatusCode.NotFound);
+            if (action == "rem") { Server.Remove(hash); return Json(new { }); }
+            return Json(new { });
+        }
+
+        throw new Exception("Unexpected network request: " + uri.Host);
+    }
+
+    private static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json") };
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        try { Directory.Delete(Root, true); } catch (IOException) { }
+    }
+}

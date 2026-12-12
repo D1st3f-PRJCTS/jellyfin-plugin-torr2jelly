@@ -87,6 +87,22 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool AutoSyncTorrents { get; set; } = true;
     public int AutoSyncIntervalMinutes { get; set; } = 15;
 
+    // New episodes: a scheduled task that adds episodes of the library's series as they air (Engine/NewEpisodesService).
+    public bool AutoEpisodesEnabled { get; set; } = true;
+    public int AutoEpisodesIntervalMinutes { get; set; } = 180;
+
+    /// <summary>Series searched on the trackers per run (TMDb is asked for every series that is due).</summary>
+    public int AutoEpisodesMaxSeriesPerRun { get; set; } = 10;
+
+    /// <summary>When the release a season came from was not updated, take the episodes from another release.</summary>
+    public bool AutoEpisodesAllowOtherRelease { get; set; } = true;
+
+    /// <summary>Also find a release for series that are only a placeholder in the library.</summary>
+    public bool AutoEpisodesFillPlaceholders { get; set; } = false;
+
+    /// <summary>TMDb ids of series that are not watched for new episodes.</summary>
+    public List<string> AutoEpisodesDisabledSeries { get; set; } = new();
+
     // Renaming toggles
     public bool EnableMovieRenaming { get; set; } = true;
     public bool EnableShowRenaming { get; set; } = true;

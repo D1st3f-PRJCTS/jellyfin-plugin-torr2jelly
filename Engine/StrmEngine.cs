@@ -770,6 +770,29 @@ public class StrmEngine
         return owner != null && TorrentHash.Equal(owner, hash);
     }
 
+    // Torrents the series torrent being written right now replaces (see ReplaceSeriesTorrentsAsync). Their episode
+    // files are overwritten in place, so the episode keeps its file name and with it its Jellyfin item and watched
+    // state. Set and cleared under the engine lock.
+    private IReadOnlyCollection<string>? _superseded;
+
+    /// <summary><see cref="IsOwnedByAnotherTorrent"/>, except that a file of a torrent being replaced is free to take.</summary>
+    private bool IsTakenByAnotherTorrent(string path, string hash)
+    {
+        if (!IsOwnedByAnotherTorrent(path, hash))
+        {
+            return false;
+        }
+
+        var superseded = _superseded;
+        if (superseded == null || superseded.Count == 0)
+        {
+            return true;
+        }
+
+        var owner = TryReadStrmHash(path);
+        return owner == null || !superseded.Any(old => TorrentHash.Equal(old, owner));
+    }
+
     /// <summary>True when the file exists and is not a .strm of <paramref name="hash"/> (another torrent's, or not ours at all).</summary>
     private static bool IsOwnedByAnotherTorrent(string path, string hash)
     {
@@ -1700,7 +1723,7 @@ public class StrmEngine
     {
         var first = Path.Combine(dir, strmFileName);
         var sameSyncCollision = usedPaths.Contains(first);
-        if (!sameSyncCollision && !IsOwnedByAnotherTorrent(first, hash))
+        if (!sameSyncCollision && !IsTakenByAnotherTorrent(first, hash))
         {
             usedPaths.Add(first);
             return first;
@@ -1715,7 +1738,7 @@ public class StrmEngine
         foreach (var suffix in suffixes)
         {
             var candidate = Path.Combine(dir, InsertBeforeExtension(strmFileName, suffix));
-            if (!usedPaths.Contains(candidate) && !IsOwnedByAnotherTorrent(candidate, hash))
+            if (!usedPaths.Contains(candidate) && !IsTakenByAnotherTorrent(candidate, hash))
             {
                 chosen = candidate;
                 break;
@@ -3944,6 +3967,111 @@ public class StrmEngine
         {
             _lock.Release();
         }
+    }
+
+    /// <summary>
+    /// <see cref="AddTorrentToSeriesAsync"/> for a torrent that takes the place of others already in the series folder
+    /// (a season pack the tracker re-released with more episodes). The episodes of the <paramref name="superseded"/>
+    /// torrents are overwritten in place under their existing file names, what is left of those torrents in the folder
+    /// is removed, and they are forgotten as series torrents. The torrents themselves stay in TorrServer: the caller
+    /// removes them once nothing else uses them. Refused while the new torrent's file list is not loaded, because a
+    /// later sync would then write the episodes next to the old ones instead of over them.
+    /// </summary>
+    public async Task<SeriesTorrentResultDto> ReplaceSeriesTorrentsAsync(
+        string seriesDir,
+        TorrTorrent torrent,
+        IReadOnlyCollection<string> superseded,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(torrent);
+        ArgumentNullException.ThrowIfNull(superseded);
+
+        var hash = TorrentHash.Normalize(torrent.Hash ?? string.Empty);
+        var result = new SeriesTorrentResultDto { TorrentHash = hash };
+        if (!TorrentHash.IsValid(hash))
+        {
+            result.Failure = SeriesTorrentFailure.InvalidHash;
+            result.Message = "invalid torrent hash";
+            return result;
+        }
+
+        var old = superseded.Select(TorrentHash.Normalize).Where(h => TorrentHash.IsValid(h) && !TorrentHash.Equal(h, hash)).Distinct().ToList();
+        if (torrent.GetEffectiveFiles().Count == 0)
+        {
+            result.Pending = true;
+            result.Message = "TorrServer has not loaded the torrent's file list yet.";
+            return result;
+        }
+
+        await _lock.WaitAsync(ct);
+        try
+        {
+            if (!RecoverDiscoveryJournal(hash))
+            {
+                result.Message = "discovery recovery pending";
+                return result;
+            }
+
+            _discoveryMarkers.ClearForManual(hash);
+            _superseded = old;
+            result = await AddTorrentToSeriesCoreAsync(seriesDir, torrent, hash, result, ct);
+            if (!result.Success || result.Pending)
+            {
+                return result;
+            }
+
+            var managedRoots = GetManagedRoots();
+            var dir = Canonicalize(seriesDir) ?? seriesDir;
+            foreach (var oldHash in old)
+            {
+                DeleteObsoleteStrmInDirectory(dir, oldHash, Array.Empty<string>(), managedRoots, ct);
+                if (_altStore.TryGet(oldHash, out var entry) && entry.IsSeries && PathEquals(Canonicalize(entry.TargetDir) ?? entry.TargetDir, dir))
+                {
+                    _altStore.Unregister(oldHash);
+                }
+            }
+
+            NotifyPathChanged(dir);
+            return result;
+        }
+        finally
+        {
+            _superseded = null;
+            _lock.Release();
+        }
+    }
+
+    /// <summary>One episode .strm of a series folder: which torrent it plays (null for a placeholder or a foreign file).</summary>
+    public sealed record SeriesEpisodeFile(string Path, int Season, int Episode, int LastEpisode, string? Hash, bool IsPlaceholder);
+
+    /// <summary>
+    /// The episode .strm files below <paramref name="seriesDir"/>, with the season and episode read from the file name
+    /// the way a sync writes them. Read-only; a missing folder gives an empty list.
+    /// </summary>
+    public IReadOnlyList<SeriesEpisodeFile> ListSeriesEpisodes(string seriesDir)
+    {
+        var list = new List<SeriesEpisodeFile>();
+        if (string.IsNullOrWhiteSpace(seriesDir) || !Directory.Exists(seriesDir))
+        {
+            return list;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(seriesDir, "*.strm", StrmTreeEnumeration))
+        {
+            var text = TryReadStrmText(file);
+            var placeholder = IsPlaceholderText(text);
+            string? owner = null;
+            if (!placeholder && TorrentHash.TryExtractFromStrm(text, out var parsed))
+            {
+                owner = parsed;
+            }
+
+            var info = EpisodeMatcher.ParseEpisodeInfo(System.IO.Path.GetRelativePath(seriesDir, file).Replace('\\', '/'), 0);
+            var lastEpisode = info.EndEpisodeNumber is { } end && end > info.EpisodeNumber ? end : info.EpisodeNumber;
+            list.Add(new SeriesEpisodeFile(file, info.SeasonNumber, info.EpisodeNumber, lastEpisode, owner, placeholder));
+        }
+
+        return list;
     }
 
     // Callers hold the engine lock and pass a valid, normalised hash.

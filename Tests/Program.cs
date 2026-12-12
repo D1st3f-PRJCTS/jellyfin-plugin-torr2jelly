@@ -493,6 +493,7 @@ using (var f = new Fixture())
     Check(f.Searches.Any(q => q.Contains("t=movie") && q.Contains("imdbid=0133093")) && f.Searches.Any(q => q.Contains("t=search") && q.Contains("q=The Matrix 1999")), "Torznab is asked by id and by name");
     Check(found.Count == 1 && found[0].ImdbId == "tt0133093", "Torznab id results are merged with the name results");
 }
+await SeriesTests.RunAsync(Check);
 Console.WriteLine($"{passed} checks passed.");
 
 public class Proxy : DispatchProxy

@@ -64,6 +64,7 @@ public sealed class NewEpisodesService
     private static readonly TimeSpan RecheckEnded = TimeSpan.FromDays(14);
     private static readonly TimeSpan RetryError = TimeSpan.FromHours(1);
 
+    private readonly WatchedStateGuard? _guard;
     private readonly TmdbClient _tmdb;
     private readonly StrmEngine _engine;
     private readonly TorrentSearchService _search;
@@ -94,8 +95,10 @@ public sealed class NewEpisodesService
         IHttpClientFactory factory,
         ILibraryManager library,
         IApplicationPaths paths,
-        ILogger<NewEpisodesService> logger)
+        ILogger<NewEpisodesService> logger,
+        WatchedStateGuard? guard = null)
     {
+        _guard = guard;
         _tmdb = tmdb;
         _engine = engine;
         _search = search;
@@ -532,6 +535,11 @@ public sealed class NewEpisodesService
             {
                 outcome.Added.Add(episode);
             }
+
+            // Episodes that were not in the library before must not arrive marked watched (see WatchedStateGuard).
+            _guard?.MarkFresh(_engine.ListSeriesEpisodes(item.Dir)
+                .Where(f => TorrentHash.Equal(f.Hash, metadata.Hash) && Enumerable.Range(f.Episode, Math.Max(1, f.LastEpisode - f.Episode + 1)).Any(e => outcome.Added.Contains((f.Season, e))))
+                .Select(f => f.Path));
 
             outcome.Replaced = superseded.Count;
             outcome.ReleaseTitle = release.Title;

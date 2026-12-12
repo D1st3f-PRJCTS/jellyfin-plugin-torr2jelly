@@ -11,57 +11,68 @@ public static class GuardAndMovieTests
 {
     public static async Task RunAsync(Action<bool, string> check)
     {
-        // ---- inherited "watched" on a new episode is taken off; a real playback is kept
+        // ---- a file the plugin just added loses a carried-over "watched" mark; nothing else is touched
         using (var f = new SeriesFixture())
         {
+            var now = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
             var alice = new Jellyfin.Data.Entities.User("alice", "default", "default");
             var bob = new Jellyfin.Data.Entities.User("bob", "default", "default");
             var data = new Dictionary<string, UserItemData>
             {
-                ["alice"] = new() { Key = "k", Played = true, PlayCount = 0, LastPlayedDate = DateTime.UtcNow },  // inherited
-                ["bob"] = new() { Key = "k", Played = true, PlayCount = 2, LastPlayedDate = DateTime.UtcNow },    // really watched
+                ["alice"] = new() { Key = "k", Played = true, PlayCount = 3, LastPlayedDate = now.AddDays(-20) }, // carried over (even with plays)
+                ["bob"] = new() { Key = "k", Played = false, PlayCount = 0 },
             };
             var saved = new List<(string User, bool Played)>();
             var userData = DispatchProxy.Create<IUserDataManager, Proxy>();
-            var calls = new List<string>();
-            ((Proxy)(object)userData).Handler = (m, a) =>
+            ((Proxy)(object)userData).Handler = (m, a) => m.Name switch
             {
-                calls.Add(m.Name + "(" + string.Join(",", (a ?? Array.Empty<object?>()).Select(x => x?.GetType().Name)) + ")");
-                return m.Name switch
-                {
-                    "GetUserData" when a![0] is Jellyfin.Data.Entities.User u => data[u.Username],
-                    "SaveUserData" when a![0] is Jellyfin.Data.Entities.User u && a[2] is UserItemData d => Record(saved, u.Username, d),
-                    "SaveUserData" when a![0] is Guid id && a[2] is UserItemData d => Record(saved, id == alice.Id ? "alice" : "bob", d),
-                    _ => null
-                };
+                "GetUserData" when a![0] is Jellyfin.Data.Entities.User u => data[u.Username],
+                "SaveUserData" when a![0] is Jellyfin.Data.Entities.User u && a[2] is UserItemData d => Record(saved, u.Username, d),
+                "SaveUserData" when a![0] is Guid id && a[2] is UserItemData d => Record(saved, id == alice.Id ? "alice" : "bob", d),
+                _ => null
             };
             var users = DispatchProxy.Create<IUserManager, Proxy>();
             ((Proxy)(object)users).Handler = (m, _) => m.Name == "get_Users" ? new List<Jellyfin.Data.Entities.User> { alice, bob } : null;
-            var path = Path.Combine(f.SeriesDir, "Season 02", "Show - S02E05.strm");
-            var episode = new Episode { Id = Guid.NewGuid(), Path = path };
+            var fresh = new Episode { Id = Guid.NewGuid(), Path = Path.Combine(f.SeriesDir, "Season 02", "Show - S02E05.strm") };
+            var old = new Episode { Id = Guid.NewGuid(), Path = Path.Combine(f.SeriesDir, "Season 02", "Show - S02E01.strm") };
             var previous = BaseItem.UserDataManager;
             BaseItem.UserDataManager = userData;
             try
             {
                 var library = DispatchProxy.Create<ILibraryManager, Proxy>();
-                ((Proxy)(object)library).Handler = (m, a) => m.Name == "GetItemById" && !m.IsGenericMethod ? episode : null;
-                var now = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
-                var guard = new WatchedStateGuard(library, userData, users, f.Engine, NullLogger<WatchedStateGuard>.Instance) { Clock = () => now };
-                guard.Enqueue(new Episode { Id = Guid.NewGuid(), Path = "/elsewhere/Show - S01E01.strm" });  // not the plugin's folder
-                guard.Enqueue(episode);
-                check(guard.Process() == 0 && saved.Count == 0, "a new episode is not judged before Jellyfin has attached its user data");
+                ((Proxy)(object)library).Handler = (m, a) => m.Name == "GetItemById" && !m.IsGenericMethod ? (a![0] is Guid g && g == old.Id ? old : fresh) : null;
+                var guard = new WatchedStateGuard(library, userData, users, NullLogger<WatchedStateGuard>.Instance) { Clock = () => now };
+                guard.MarkFresh(new[] { fresh.Path });
+                guard.Enqueue(old);   // an item the plugin did not just add: never queued
+                guard.Enqueue(fresh);
+                check(guard.Process() == 0 && saved.Count == 0, "a new item is not judged before Jellyfin has attached its user data");
                 now = now.AddSeconds(61);
-                var cleared = guard.Process();
-                check(cleared == 1 && saved.SequenceEqual(new[] { ("alice", false) }), "an inherited mark is taken off; a real playback is kept");
-                check(!data["alice"].Played && data["bob"].Played && data["bob"].PlayCount == 2, "only the never-played mark changed");
+                check(guard.Process() == 1 && saved.SequenceEqual(new[] { ("alice", false) }), "a carried-over mark on a file the plugin added is taken off, play count or not");
+                check(data["alice"].Played == false, "the mark is gone");
+                now = now.AddMinutes(1);
+                data["bob"].Played = true; data["bob"].PlayCount = 1; data["bob"].LastPlayedDate = now; // bob watches it right away
                 now = now.AddMinutes(10);
-                data["alice"].Played = true; // re-attached late by Jellyfin
-                check(guard.Process() == 1 && guard.Process() == 0, "a mark attached late is caught by the second look, then the episode is done");
+                check(guard.Process() == 0 && data["bob"].Played, "a playback after the file was added is kept");
+                check(guard.Process() == 0, "after the second look the item is done");
             }
             finally
             {
                 BaseItem.UserDataManager = previous;
             }
+        }
+
+        // ---- the new-episode service registers exactly the episodes it brought in, not the ones it replaced
+        using (var f = new SeriesFixture())
+        {
+            var guard = new WatchedStateGuard(DispatchProxy.Create<ILibraryManager, Proxy>(), DispatchProxy.Create<IUserDataManager, Proxy>(), DispatchProxy.Create<IUserManager, Proxy>(), NullLogger<WatchedStateGuard>.Instance);
+            var service = f.NewService(guard);
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            f.Offer("B", "Show S02E01-03 1080p UKR", 2, 1, 3); // the season's own release, one episode more: replaces A in place
+            await service.RunAsync(false, null, default);
+            var fresh = ((System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>)typeof(WatchedStateGuard)
+                .GetField("_fresh", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(guard)!).Keys.Select(Path.GetFileName).ToList();
+            check(fresh.Count == 1 && fresh[0]!.Contains("S02E03"), "only the episode that was not there before is treated as new");
         }
 
         // ---- placeholder movies get the verified release, then are left alone

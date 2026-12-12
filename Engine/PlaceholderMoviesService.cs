@@ -53,6 +53,7 @@ public sealed class PlaceholderMoviesService
         "search_failed", "torrserver_unavailable", "rollback_pending", "recovery_pending", "write_failed", "intake_superseded"
     };
 
+    private readonly WatchedStateGuard? _guard;
     private readonly TmdbClient _tmdb;
     private readonly StrmEngine _engine;
     private readonly MovieDiscoveryService _discovery;
@@ -67,8 +68,9 @@ public sealed class PlaceholderMoviesService
 
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
-    public PlaceholderMoviesService(TmdbClient tmdb, StrmEngine engine, MovieDiscoveryService discovery, IApplicationPaths paths, ILogger<PlaceholderMoviesService> logger)
+    public PlaceholderMoviesService(TmdbClient tmdb, StrmEngine engine, MovieDiscoveryService discovery, IApplicationPaths paths, ILogger<PlaceholderMoviesService> logger, WatchedStateGuard? guard = null)
     {
+        _guard = guard;
         _tmdb = tmdb;
         _engine = engine;
         _discovery = discovery;
@@ -170,6 +172,9 @@ public sealed class PlaceholderMoviesService
         now = Clock();
         if (result.Status == "stream")
         {
+            // The movie was only a placeholder until now: it must not arrive marked watched (see WatchedStateGuard).
+            _guard?.MarkFresh(Directory.EnumerateFiles(placeholder.Folder, "*.strm")
+                .Where(path => TorrentHash.TryExtractFromStrm(File.ReadAllText(path), out _)));
             state.State = "added";
             state.ReleaseTitle = result.ReleaseTitle;
             state.AddedUtc = now;

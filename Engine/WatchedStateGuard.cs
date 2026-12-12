@@ -1,7 +1,8 @@
-using System.Collections.Concurrent;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Reflection;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using Microsoft.Extensions.Hosting;
@@ -10,11 +11,13 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 
 /// <summary>
-/// Jellyfin keeps watched state by the series' ids and the episode number, not by the file. An episode that was missing
-/// (shown from TMDb metadata) or a series marked watched as a whole carries "watched" under those keys, and a file that
-/// arrives for that episode later inherits it, although it was never played. This guard takes that inherited mark off
-/// new episodes in the plugin's folders: an episode that is marked watched while its play count is zero was never
-/// played on this server. A real playback (play count 1 or more) is never touched.
+/// Jellyfin keeps watched state by ids (the series' ids plus the episode number, the movie's ids), not by the file.
+/// A file the plugin adds on its own (a new episode, a placeholder movie that got its release) can therefore arrive
+/// already marked watched, carried over from a missing episode, a series marked watched as a whole, a placeholder or a
+/// Trakt import. This guard takes that mark off exactly those files: the services register what they add
+/// (<see cref="MarkFresh"/>), and when Jellyfin creates the item the mark is removed for every user, unless the user
+/// played it after it was added. Nothing else in the library is ever touched, whatever its play count says (external
+/// players do not always count plays).
 ///
 /// The user API differs between Jellyfin releases (the <c>User</c> type moved to another assembly in 10.11), so users
 /// and the per-user calls are resolved by reflection; everything else is the same in every supported release.
@@ -23,22 +26,22 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
 {
     // Jellyfin re-attaches the user data of a new item by its keys around the time the item is added: look twice.
     private static readonly TimeSpan[] Checks = { TimeSpan.FromSeconds(60), TimeSpan.FromMinutes(10) };
+    private static readonly TimeSpan FreshFor = TimeSpan.FromHours(24);
 
     private readonly ILibraryManager _library;
     private readonly IUserDataManager _userData;
     private readonly IUserManager _users;
-    private readonly StrmEngine _engine;
     private readonly ILogger<WatchedStateGuard> _logger;
-    private readonly ConcurrentDictionary<Guid, DateTime> _queue = new();
+    private readonly ConcurrentDictionary<string, DateTime> _fresh = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<Guid, (DateTime AddedAt, DateTime SeenAt)> _queue = new();
     private Timer? _timer;
     private int _warned;
 
-    public WatchedStateGuard(ILibraryManager library, IUserDataManager userData, IUserManager users, StrmEngine engine, ILogger<WatchedStateGuard> logger)
+    public WatchedStateGuard(ILibraryManager library, IUserDataManager userData, IUserManager users, ILogger<WatchedStateGuard> logger)
     {
         _library = library;
         _userData = userData;
         _users = users;
-        _engine = engine;
         _logger = logger;
     }
 
@@ -60,36 +63,54 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
 
     public void Dispose() => _timer?.Dispose();
 
+    /// <summary>The .strm files of episodes or a movie the plugin has just added on its own.</summary>
+    public void MarkFresh(IEnumerable<string> strmPaths)
+    {
+        var now = Clock();
+        foreach (var path in strmPaths)
+        {
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                _fresh[Normalize(path)] = now;
+            }
+        }
+
+        foreach (var (path, at) in _fresh.ToArray())
+        {
+            if (now - at > FreshFor)
+            {
+                _fresh.TryRemove(path, out _);
+            }
+        }
+    }
+
     private void OnItemAdded(object? sender, ItemChangeEventArgs e) => Enqueue(e.Item);
 
-    /// <summary>Remembers a new real episode in the plugin's folders for the check.</summary>
+    /// <summary>Queues a new item for the check when it is one of the files the plugin just added.</summary>
     internal void Enqueue(BaseItem? item)
     {
         try
         {
-            if (item is Episode episode && !episode.IsVirtualItem && IsOurs(episode.Path))
+            if (item is (Episode or Movie) && !item.IsVirtualItem && !string.IsNullOrEmpty(item.Path) &&
+                _fresh.TryRemove(Normalize(item.Path), out var addedAt))
             {
-                _queue[episode.Id] = Clock();
+                _queue[item.Id] = (addedAt, Clock());
             }
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Could not queue a new episode for the watched-state check");
+            _logger.LogDebug(ex, "Could not queue a new item for the watched-state check");
         }
     }
 
-    private bool IsOurs(string? path) =>
-        !string.IsNullOrEmpty(path) && path.EndsWith(".strm", StringComparison.OrdinalIgnoreCase) && _engine.IsPathInsideManagedRoots(path);
-
-    /// <summary>Checks the episodes whose time has come; returns how many marks were taken off.</summary>
+    /// <summary>Checks the items whose time has come; returns how many marks were taken off.</summary>
     internal int Process()
     {
         var cleared = 0;
         var now = Clock();
-        foreach (var (id, added) in _queue.ToArray())
+        foreach (var (id, (addedAt, seenAt)) in _queue.ToArray())
         {
-            var age = now - added;
-            var due = Checks.Count(c => age >= c);
+            var due = Checks.Count(c => now - seenAt >= c);
             if (due == 0)
             {
                 continue;
@@ -97,16 +118,16 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
 
             try
             {
-                if (_library.GetItemById(id) is Episode episode)
+                if (_library.GetItemById(id) is { } item)
                 {
-                    cleared += ClearInherited(episode);
+                    cleared += ClearInherited(item, addedAt);
                 }
             }
             catch (Exception ex)
             {
                 if (Interlocked.Exchange(ref _warned, 1) == 0)
                 {
-                    _logger.LogWarning(ex, "The watched-state check of new episodes failed");
+                    _logger.LogWarning(ex, "The watched-state check of new items failed");
                 }
             }
 
@@ -119,8 +140,11 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
         return cleared;
     }
 
-    /// <summary>Takes "watched" off <paramref name="item"/> for every user who has it marked without ever playing it.</summary>
-    internal int ClearInherited(BaseItem item)
+    /// <summary>
+    /// Takes "watched" off <paramref name="item"/> for every user, except for a user who played it after
+    /// <paramref name="addedAt"/> (the moment the plugin added the file).
+    /// </summary>
+    internal int ClearInherited(BaseItem item, DateTime addedAt)
     {
         var cleared = 0;
         var getUserData = FindMethod(_userData.GetType(), "GetUserData", 2, p => p[0].ParameterType.Name == "User" && p[1].ParameterType == typeof(BaseItem));
@@ -132,16 +156,19 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
 
         foreach (var user in Users())
         {
-            if (getUserData.Invoke(_userData, new[] { user, item }) is UserItemData data && data.Played && data.PlayCount == 0)
+            if (getUserData.Invoke(_userData, new[] { user, item }) is UserItemData data && data.Played &&
+                (data.LastPlayedDate == null || data.LastPlayedDate.Value.ToUniversalTime() < addedAt))
             {
                 markUnplayed.Invoke(item, new[] { user });
                 cleared++;
-                _logger.LogInformation("Took the inherited 'watched' mark off the new episode {Path} (never played)", item.Path);
+                _logger.LogInformation("Took the carried-over 'watched' mark off {Path}, which the plugin has just added", item.Path);
             }
         }
 
         return cleared;
     }
+
+    private static string Normalize(string path) => Path.GetFullPath(path);
 
     private IEnumerable<object> Users()
     {

@@ -141,9 +141,9 @@ Seasons older than the latest one in the library are not back-filled, and a full
 
 The same task looks for a release for every movie that is only a placeholder (5 per run by default). Each one goes through exactly the "Trending now" **Add**: the release must name the movie by id (or, with "allow releases without ids", by exact title and year), pass the tracker and freeleech rules and hold one movie file; then it takes the placeholder's place. A movie without a release is looked at again after a day, and weekly once it has waited two weeks. The admin page lists every placeholder movie with the reason it is still waiting.
 
-### Watched state of new episodes
+### Watched state of what the plugin adds
 
-Jellyfin keeps watched state by the series' ids and the episode number, not by the file, so an episode that was missing (or a series marked watched as a whole) can make a file that arrives later show as watched. The plugin takes that inherited mark off new episodes in its folders when they were never played on the server (play count 0). Real playbacks are never touched.
+Jellyfin keeps watched state by ids (series ids plus episode number, movie ids), not by the file, so an episode that was missing, a series marked watched as a whole, a placeholder or a Trakt import can make a file arrive already marked watched. When the plugin adds an episode that was not in the library, or fills a placeholder movie, it takes that carried-over mark off for every user, unless the user played the file after it was added. Nothing else in the library is touched, whatever its play count says: external players do not always count plays.
 
 ### Trending movies on the home screen (admins)
 

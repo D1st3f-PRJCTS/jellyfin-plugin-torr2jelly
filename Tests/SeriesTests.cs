@@ -393,7 +393,7 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
         Service = NewService();
     }
 
-    public NewEpisodesService NewService() => new(_tmdb, Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<NewEpisodesService>.Instance)
+    public NewEpisodesService NewService(WatchedStateGuard? guard = null) => new(_tmdb, Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<NewEpisodesService>.Instance, guard)
     {
         SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1), Clock = () => Now
     };

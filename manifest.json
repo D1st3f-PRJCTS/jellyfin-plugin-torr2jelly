@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.2.0.0",
+        "changelog": "Placeholder movies: the scheduled task also looks for a release for movies that are only placeholders, through the same verified Add as Trending now, with a per-movie back-off and the reason shown on the admin page. New episodes no longer show as watched when Jellyfin hands them a mark they never earned (play count 0).",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.2.0.0/Torr2Jelly_1.2.0.0.zip",
+        "checksum": "31b1d96f33ed010c35ed5f92e21f1a65",
+        "timestamp": "2026-12-12T23:34:02Z"
+      },
+      {
         "version": "1.1.1.0",
         "changelog": "New episodes: single episodes, seasons and multi-season packs are all taken when they hold a missing episode. A release that shares episodes with the library is added next to it; Jellyfin shows the shared episodes as versions of one episode. Only the season's own release, re-released with more episodes, still replaces the old torrent in place.",
         "targetAbi": "10.9.0.0",

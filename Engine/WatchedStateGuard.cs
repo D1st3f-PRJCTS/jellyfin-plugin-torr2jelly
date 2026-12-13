@@ -63,15 +63,30 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
 
     public void Dispose() => _timer?.Dispose();
 
-    /// <summary>The .strm files of episodes or a movie the plugin has just added on its own.</summary>
+    /// <summary>
+    /// The .strm files of episodes or a movie the plugin has just added on its own. Jellyfin may already have created
+    /// the item (its library monitor can be quicker than the add's own bookkeeping): such an item is queued at once,
+    /// the others when Jellyfin adds them.
+    /// </summary>
     public void MarkFresh(IEnumerable<string> strmPaths)
     {
         var now = Clock();
         foreach (var path in strmPaths)
         {
-            if (!string.IsNullOrWhiteSpace(path))
+            if (string.IsNullOrWhiteSpace(path))
             {
-                _fresh[Normalize(path)] = now;
+                continue;
+            }
+
+            var key = Normalize(path);
+            _fresh[key] = now;
+            try
+            {
+                Enqueue(_library.FindByPath(key, false));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not look up {Path} in the library", key);
             }
         }
 

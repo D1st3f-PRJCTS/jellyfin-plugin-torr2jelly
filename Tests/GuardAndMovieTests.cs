@@ -61,6 +61,39 @@ public static class GuardAndMovieTests
             }
         }
 
+        // ---- an item Jellyfin created before the plugin registered the file is checked too
+        using (var f = new SeriesFixture())
+        {
+            var now = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
+            var carol = new Jellyfin.Data.Entities.User("carol", "default", "default");
+            var data = new UserItemData { Key = "k", Played = true, PlayCount = 1, LastPlayedDate = now.AddDays(-60) };
+            var userData = DispatchProxy.Create<IUserDataManager, Proxy>();
+            ((Proxy)(object)userData).Handler = (m, a) => m.Name == "GetUserData" ? data : null;
+            var users = DispatchProxy.Create<IUserManager, Proxy>();
+            ((Proxy)(object)users).Handler = (m, _) => m.Name == "get_Users" ? new List<Jellyfin.Data.Entities.User> { carol } : null;
+            var movie = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Path = Path.Combine(f.Config.MediaRootPath, "movies", "Film (2017)", "Film (2017).strm") };
+            var library = DispatchProxy.Create<ILibraryManager, Proxy>();
+            ((Proxy)(object)library).Handler = (m, a) => m.Name switch
+            {
+                "FindByPath" when a![0] is string path && path == movie.Path => movie,
+                "GetItemById" when !m.IsGenericMethod => movie,
+                _ => null
+            };
+            var previous = BaseItem.UserDataManager;
+            BaseItem.UserDataManager = userData;
+            try
+            {
+                var guard = new WatchedStateGuard(library, userData, users, NullLogger<WatchedStateGuard>.Instance) { Clock = () => now };
+                guard.MarkFresh(new[] { movie.Path }); // the item exists already: no ItemAdded will come
+                now = now.AddSeconds(61);
+                check(guard.Process() == 1 && !data.Played, "an item Jellyfin created before the plugin registered it loses the carried-over mark too");
+            }
+            finally
+            {
+                BaseItem.UserDataManager = previous;
+            }
+        }
+
         // ---- the new-episode service registers exactly the episodes it brought in, not the ones it replaced
         using (var f = new SeriesFixture())
         {

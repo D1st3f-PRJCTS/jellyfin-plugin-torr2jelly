@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.2.3.0",
+        "changelog": "Fixes: the admin page no longer wipes the saved state of the new-episode and placeholder checks (everything was searched again after a restart); an episode or movie the plugin adds also loses a carried-over 'watched' mark when Jellyfin created its item before the plugin had registered the file.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.2.3.0/Torr2Jelly_1.2.3.0.zip",
+        "checksum": "0f481f19b544565569f25a0a04a02b40",
+        "timestamp": "2026-12-13T12:25:25Z"
+      },
+      {
         "version": "1.2.2.0",
         "changelog": "Watched state: an episode or movie the plugin adds also loses a carried-over 'watched' mark when Jellyfin created its item before the plugin had registered the file.",
         "targetAbi": "10.9.0.0",

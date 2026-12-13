@@ -83,7 +83,9 @@ public sealed class PlaceholderMoviesService
     {
         lock (_stateLock)
         {
+            // Copies: callers (the API) blank the server paths, which must not reach the saved state.
             return LoadState().Values
+                .Select(m => JsonSerializer.Deserialize<MovieWatchDto>(JsonSerializer.Serialize(m))!)
                 .OrderByDescending(m => m.State == "added")
                 .ThenByDescending(m => m.AddedUtc ?? DateTime.MinValue)
                 .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)

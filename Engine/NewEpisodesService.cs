@@ -123,7 +123,9 @@ public sealed class NewEpisodesService
     {
         lock (_stateLock)
         {
+            // Copies: callers (the API) blank the server paths, which must not reach the saved state.
             return LoadState().Values
+                .Select(s => JsonSerializer.Deserialize<EpisodeWatchDto>(JsonSerializer.Serialize(s))!)
                 .OrderByDescending(s => s.State == "missing")
                 .ThenByDescending(s => s.LastAddedUtc ?? DateTime.MinValue)
                 .ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase)

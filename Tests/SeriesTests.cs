@@ -324,6 +324,19 @@ public static class SeriesTests
             check(state.State == "error" && state.NextCheckUtc == f.Now.AddHours(1) && f.Strm().Count == 2, "a TMDb failure is a retry, not a change");
         }
 
+        // ---- the status the API hands out is a copy: blanking its paths does not touch the saved state
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            await f.Service.RunAsync(false, null, default);
+            foreach (var entry in f.Service.Status()) entry.Key = string.Empty; // what the API does
+            f.Now = f.Now.AddHours(7);
+            await f.Service.RunAsync(false, null, default); // saves the state again
+            var again = f.NewService();
+            check(again.Status().Count == 1 && again.Status().Single().Missing.SequenceEqual(new[] { "S02E03" }), "the saved state keeps its keys after the API has shown it");
+        }
+
         // ---- the state survives a restart of the service
         using (var f = new SeriesFixture())
         {

@@ -68,6 +68,18 @@ type Engine struct {
 
 	stop chan struct{}
 	wg   sync.WaitGroup
+	// Short background tasks (metadata waits, tunnel moves, record writes, imports): Close waits
+	// for them before the store closes.
+	bg sync.WaitGroup
+}
+
+// goBg runs f in the background, accounted in e.bg.
+func (e *Engine) goBg(f func()) {
+	e.bg.Add(1)
+	go func() {
+		defer e.bg.Done()
+		f()
+	}()
 }
 
 type ephemeralTorrent struct {
@@ -209,22 +221,33 @@ func (e *Engine) Start() {
 	go e.watchPortFile()
 	go e.tunnelLoop()
 	if e.conf().SeedResume {
-		go e.resumeSeeding()
+		e.goBg(e.resumeSeeding)
 	}
 }
 
 func (e *Engine) Close() {
 	close(e.stop)
 	e.wg.Wait()
+	type stat struct {
+		hash   string
+		du, dd int64
+	}
+	var stats []stat
 	e.mu.Lock()
 	var drop []*Active
 	for h, a := range e.active {
-		e.persistStats(a)
+		if du, dd := e.statsDelta(a); du != 0 || dd != 0 {
+			stats = append(stats, stat{a.hashStr, du, dd})
+		}
 		delete(e.active, h)
 		drop = append(drop, a)
 	}
 	e.mu.Unlock()
-	// Drop first, so the client queues "stopped" for every tracker, and give the announces a moment:
+	// The totals go to the store now, before main closes it.
+	for _, s := range stats {
+		e.addStats(s.hash, s.du, s.dd)
+	}
+	// Drop first, so the client queues "stopped" for every tracker, and give the announces time:
 	// Client.Close closes the tracker clients right away and would lose them. anacrolix has no way to
 	// ask whether they went out (its status dump races with the announcer), so wait a fixed time,
 	// and only when there was a tracker to tell.
@@ -237,7 +260,7 @@ func (e *Engine) Close() {
 	}
 	if withTrackers {
 		select {
-		case <-time.After(2 * time.Second):
+		case <-time.After(5 * time.Second):
 		case <-e.cl.Closed():
 		}
 	}
@@ -250,6 +273,16 @@ func (e *Engine) Close() {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		e.log.Warn("torrent client did not close in time")
+	}
+	bgDone := make(chan struct{})
+	go func() {
+		e.bg.Wait()
+		close(bgDone)
+	}()
+	select {
+	case <-bgDone:
+	case <-time.After(10 * time.Second):
+		e.log.Warn("background tasks did not finish in time")
 	}
 	e.cache.Close()
 	// The client closes its uTP socket (and so our PacketConn) in a goroutine of its own; closing

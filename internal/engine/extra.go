@@ -140,3 +140,9 @@ func trimSecret(u string) string {
 func (e *Engine) SpecFromLink(ctx context.Context, link string) (*Spec, error) {
 	return SpecFromLink(ctx, link, e.HTTPUserAgent(), e.linkClient())
 }
+
+// Streams is the number of open streams.
+func (e *Engine) Streams() int64 { return e.streams.Load() }
+
+// MaxStreams is the configured stream limit (0: none).
+func (e *Engine) MaxStreams() int { return e.conf().MaxStreams }

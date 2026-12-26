@@ -141,7 +141,7 @@ func (m *Manager) Scan(known func(metainfo.Hash) bool) error {
 		}
 		for _, f := range files {
 			name := f.Name()
-			if strings.HasSuffix(name, ".part") {
+			if strings.HasSuffix(name, ".part") || strings.HasPrefix(name, ".import-") {
 				os.Remove(filepath.Join(dir, name))
 				continue
 			}

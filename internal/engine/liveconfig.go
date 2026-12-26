@@ -248,9 +248,9 @@ func (e *Engine) applyLive(old, run *config.Config, reread bool) {
 				e.log.Error("leaving the host network", "err", err)
 			}
 		}
-		go e.reconcileNetwork("mode")
+		e.goBg(func() { e.reconcileNetwork("mode") })
 	case run.NetworkMode == "tunnel" && (reread || !reflect.DeepEqual(run.Tunnel, old.Tunnel)):
-		go e.reconcileNetwork("config")
+		e.goBg(func() { e.reconcileNetwork("config") })
 	}
 	if run.PeerPort != old.PeerPort && run.PeerPort > 0 && !(run.NetworkMode == "tunnel" && run.Tunnel.NATPMP) {
 		_ = e.SetPeerPort(run.PeerPort, "config")

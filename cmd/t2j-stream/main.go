@@ -236,6 +236,9 @@ func serve(args []string) int {
 	hs.Shutdown(ctx) // streams are long-lived: give them a moment, then cut them
 	cancel()
 	hs.Close()
+	if !srv.Wait(5 * time.Second) {
+		log.Warn("some requests were still running at shutdown")
+	}
 	e.Close()
 	log.Info("stopped")
 	return exitOK

@@ -18,6 +18,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -36,10 +37,13 @@ type Server struct {
 	// When set, mutating calls need "Authorization: Bearer <Token>" (or Basic with the token as
 	// password). Streams and reads stay open: .strm files carry no credentials.
 	Token string
+
+	inflight sync.WaitGroup
+	ffpSem   chan struct{}
 }
 
 func New(e *engine.Engine, cfg *config.Config, log *slog.Logger) *Server {
-	s := &Server{e: e, cfg: cfg, log: log, mux: http.NewServeMux()}
+	s := &Server{e: e, cfg: cfg, log: log, mux: http.NewServeMux(), ffpSem: make(chan struct{}, 2)}
 	m := s.mux
 	m.HandleFunc("GET /echo", s.echo)
 	m.HandleFunc("POST /torrents", s.torrents)
@@ -56,7 +60,27 @@ func New(e *engine.Engine, cfg *config.Config, log *slog.Logger) *Server {
 
 func (s *Server) Mux() *http.ServeMux { return s.mux }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.inflight.Add(1)
+	defer s.inflight.Done()
+	s.mux.ServeHTTP(w, r)
+}
+
+// Wait waits up to d for the requests being served to finish (after the HTTP server closed their
+// connections, streams end promptly).
+func (s *Server) Wait(d time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		s.inflight.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
+}
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
 	buf, err := json.Marshal(v)
@@ -427,6 +451,12 @@ func (z *sizeOnly) Seek(off int64, whence int) (int64, error) {
 }
 
 func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, a *engine.Active, index int, start time.Time) {
+	if max := s.e.MaxStreams(); max > 0 && s.e.Streams() >= int64(max) {
+		s.e.M.StreamStartError.WithLabelValues("too_many_streams").Inc()
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusServiceUnavailable, "too many streams")
+		return
+	}
 	st, err := s.e.OpenStream(r.Context(), a, index)
 	if err != nil {
 		if errors.Is(err, engine.ErrFileNotFound) {
@@ -560,6 +590,14 @@ func (s *Server) ffp(w http.ResponseWriter, r *http.Request) {
 	bin := s.ffprobePath()
 	if bin == "" {
 		writeError(w, http.StatusNotFound, "ffprobe binary not found")
+		return
+	}
+	select {
+	case s.ffpSem <- struct{}{}:
+		defer func() { <-s.ffpSem }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		writeError(w, http.StatusTooManyRequests, "ffprobe is busy")
 		return
 	}
 	hash, id := r.PathValue("hash"), r.PathValue("id")

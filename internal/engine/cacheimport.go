@@ -70,7 +70,7 @@ func (e *Engine) ImportTorrServerCache(dir string, hashes []string) error {
 			want[x.HexString()] = true
 		}
 	}
-	go e.runCacheImport(dir, want)
+	e.goBg(func() { e.runCacheImport(dir, want) })
 	return nil
 }
 

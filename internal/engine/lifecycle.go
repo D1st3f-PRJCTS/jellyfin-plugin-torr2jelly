@@ -85,7 +85,7 @@ func (e *Engine) load(h metainfo.Hash, reason string) (*Active, error) {
 	e.log.Info("torrent loaded", "hash", hash, "title", rec.Title, "reason", reason, "has_info", t.Info() != nil,
 		"private", rec.Private)
 	if t.Info() == nil {
-		go e.awaitInfo(a)
+		e.goBg(func() { e.awaitInfo(a) })
 	}
 	return a, nil
 }
@@ -161,15 +161,23 @@ func (e *Engine) dropActive(a *Active, reason string) {
 
 // persistStats adds the session's new traffic to the record's totals. e.mu is held.
 func (e *Engine) persistStats(a *Active) {
+	if du, dd := e.statsDelta(a); du != 0 || dd != 0 {
+		hash := a.hashStr
+		e.goBg(func() { e.addStats(hash, du, dd) })
+	}
+}
+
+// statsDelta takes the session's traffic not yet in the record. e.mu is held.
+func (e *Engine) statsDelta(a *Active) (du, dd int64) {
 	ts := a.t.Stats()
 	up, down := ts.BytesWrittenData.Int64(), ts.BytesReadUsefulData.Int64()
-	du, dd := up-a.persistedUp, down-a.persistedDown
-	if du == 0 && dd == 0 {
-		return
-	}
+	du, dd = up-a.persistedUp, down-a.persistedDown
 	a.persistedUp, a.persistedDown = up, down
-	hash := a.hashStr
-	go e.updateRecord(hash, func(r *store.Record) {
+	return
+}
+
+func (e *Engine) addStats(hash string, du, dd int64) {
+	e.updateRecord(hash, func(r *store.Record) {
 		r.Uploaded += du
 		r.Downloaded += dd
 	})
@@ -278,11 +286,19 @@ func (e *Engine) housekeeping() {
 		case <-e.stop:
 			return
 		case <-persist.C:
+			var retry []*Active
 			e.mu.Lock()
 			for _, a := range e.active {
 				e.persistStats(a)
+				if a.unresolved > 0 {
+					retry = append(retry, a)
+				}
 			}
 			e.mu.Unlock()
+			// Tracker names that did not resolve get another try.
+			for _, a := range retry {
+				e.retrack(a)
+			}
 		case <-tick.C:
 			e.sample()
 			e.resumeWrites()

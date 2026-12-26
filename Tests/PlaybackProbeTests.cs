@@ -161,9 +161,9 @@ public static class PlaybackProbeTests
         try { parsed = XDocument.Parse(esc); } catch { ok = false; }
         check(ok && esc.Contains("a&amp;b&lt;c") && parsed!.Descendants("audio").Elements("language").Any(e => e.Value == "ukr") , "escaping: & and < escaped, control chars dropped, output parses");
 
-        var ep = StreamDetailsNfo.CreateEpisodeNfo(d);
+        var ep = StreamDetailsNfo.Merge("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\" ?>\n<episodedetails>\n  <title>Pilot</title>\n</episodedetails>\n", d);
         var epDoc = XDocument.Parse(ep);
-        check(epDoc.Root!.Name == "episodedetails" && epDoc.Root.Element("runtime") != null && epDoc.Root.Element("fileinfo") != null, "CreateEpisodeNfo: episodedetails with runtime and fileinfo");
+        check(epDoc.Root!.Name == "episodedetails" && epDoc.Root.Element("runtime") != null && epDoc.Root.Element("fileinfo") != null && epDoc.Root.Element("title")!.Value == "Pilot", "episode NFO merge: runtime and fileinfo added, title kept");
         check(StreamDetailsNfo.Merge(ep, d) == ep, "an episode NFO merge is idempotent");
     }
 
@@ -197,36 +197,36 @@ public static class PlaybackProbeTests
             // episode
             var ep = Path.Combine(root, "show", "Season 01"); Directory.CreateDirectory(ep);
             var epStrm = Path.Combine(ep, "Show - S01E01.strm"); File.WriteAllText(epStrm, "x");
-            var t = StreamDetailsNfo.ResolveTargets(epStrm, true, out var create);
-            check(t.Count == 1 && t[0] == Path.Combine(ep, "Show - S01E01.nfo") && create, "episode: sidecar, created when missing");
-            File.WriteAllText(t[0], "<episodedetails/>");
-            t = StreamDetailsNfo.ResolveTargets(epStrm, true, out create);
-            check(t.Count == 1 && !create, "episode: existing sidecar is not created");
+            var t = StreamDetailsNfo.ResolveTargets(epStrm, true);
+            check(t.Count == 0, "episode: a missing sidecar NFO is never created");
+            File.WriteAllText(Path.Combine(ep, "Show - S01E01.nfo"), "<episodedetails/>");
+            t = StreamDetailsNfo.ResolveTargets(epStrm, true);
+            check(t.Count == 1 && t[0] == Path.Combine(ep, "Show - S01E01.nfo"), "episode: an existing sidecar NFO is the target");
 
             // movie, sidecar + twin movie.nfo
             var m = Path.Combine(root, "Film (2020)"); Directory.CreateDirectory(m);
             var strm = Path.Combine(m, "Film (2020).strm"); File.WriteAllText(strm, "x");
             var sidecar = Path.Combine(m, "Film (2020).nfo"); var movieNfo = Path.Combine(m, "movie.nfo");
             File.WriteAllText(sidecar, MovieXml); File.WriteAllText(movieNfo, StreamDetailsNfo.Merge(MovieXml, Details()));
-            t = StreamDetailsNfo.ResolveTargets(strm, false, out create);
-            check(t.Count == 2 && t.Contains(sidecar) && t.Contains(movieNfo) && !create, "movie: sidecar + twin movie.nfo (differing only in details)");
+            t = StreamDetailsNfo.ResolveTargets(strm, false);
+            check(t.Count == 2 && t.Contains(sidecar) && t.Contains(movieNfo), "movie: sidecar + twin movie.nfo (differing only in details)");
             File.WriteAllText(movieNfo, MovieXml.Replace("<year>2020", "<year>1999"));
-            t = StreamDetailsNfo.ResolveTargets(strm, false, out create);
-            check(t.Count == 1 && t[0] == sidecar && !create, "movie: a different movie.nfo is left alone");
+            t = StreamDetailsNfo.ResolveTargets(strm, false);
+            check(t.Count == 1 && t[0] == sidecar, "movie: a different movie.nfo is left alone");
 
             // movie without sidecar
             var m2 = Path.Combine(root, "Other (2021)"); Directory.CreateDirectory(m2);
             var strm2 = Path.Combine(m2, "Other (2021).strm"); File.WriteAllText(strm2, "x");
             File.WriteAllText(Path.Combine(m2, "movie.nfo"), MovieXml);
-            t = StreamDetailsNfo.ResolveTargets(strm2, false, out create);
-            check(t.Count == 1 && t[0] == Path.Combine(m2, "movie.nfo") && !create, "movie: no sidecar, single .strm -> movie.nfo");
+            t = StreamDetailsNfo.ResolveTargets(strm2, false);
+            check(t.Count == 1 && t[0] == Path.Combine(m2, "movie.nfo"), "movie: no sidecar, single .strm -> movie.nfo");
             File.WriteAllText(Path.Combine(m2, "Other (2021) 4K.strm"), "x");
-            t = StreamDetailsNfo.ResolveTargets(strm2, false, out create);
-            check(t.Count == 0 && !create, "movie: no sidecar, two .strm -> nothing");
+            t = StreamDetailsNfo.ResolveTargets(strm2, false);
+            check(t.Count == 0, "movie: no sidecar, two .strm -> nothing");
             var m3 = Path.Combine(root, "Bare"); Directory.CreateDirectory(m3);
             var strm3 = Path.Combine(m3, "Bare.strm"); File.WriteAllText(strm3, "x");
-            t = StreamDetailsNfo.ResolveTargets(strm3, false, out create);
-            check(t.Count == 0 && !create, "movie: nothing to write and never created");
+            t = StreamDetailsNfo.ResolveTargets(strm3, false);
+            check(t.Count == 0, "movie: nothing to write and never created");
         }
         finally
         {
@@ -263,6 +263,8 @@ public static class PlaybackProbeTests
             check(cache.Get(Hash, 3) == null, "another file index is a miss");
             check(MediaProbeCache.Key(Hash.ToUpperInvariant(), 2) == MediaProbeCache.Key(Hash, 2) && MediaProbeCache.Key(Hash, 2) == Hash + ":2", "Key normalizes hash case");
 
+            check(new MediaProbeCache(dir, NullLogger.Instance).Get(Hash, 2) == null, "nothing reaches the file before Flush");
+            cache.Flush();
             var again = new MediaProbeCache(dir, NullLogger.Instance).Get(Hash, 2);
             check(again != null && again.Video!.Height == 2160 && again.Subtitles.Count == 1, "a new instance reads the saved result");
 
@@ -304,10 +306,19 @@ public static class PlaybackProbeTests
         var r0 = await Sync(plain);
         check(r0.Success && Nfos().Length >= 1 && Nfos().All(p => !File.ReadAllText(p).Contains("<fileinfo>")), "no cache entry: movie NFOs carry no <fileinfo>");
 
-        // with a cache entry: details in movie.nfo and <folder>.nfo
+        // with a cache entry but WriteStreamDetailsNfo off (the default): still no details
         var cache = new MediaProbeCache(Path.Combine(f.Root, "probe-full"), NullLogger.Instance);
         cache.Set(hash, 17, Details());
         var engine = Build(cache);
+        var config = Jellyfin.Plugin.Torr2Jelly.Plugin.Instance!.Configuration;
+        config.WriteStreamDetailsNfo = false;
+        var rOff = await Sync(engine);
+        check(rOff.Success && Nfos().All(p => !File.ReadAllText(p).Contains("<fileinfo>")), "WriteStreamDetailsNfo off: cached details are not written");
+
+        // with a cache entry and the option on: details in movie.nfo and <folder>.nfo
+        config.WriteStreamDetailsNfo = true;
+        try
+        {
         var r1 = await Sync(engine);
         var files = Nfos();
         var movieNfo = files.FirstOrDefault(p => Path.GetFileName(p) == "movie.nfo");
@@ -321,5 +332,10 @@ public static class PlaybackProbeTests
         var stamp = before.ToDictionary(kv => kv.Key, kv => File.GetLastWriteTimeUtc(kv.Key));
         await Sync(engine);
         check(stamp.All(kv => File.GetLastWriteTimeUtc(kv.Key) == kv.Value), "second sync does not even rewrite the NFO files");
+        }
+        finally
+        {
+            config.WriteStreamDetailsNfo = false;
+        }
     }
 }

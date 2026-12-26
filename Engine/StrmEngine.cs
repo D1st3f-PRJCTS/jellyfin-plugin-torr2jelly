@@ -293,10 +293,11 @@ public class StrmEngine
     private readonly ConcurrentDictionary<string, byte> _warnedRoots = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// A folder whose .strm or .nfo files were just written (raised from <see cref="NotifyPathChanged"/>, possibly with
-    /// the file lock held: handlers must not block). <see cref="MediaProbeService"/> probes the new files.
+    /// Stream .strm files whose content was just written (new or changed), raised by <see cref="WriteStrmAsync"/> with
+    /// the file lock held: handlers must not block. <see cref="MediaProbeService"/> probes the new files. Folder-level
+    /// notifications (<see cref="NotifyPathChanged"/>, pruning, targeted scans) deliberately raise nothing.
     /// </summary>
-    public event Action<string>? PathChanged;
+    public event Action<IReadOnlyList<string>>? StrmFilesWritten;
 
     public StrmEngine(
         ILogger<StrmEngine> logger,
@@ -1465,13 +1466,13 @@ public class StrmEngine
             var strmName = BuildSingleMovieStrmName(config, tokens, rawTitle, mainFile.Path, folderName, hash);
             var strmPath = ResolveStrmPath(movieDir, strmName, mainFile.Id, hash, usedPaths);
             var streamUrl = $"{streamBase}/stream?link={hash}&index={mainFile.Id}&play\n";
-            changed |= await WriteTextIfChangedAsync(strmPath, streamUrl, ct);
+            changed |= await WriteStrmAsync(strmPath, streamUrl, ct);
             result.CreatedStrmFiles.Add(strmPath);
 
-            // Write Movie NFO (so Jellyfin matches reliably), with the probed stream details when there are any: the
-            // probe writes them into this same file, and leaving them out here would rewrite it on every sync.
+            // Write Movie NFO (so Jellyfin matches reliably), with the probed stream details when they are written at
+            // all: the probe writes them into this same file, and leaving them out here would rewrite it on every sync.
             changed |= await WriteMovieNfoAsync(movieDir, folderName, cleanTitle, originalTitle, extractedYear, tmdbId, imdbId, createOnly: false, ct,
-                _probeCache?.Get(hash, mainFile.Id));
+                config.WriteStreamDetailsNfo ? _probeCache?.Get(hash, mainFile.Id) : null);
         }
         else
         {
@@ -1516,7 +1517,7 @@ public class StrmEngine
                 var strmName = BuildStrmFileName(stemRaw, $"Movie_{videoFile.Id}", hash, wholeName);
                 var strmPath = ResolveStrmPath(movieDir, strmName, videoFile.Id, hash, usedPaths);
                 var streamUrl = $"{streamBase}/stream?link={hash}&index={videoFile.Id}&play\n";
-                changed |= await WriteTextIfChangedAsync(strmPath, streamUrl, ct);
+                changed |= await WriteStrmAsync(strmPath, streamUrl, ct);
                 result.CreatedStrmFiles.Add(strmPath);
 
                 // Per-movie NFO so Jellyfin can identify each one individually. The torrent-level tmdb/imdb ids
@@ -1728,7 +1729,7 @@ public class StrmEngine
             var strmPath = ResolveStrmPath(seasonDir, strmFileName, videoFile.Id, hash, usedPaths);
             var streamUrl = $"{streamBase}/stream?link={hash}&index={videoFile.Id}&play\n";
             tracker?.NoteFile(strmPath);
-            changed |= await WriteTextIfChangedAsync(strmPath, streamUrl, ct);
+            changed |= await WriteStrmAsync(strmPath, streamUrl, ct);
             writtenPaths.Add(strmPath);
         }
 
@@ -2452,15 +2453,6 @@ public class StrmEngine
     {
         try
         {
-            PathChanged?.Invoke(folderPath);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "A path change handler failed for {Path}", folderPath);
-        }
-
-        try
-        {
             if (!string.IsNullOrWhiteSpace(folderPath))
             {
                 _libraryMonitor.ReportFileSystemChangeBeginning(folderPath);
@@ -2982,7 +2974,7 @@ public class StrmEngine
             }
 
             var streamUrl = $"{_daemonManager.GetStreamBaseUrl()}/stream?link={hash}&index={mainFile.Id}&play\n";
-            var changed = await WriteTextIfChangedAsync(strmPath, streamUrl, cancellationToken);
+            var changed = await WriteStrmAsync(strmPath, streamUrl, cancellationToken);
 
             // Ensure movie.nfo exists and locks localized Ukrainian title so Jellyfin preserves Ukrainian metadata.
             // Outside the managed category roots the folder belongs to somebody else: existing NFOs are left alone.
@@ -4647,6 +4639,25 @@ public class StrmEngine
 
         await File.WriteAllTextAsync(path, content, Encoding.UTF8, ct);
         return true;
+    }
+
+    /// <summary>Writes a stream .strm (see <see cref="WriteTextIfChangedAsync"/>) and reports it when it changed.</summary>
+    private async Task<bool> WriteStrmAsync(string strmPath, string content, CancellationToken ct)
+    {
+        var changed = await WriteTextIfChangedAsync(strmPath, content, ct);
+        if (changed)
+        {
+            try
+            {
+                StrmFilesWritten?.Invoke(new[] { strmPath });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "A .strm write handler failed for {Path}", strmPath);
+            }
+        }
+
+        return changed;
     }
 
     private static async Task<bool> WriteNfoAsync(string path, string content, bool preserveExisting, CancellationToken ct)

@@ -51,6 +51,10 @@ public class PluginConfiguration : BasePluginConfiguration
     public int ProbeBackfillMaxTorrents { get; set; } = 5;
     public int ProbeBackfillMaxFiles { get; set; } = 40;
 
+    // Also write the probed duration and tracks into the plugin's NFOs as <runtime> and <fileinfo><streamdetails>.
+    // For Kodi and other readers: Jellyfin keeps them from its own probe (Engine/StreamDetailsNfo.cs).
+    public bool WriteStreamDetailsNfo { get; set; } = false;
+
     // Torrent Cache & Performance
     // These are pushed to TorrServer only when ManageTorrServerSettings is on.
     public bool ManageTorrServerSettings { get; set; } = false;

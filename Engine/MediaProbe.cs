@@ -15,6 +15,7 @@ using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
+using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.IO;
 using Microsoft.Extensions.Hosting;
@@ -37,6 +38,8 @@ public sealed class MediaProbeReport
 
     public int TorrentsWoken { get; set; }
 
+    public int Skipped { get; set; }
+
     public int Remaining { get; set; }
 }
 
@@ -50,15 +53,19 @@ public sealed class MediaProbeReport
 /// URL). Until then the item has no runtime and no audio or subtitle tracks. This service runs that same refresh
 /// earlier: Jellyfin's own ffprobe reads the header through TorrServer and stores the tracks (languages, codecs,
 /// HDR/DV) in its database, which is the only place clients read them from; an NFO cannot carry them
-/// (see <see cref="StreamDetailsNfo"/>). The result is also kept by file (<see cref="MediaProbeCache"/>) and written into
-/// the NFO.
+/// (see <see cref="StreamDetailsNfo"/>). The result is also kept by file (<see cref="MediaProbeCache"/>) and, when
+/// <see cref="PluginConfiguration.WriteStreamDetailsNfo"/> is on, written into the plugin's NFO.
 /// </para>
 /// <para>
-/// Every probe opens the stream, so for a torrent TorrServer has closed it is a wake-up (peers, trackers, an hour of
-/// activity). Two rules keep that in check: a new .strm is probed only while its torrent is active anyway (just added),
-/// and older items are probed only by the scheduled backfill, which wakes at most
-/// <see cref="PluginConfiguration.ProbeBackfillMaxTorrents"/> torrents per run. Items Jellyfin has already probed (they
-/// were played) and files with a cached result need no probe at all.
+/// Every probe opens the stream, so for a torrent TorrServer has closed it is a wake-up: peers, trackers and
+/// <c>TorrentDisconnectTimeout</c> of activity afterwards (30 s in a stock TorrServer, an hour where the plugin manages
+/// it). The rules that keep that in check:
+/// a new .strm is probed only when its torrent was active when the file was written (it was just added), and at most
+/// <see cref="MaxAddProbesPerTorrent"/> files of one torrent, the rest is left to the backfill; older items are probed
+/// only by the scheduled backfill, which wakes at most <see cref="PluginConfiguration.ProbeBackfillMaxTorrents"/>
+/// torrents per run; a torrent somebody is watching is never probed; a file whose probe failed waits 1, 3, then 7 days.
+/// A Jellyfin refresh of a primary version also probes its other versions (12.4 Video.RefreshedOwnedItems), so their
+/// torrents count as woken too. Items Jellyfin has already probed (they were played) need no probe at all.
 /// </para>
 /// </remarks>
 public sealed class MediaProbeService : IHostedService, IDisposable
@@ -73,16 +80,22 @@ public sealed class MediaProbeService : IHostedService, IDisposable
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan TorrentListMaxAge = TimeSpan.FromSeconds(20);
 
+    /// <summary>Files of one newly added torrent probed right away; the others wait for the backfill.</summary>
+    public const int MaxAddProbesPerTorrent = 3;
+
     private readonly ILogger<MediaProbeService> _logger;
     private readonly ILibraryManager _libraryManager;
     private readonly IFileSystem _fileSystem;
     private readonly StrmEngine _engine;
     private readonly TorrClientService _torrClient;
     private readonly MediaProbeCache _cache;
+    private readonly ISessionManager _sessionManager;
 
     private readonly ConcurrentDictionary<string, PendingProbe> _pending = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (int Count, DateTime FirstUtc)> _addProbes = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _sweepGate = new(1, 1);
     private readonly SemaphoreSlim _probeGate = new(1, 1);
+    private readonly SemaphoreSlim _statsGate = new(1, 1);
     private readonly CancellationTokenSource _stopping = new();
     private Timer? _timer;
     private Dictionary<string, int>? _torrentStats;
@@ -94,8 +107,10 @@ public sealed class MediaProbeService : IHostedService, IDisposable
         IFileSystem fileSystem,
         StrmEngine engine,
         TorrClientService torrClient,
-        MediaProbeCache cache)
+        MediaProbeCache cache,
+        ISessionManager sessionManager)
     {
+        _sessionManager = sessionManager;
         _logger = logger;
         _libraryManager = libraryManager;
         _fileSystem = fileSystem;
@@ -108,7 +123,7 @@ public sealed class MediaProbeService : IHostedService, IDisposable
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        _engine.PathChanged += OnPathChanged;
+        _engine.StrmFilesWritten += OnStrmFilesWritten;
         _libraryManager.ItemAdded += OnItemAdded;
         _timer = new Timer(_ => _ = SweepAsync(), null, SweepInterval, SweepInterval);
         return Task.CompletedTask;
@@ -116,10 +131,11 @@ public sealed class MediaProbeService : IHostedService, IDisposable
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        _engine.PathChanged -= OnPathChanged;
+        _engine.StrmFilesWritten -= OnStrmFilesWritten;
         _libraryManager.ItemAdded -= OnItemAdded;
         _timer?.Change(Timeout.Infinite, Timeout.Infinite);
         _stopping.Cancel();
+        _cache.Flush();
         return Task.CompletedTask;
     }
 
@@ -129,6 +145,7 @@ public sealed class MediaProbeService : IHostedService, IDisposable
         _stopping.Dispose();
         _sweepGate.Dispose();
         _probeGate.Dispose();
+        _statsGate.Dispose();
     }
 
     /// <summary>Reads the torrent hash and TorrServer file index from the content of a .strm written by the plugin.</summary>
@@ -236,89 +253,193 @@ public sealed class MediaProbeService : IHostedService, IDisposable
         => GetStreams(item).Any(s => s.Type == MediaStreamType.Video && !s.IsExternal);
 
     /// <summary>
-    /// Fills in what is missing for a bounded number of existing items: NFOs from cached or already known results
-    /// (no torrent is touched), then Jellyfin probes, torrents TorrServer has open first, then at most
-    /// <paramref name="maxTorrents"/> others, <paramref name="maxFiles"/> probes in all.
+    /// The torrents a Jellyfin refresh of <paramref name="item"/> opens: its own (<paramref name="ownHash"/>) and those of
+    /// its other versions and parts, which the refresh of a primary version probes along with it.
+    /// </summary>
+    internal static HashSet<string> VersionHashes(BaseItem item, string ownHash)
+    {
+        var paths = new List<string>();
+        if (item is Video video)
+        {
+            paths.AddRange(video.LocalAlternateVersions ?? Array.Empty<string>());
+            paths.AddRange(video.AdditionalParts ?? Array.Empty<string>());
+            paths.AddRange((video.LinkedAlternateVersions ?? Array.Empty<LinkedChild>()).Select(l => l?.Path).OfType<string>());
+        }
+
+        return CollectHashes(ownHash, paths);
+    }
+
+    /// <summary><paramref name="ownHash"/> plus the torrent hashes of those of <paramref name="strmPaths"/> that are plugin .strm files.</summary>
+    internal static HashSet<string> CollectHashes(string ownHash, IEnumerable<string> strmPaths)
+    {
+        var hashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { TorrentHash.Normalize(ownHash) };
+        foreach (var path in strmPaths)
+        {
+            if (!string.IsNullOrEmpty(path) && path.EndsWith(".strm", StringComparison.OrdinalIgnoreCase)
+                && TryParseStream(ReadStrm(path), out var hash, out _))
+            {
+                hashes.Add(hash);
+            }
+        }
+
+        return hashes;
+    }
+
+    /// <summary>
+    /// Which never-probed files a backfill run probes: files whose torrents are all open come first (free), then the
+    /// newest, as long as the torrents to wake stay within <paramref name="maxTorrents"/> and the files within
+    /// <paramref name="maxFiles"/>. Files of a torrent being watched, of a torrent TorrServer does not know, or with
+    /// TorrServer unreachable (<paramref name="stats"/> null) are left out. Returns the files and the torrents woken.
+    /// </summary>
+    internal static (List<Candidate> Chosen, HashSet<string> Woken) SelectBackfill(
+        IEnumerable<Candidate> candidates,
+        IReadOnlyDictionary<string, int>? stats,
+        ISet<string> playing,
+        int maxTorrents,
+        int maxFiles)
+    {
+        var chosen = new List<Candidate>();
+        var woken = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (stats == null || maxFiles <= 0)
+        {
+            return (chosen, woken);
+        }
+
+        bool Active(string hash) => stats.TryGetValue(hash, out var stat) && IsActiveStat(stat);
+
+        var groups = candidates
+            .Where(c => c.Hashes.All(stats.ContainsKey) && !c.Hashes.Overlaps(playing))
+            .GroupBy(c => c.Hash, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(g => g.All(c => c.Hashes.All(Active)))
+            .ThenByDescending(g => g.Max(c => c.Created));
+
+        foreach (var group in groups)
+        {
+            foreach (var candidate in group.OrderBy(c => c.Path, StringComparer.Ordinal))
+            {
+                if (chosen.Count >= maxFiles)
+                {
+                    return (chosen, woken);
+                }
+
+                var wake = candidate.Hashes.Where(h => !Active(h) && !woken.Contains(h)).ToList();
+                if (woken.Count + wake.Count > Math.Max(0, maxTorrents))
+                {
+                    continue;
+                }
+
+                woken.UnionWith(wake);
+                chosen.Add(candidate);
+            }
+        }
+
+        return (chosen, woken);
+    }
+
+    /// <summary>
+    /// Fills in what is missing for a bounded number of existing items: results of items Jellyfin probed already (no
+    /// torrent is touched), then Jellyfin probes chosen by <see cref="SelectBackfill"/>.
     /// </summary>
     public async Task<MediaProbeReport> RunBackfillAsync(int maxTorrents, int maxFiles, IProgress<double>? progress, CancellationToken ct)
     {
         var report = new MediaProbeReport();
         var index = _engine.BuildStrmIndex();
         var stats = await GetTorrentStatsAsync(ct, force: true);
+        var now = DateTime.UtcNow;
         var candidates = new List<Candidate>();
 
-        foreach (var (hash, paths) in index)
+        try
         {
-            foreach (var path in paths)
+            foreach (var (hash, paths) in index)
+            {
+                foreach (var path in paths)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!TryParseStream(ReadStrm(path), out var fileHash, out var fileIndex) || _libraryManager.FindByPath(path, false) is not { } item)
+                    {
+                        continue;
+                    }
+
+                    report.Files++;
+                    var probedBefore = HasVideoStream(item);
+                    var cached = _cache.Get(fileHash, fileIndex);
+                    if (cached == null && probedBefore && BuildFromItem(item) is { } known)
+                    {
+                        _cache.Set(fileHash, fileIndex, known);
+                        cached = known;
+                        report.FromLibrary++;
+                    }
+
+                    if (cached != null && await ApplyToNfoAsync(path, item, cached, ct))
+                    {
+                        report.NfoUpdated++;
+                    }
+
+                    if (!probedBefore && !_cache.IsBackedOff(fileHash, fileIndex, now))
+                    {
+                        candidates.Add(new Candidate(fileHash, fileIndex, path, item.DateCreated, VersionHashes(item, fileHash)));
+                    }
+                }
+            }
+
+            if (stats != null)
+            {
+                // Results of torrents that are gone from TorrServer and from the library are of no further use.
+                _cache.Prune(h => stats.ContainsKey(h) || index.ContainsKey(h));
+            }
+
+            var (chosen, woken) = SelectBackfill(candidates, stats, PlayingHashes(), maxTorrents, maxFiles);
+            report.TorrentsWoken = woken.Count;
+            report.Remaining = candidates.Count - chosen.Count;
+            var failedTorrents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (var i = 0; i < chosen.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
-                if (!TryParseStream(ReadStrm(path), out var fileHash, out var fileIndex) || _libraryManager.FindByPath(path, false) is not { } item)
+                progress?.Report(100.0 * i / chosen.Count);
+                var c = chosen[i];
+                var item = _libraryManager.FindByPath(c.Path, false);
+                if (item == null || failedTorrents.Contains(c.Hash) || c.Hashes.Overlaps(PlayingHashes()))
                 {
+                    report.Skipped++;
                     continue;
                 }
 
-                report.Files++;
-                var probedBefore = HasVideoStream(item);
-                var cached = _cache.Get(fileHash, fileIndex);
-                if (cached == null && probedBefore && BuildFromItem(item) is { } known)
+                // A refresh of its primary version earlier in this run may have probed it already.
+                if (HasVideoStream(item))
                 {
-                    _cache.Set(fileHash, fileIndex, known);
-                    cached = known;
-                    report.FromLibrary++;
+                    if (BuildFromItem(item) is { } known)
+                    {
+                        _cache.Set(c.Hash, c.Index, known);
+                        report.FromLibrary++;
+                        if (await ApplyToNfoAsync(c.Path, item, known, ct))
+                        {
+                            report.NfoUpdated++;
+                        }
+                    }
+
+                    continue;
                 }
 
-                if (cached != null && await ApplyToNfoAsync(path, item, cached, ct))
+                var result = await ProbeWithJellyfinAsync(item, c.Hash, c.Index, ct);
+                if (result == null)
+                {
+                    // One failure is enough to leave the torrent's other files for another night.
+                    failedTorrents.Add(c.Hash);
+                    report.Failed++;
+                    continue;
+                }
+
+                report.Probed++;
+                if (await ApplyToNfoAsync(c.Path, item, result, ct))
                 {
                     report.NfoUpdated++;
                 }
-
-                if (!probedBefore)
-                {
-                    candidates.Add(new Candidate(fileHash, fileIndex, path, item.DateCreated));
-                }
             }
         }
-
-        var active = stats == null
-            ? new List<IGrouping<string, Candidate>>()
-            : candidates.GroupBy(c => c.Hash).Where(g => stats.TryGetValue(g.Key, out var s) && IsActiveStat(s)).ToList();
-
-        // An unreachable TorrServer wakes nothing: it would only fail every probe.
-        var inactive = stats == null
-            ? new List<IGrouping<string, Candidate>>()
-            : candidates.GroupBy(c => c.Hash)
-                .Where(g => stats.ContainsKey(g.Key) && !IsActiveStat(stats[g.Key]))
-                .OrderByDescending(g => g.Max(c => c.Created))
-                .Take(Math.Max(0, maxTorrents))
-                .ToList();
-
-        var chosen = active.Concat(inactive).SelectMany(g => g.OrderBy(c => c.Path, StringComparer.Ordinal)).Take(Math.Max(0, maxFiles)).ToList();
-        report.TorrentsWoken = chosen.Select(c => c.Hash).Distinct().Count(h => inactive.Any(g => g.Key == h));
-        report.Remaining = candidates.Count - chosen.Count;
-
-        for (var i = 0; i < chosen.Count; i++)
+        finally
         {
-            ct.ThrowIfCancellationRequested();
-            progress?.Report(100.0 * i / chosen.Count);
-            var c = chosen[i];
-            var item = _libraryManager.FindByPath(c.Path, false);
-            if (item == null)
-            {
-                continue;
-            }
-
-            var result = await ProbeWithJellyfinAsync(item, c.Hash, c.Index, ct);
-            if (result == null)
-            {
-                report.Failed++;
-                continue;
-            }
-
-            report.Probed++;
-            if (await ApplyToNfoAsync(c.Path, item, result, ct))
-            {
-                report.NfoUpdated++;
-            }
+            _cache.Flush();
         }
 
         progress?.Report(100);
@@ -329,37 +450,55 @@ public sealed class MediaProbeService : IHostedService, IDisposable
     // On add
     // ------------------------------------------------------------------------------------------------------------
 
-    private void OnPathChanged(string folderPath)
+    private void OnStrmFilesWritten(IReadOnlyList<string> paths)
     {
-        if (!Config.ProbeStreamsOnAdd || string.IsNullOrWhiteSpace(folderPath))
+        if (!Config.ProbeStreamsOnAdd || paths.Count == 0)
         {
             return;
         }
 
-        // Called with the engine's file lock held: collect the files off that path.
-        _ = Task.Run(() =>
+        // Called with the engine's file lock held: only note the files here.
+        var now = DateTime.UtcNow;
+        var hashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in paths)
         {
-            try
+            if (TryParseStream(ReadStrm(path), out var hash, out var fileIndex))
             {
-                if (!Directory.Exists(folderPath))
-                {
-                    return;
-                }
+                _pending.AddOrUpdate(path, _ => new PendingProbe(hash, fileIndex, now), (_, old) => old with { Hash = hash, Index = fileIndex });
+                hashes.Add(hash);
+            }
+        }
 
-                var now = DateTime.UtcNow;
-                foreach (var strm in Directory.EnumerateFiles(folderPath, "*.strm", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 3, IgnoreInaccessible = true }))
+        if (hashes.Count > 0)
+        {
+            _ = Task.Run(() => MarkActiveAtWriteAsync(hashes));
+        }
+    }
+
+    // Whether the torrent was open when its file was written decides later whether the file may be probed, even if
+    // TorrServer has closed the torrent by then (a stock TorrServer keeps it 30 s).
+    private async Task MarkActiveAtWriteAsync(HashSet<string> hashes)
+    {
+        try
+        {
+            var stats = await GetTorrentStatsAsync(_stopping.Token, force: false, mustContain: hashes);
+            if (stats == null)
+            {
+                return;
+            }
+
+            foreach (var (path, pending) in _pending.ToArray())
+            {
+                if (hashes.Contains(pending.Hash) && stats.TryGetValue(pending.Hash, out var stat) && IsActiveStat(stat))
                 {
-                    if (TryParseStream(ReadStrm(strm), out var hash, out var fileIndex))
-                    {
-                        _pending.AddOrUpdate(strm, _ => new PendingProbe(hash, fileIndex, now), (_, old) => old with { Hash = hash, Index = fileIndex });
-                    }
+                    _pending.TryUpdate(path, pending with { ActiveAtWrite = true }, pending);
                 }
             }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Could not collect .strm files to probe in {Folder}", folderPath);
-            }
-        });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not check whether new torrents are active");
+        }
     }
 
     private void OnItemAdded(object? sender, ItemChangeEventArgs e)
@@ -404,6 +543,14 @@ public sealed class MediaProbeService : IHostedService, IDisposable
                 _pending.TryRemove(path, out _);
                 await ProcessNewAsync(path, item, pending, ct);
             }
+
+            foreach (var (hash, counter) in _addProbes.ToArray())
+            {
+                if (now - counter.FirstUtc > PendingLifetime)
+                {
+                    _addProbes.TryRemove(hash, out _);
+                }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -415,6 +562,7 @@ public sealed class MediaProbeService : IHostedService, IDisposable
         }
         finally
         {
+            _cache.Flush();
             _sweepGate.Release();
         }
     }
@@ -433,14 +581,15 @@ public sealed class MediaProbeService : IHostedService, IDisposable
         }
         else
         {
-            var stats = await GetTorrentStatsAsync(ct, force: false);
-            if (stats != null && stats.TryGetValue(pending.Hash, out var stat) && IsActiveStat(stat))
+            var veto = await AddTimeVetoAsync(item, pending, ct);
+            if (veto != null)
             {
-                result = await ProbeWithJellyfinAsync(item, pending.Hash, pending.Index, ct) ?? result;
+                _logger.LogDebug("Not probing {Path} now: {Reason}; left to the backfill task", path, veto);
             }
             else
             {
-                _logger.LogDebug("Not probing {Path}: torrent {Hash} is not active (left to the backfill task)", path, pending.Hash);
+                _addProbes.AddOrUpdate(pending.Hash, _ => (1, DateTime.UtcNow), (_, c) => (c.Count + 1, c.FirstUtc));
+                result = await ProbeWithJellyfinAsync(item, pending.Hash, pending.Index, ct) ?? result;
             }
         }
 
@@ -448,6 +597,73 @@ public sealed class MediaProbeService : IHostedService, IDisposable
         {
             await ApplyToNfoAsync(path, item, result, ct);
         }
+    }
+
+    /// <summary>Why a new file must not be probed right now, or null when it may.</summary>
+    private async Task<string?> AddTimeVetoAsync(BaseItem item, PendingProbe pending, CancellationToken ct)
+    {
+        if (_cache.IsBackedOff(pending.Hash, pending.Index, DateTime.UtcNow))
+        {
+            return "an earlier probe of it failed";
+        }
+
+        if (_addProbes.TryGetValue(pending.Hash, out var counter) && counter.Count >= MaxAddProbesPerTorrent)
+        {
+            return $"{MaxAddProbesPerTorrent} files of its torrent were probed already";
+        }
+
+        var hashes = VersionHashes(item, pending.Hash);
+        if (hashes.Overlaps(PlayingHashes()))
+        {
+            return "its torrent is being played";
+        }
+
+        var stats = await GetTorrentStatsAsync(ct, force: false, mustContain: hashes);
+        if (stats == null)
+        {
+            return "TorrServer is unreachable";
+        }
+
+        bool Active(string hash) => stats.TryGetValue(hash, out var stat) && IsActiveStat(stat);
+        if (!pending.ActiveAtWrite && !Active(pending.Hash))
+        {
+            return "its torrent was not active when the file was written";
+        }
+
+        return hashes.Any(h => !string.Equals(h, pending.Hash, StringComparison.OrdinalIgnoreCase) && !Active(h))
+            ? "the torrent of another version is not active"
+            : null;
+    }
+
+    /// <summary>Torrents of what is being played right now, in any session.</summary>
+    private HashSet<string> PlayingHashes()
+    {
+        var hashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var session in _sessionManager.Sessions)
+            {
+                var paths = new List<string?> { session.FullNowPlayingItem?.Path, session.NowPlayingItem?.Path };
+                if (Guid.TryParse(session.PlayState?.MediaSourceId, out var sourceId))
+                {
+                    paths.Add(_libraryManager.GetItemById(sourceId)?.Path);
+                }
+
+                foreach (var path in paths)
+                {
+                    if (path != null && path.EndsWith(".strm", StringComparison.OrdinalIgnoreCase) && TryParseStream(ReadStrm(path), out var hash, out _))
+                    {
+                        hashes.Add(hash);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not read the playing sessions");
+        }
+
+        return hashes;
     }
 
     // ------------------------------------------------------------------------------------------------------------
@@ -477,6 +693,7 @@ public sealed class MediaProbeService : IHostedService, IDisposable
             if (result == null)
             {
                 _logger.LogInformation("Probe of {Path} gave no video track", item.Path);
+                _cache.RecordFailure(hash, fileIndex, DateTime.UtcNow);
                 return null;
             }
 
@@ -494,11 +711,13 @@ public sealed class MediaProbeService : IHostedService, IDisposable
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             _logger.LogWarning("Probe of {Path} timed out after {Minutes} min", item.Path, ProbeTimeout.TotalMinutes);
+            _cache.RecordFailure(hash, fileIndex, DateTime.UtcNow);
             return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "Probe of {Path} failed", item.Path);
+            _cache.RecordFailure(hash, fileIndex, DateTime.UtcNow);
             return null;
         }
         finally
@@ -507,11 +726,14 @@ public sealed class MediaProbeService : IHostedService, IDisposable
         }
     }
 
-    /// <summary>Writes the result into the NFO(s) Jellyfin reads for the .strm (see <see cref="StreamDetailsNfo.ResolveTargets"/>).</summary>
+    /// <summary>
+    /// Writes the result into the existing NFO(s) of the .strm (see <see cref="StreamDetailsNfo.ResolveTargets"/>), only
+    /// when <see cref="PluginConfiguration.WriteStreamDetailsNfo"/> is on and only inside the plugin's managed roots.
+    /// </summary>
     private async Task<bool> ApplyToNfoAsync(string strmPath, BaseItem item, MediaProbeResult result, CancellationToken ct)
     {
         var isEpisode = item is Episode;
-        if (!isEpisode && item is not Movie)
+        if (!Config.WriteStreamDetailsNfo || (!isEpisode && item is not Movie) || !_engine.IsPathInsideManagedRoots(strmPath))
         {
             return false;
         }
@@ -537,16 +759,10 @@ public sealed class MediaProbeService : IHostedService, IDisposable
         }
 
         var changed = false;
-        foreach (var target in StreamDetailsNfo.ResolveTargets(strmPath, isEpisode, out var create))
+        foreach (var target in StreamDetailsNfo.ResolveTargets(strmPath, isEpisode))
         {
             if (!File.Exists(target))
             {
-                if (create)
-                {
-                    WriteAtomic(target, StreamDetailsNfo.CreateEpisodeNfo(result));
-                    changed = true;
-                }
-
                 continue;
             }
 
@@ -575,13 +791,29 @@ public sealed class MediaProbeService : IHostedService, IDisposable
         File.Move(tmp, path, overwrite: true);
     }
 
-    private async Task<Dictionary<string, int>?> GetTorrentStatsAsync(CancellationToken ct, bool force)
+    // One list request at a time: the files of a new torrent arrive together and would otherwise each ask.
+    private async Task<Dictionary<string, int>?> GetTorrentStatsAsync(CancellationToken ct, bool force, IReadOnlyCollection<string>? mustContain = null)
     {
-        if (!force && _torrentStats != null && DateTime.UtcNow - _torrentStatsAtUtc < TorrentListMaxAge)
+        await _statsGate.WaitAsync(ct);
+        try
         {
-            return _torrentStats;
-        }
+            var cached = _torrentStats;
+            if (!force && cached != null && DateTime.UtcNow - _torrentStatsAtUtc < TorrentListMaxAge
+                && (mustContain == null || mustContain.All(cached.ContainsKey)))
+            {
+                return cached;
+            }
 
+            return await ListTorrentStatsAsync(ct);
+        }
+        finally
+        {
+            _statsGate.Release();
+        }
+    }
+
+    private async Task<Dictionary<string, int>?> ListTorrentStatsAsync(CancellationToken ct)
+    {
         try
         {
             // The list comes from TorrServer's database and its open torrents; it opens nothing.
@@ -649,7 +881,8 @@ public sealed class MediaProbeService : IHostedService, IDisposable
     private static string? ReadEnumName(object target, string property)
         => target.GetType().GetProperty(property, BindingFlags.Public | BindingFlags.Instance)?.GetValue(target)?.ToString();
 
-    private sealed record PendingProbe(string Hash, int Index, DateTime CreatedUtc, DateTime? ItemSeenUtc = null);
+    private sealed record PendingProbe(string Hash, int Index, DateTime CreatedUtc, DateTime? ItemSeenUtc = null, bool ActiveAtWrite = false);
 
-    private sealed record Candidate(string Hash, int Index, string Path, DateTime Created);
+    /// <summary>A never-probed file: its torrent, index, .strm, when the item was added, and every torrent its refresh opens.</summary>
+    internal sealed record Candidate(string Hash, int Index, string Path, DateTime Created, HashSet<string> Hashes);
 }

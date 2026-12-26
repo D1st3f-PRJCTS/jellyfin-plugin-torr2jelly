@@ -13,11 +13,13 @@ namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Jellyfin (10.9 to 12.4) reads from these only the runtime, the video width, height, aspect ratio and
-/// <c>durationinseconds</c>, and whether there are subtitles; audio and subtitle tracks are not imported from an NFO
-/// (MediaBrowser.XbmcMetadata BaseNfoParser.FetchFromVideoNode). The tracks reach Jellyfin through its own probe,
-/// see <see cref="MediaProbeService"/>; the NFO keeps them for Kodi and for whoever reads the files, and keeps the
-/// duration when the library item is recreated.
+/// This is for Kodi and other readers of the files, not for Jellyfin, and it is off unless
+/// <see cref="Configuration.PluginConfiguration.WriteStreamDetailsNfo"/> is set. Jellyfin (10.9 to 12.4) takes little from
+/// it: of <c>&lt;streamdetails&gt;</c> only the video width, height, aspect ratio and <c>durationinseconds</c> and whether
+/// there are subtitles, never audio or subtitle tracks (MediaBrowser.XbmcMetadata BaseNfoParser.FetchFromVideoNode);
+/// for a movie in its own folder it reads <c>movie.nfo</c> before the same-named file (MovieNfoSaver.GetMovieSavePaths);
+/// and its probe sets the runtime and the tracks in the database anyway (see <see cref="MediaProbeService"/>). With
+/// the Nfo metadata saver on, Jellyfin writes full stream details into <c>movie.nfo</c> and episode NFOs itself.
 /// </para>
 /// <para>
 /// <see cref="Merge"/> is what both the engine (when it writes the NFO) and the probe (when it updates one) use, so
@@ -81,17 +83,6 @@ public static class StreamDetailsNfo
         return sb.ToString();
     }
 
-    /// <summary>A new episode NFO that carries only the stream details (Jellyfin and TMDb fill in the rest).</summary>
-    public static string CreateEpisodeNfo(MediaProbeResult result)
-    {
-        var sb = new StringBuilder();
-        sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\" ?>\n");
-        sb.Append('<').Append(EpisodeRoot).Append(">\n");
-        AppendBlock(sb, result, "\n");
-        sb.Append("</").Append(EpisodeRoot).Append(">\n");
-        return sb.ToString();
-    }
-
     /// <summary>The root element name of a movie or episode NFO, or null for anything else.</summary>
     public static string? GetRoot(string nfoXml)
     {
@@ -115,15 +106,14 @@ public static class StreamDetailsNfo
         => FileInfoElement.Replace(RuntimeElement.Replace(nfoXml ?? string.Empty, string.Empty), string.Empty);
 
     /// <summary>
-    /// The NFO files Jellyfin reads for <paramref name="strmPath"/> that may carry its stream details, and whether a
-    /// missing one may be created. Episodes: the same-named NFO (Jellyfin reads no other), created when missing.
-    /// Movies: the same-named NFO if it exists, plus <c>movie.nfo</c> when it is its twin; <c>movie.nfo</c> alone only
-    /// when this is the folder's only .strm (otherwise its runtime would be another version's). A movie NFO is never
-    /// created: a new same-named file would hide <c>movie.nfo</c> and with it the ids and titles.
+    /// The existing NFO files of <paramref name="strmPath"/> that may carry its stream details. No NFO is ever created:
+    /// a new episode NFO would only be overwritten by Jellyfin's saver, a new same-named movie NFO would hide ids and
+    /// titles from readers that prefer it. Episodes: the same-named NFO if it exists. Movies: the same-named NFO if it
+    /// exists, plus <c>movie.nfo</c> when it is its twin; <c>movie.nfo</c> alone only when this .strm is the folder's only
+    /// video (otherwise its runtime would be another version's, or the movie.nfo of a real video file).
     /// </summary>
-    public static IReadOnlyList<string> ResolveTargets(string strmPath, bool isEpisode, out bool createIfMissing)
+    public static IReadOnlyList<string> ResolveTargets(string strmPath, bool isEpisode)
     {
-        createIfMissing = false;
         var dir = Path.GetDirectoryName(strmPath);
         if (string.IsNullOrEmpty(dir))
         {
@@ -133,8 +123,7 @@ public static class StreamDetailsNfo
         var sidecar = Path.ChangeExtension(strmPath, ".nfo");
         if (isEpisode)
         {
-            createIfMissing = !File.Exists(sidecar);
-            return new[] { sidecar };
+            return File.Exists(sidecar) ? new[] { sidecar } : Array.Empty<string>();
         }
 
         var movieNfo = Path.Combine(dir, "movie.nfo");
@@ -150,7 +139,7 @@ public static class StreamDetailsNfo
             return targets;
         }
 
-        if (hasMovieNfo && IsOnlyStrm(dir, strmPath))
+        if (hasMovieNfo && IsOnlyVideo(dir, strmPath))
         {
             return new[] { movieNfo };
         }
@@ -170,12 +159,16 @@ public static class StreamDetailsNfo
         }
     }
 
-    private static bool IsOnlyStrm(string dir, string strmPath)
+    // Any video counts, not only .strm: a movie.nfo next to a real file belongs to that file.
+    private static bool IsOnlyVideo(string dir, string strmPath)
     {
         try
         {
-            var strms = Directory.EnumerateFiles(dir, "*.strm").Take(2).ToList();
-            return strms.Count == 1 && string.Equals(strms[0], strmPath, StringComparison.OrdinalIgnoreCase);
+            var videos = Directory.EnumerateFiles(dir)
+                .Where(f => f.EndsWith(".strm", StringComparison.OrdinalIgnoreCase) || EpisodeMatcher.IsVideoFile(f))
+                .Take(2)
+                .ToList();
+            return videos.Count == 1 && string.Equals(videos[0], strmPath, StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

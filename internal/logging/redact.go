@@ -2,6 +2,7 @@ package logging
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -82,7 +83,8 @@ func redactAttr(a slog.Attr) slog.Attr {
 		case interface{ String() string }:
 			return slog.String(a.Key, Redact(x.String()))
 		default:
-			return slog.Attr{Key: a.Key, Value: v}
+			// Structs and maps (anacrolix logs some) may hold URLs too: flatten and redact.
+			return slog.String(a.Key, Redact(fmt.Sprint(x)))
 		}
 	}
 	return slog.Attr{Key: a.Key, Value: v}

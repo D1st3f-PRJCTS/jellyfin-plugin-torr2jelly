@@ -33,6 +33,7 @@ public static class LibraryReviewTests
             await Renumbering(check);
             await Review3(check);
             await PlaybackHook(check);
+            await FinalReview(check);
         }
         finally
         {
@@ -626,6 +627,41 @@ public static class LibraryReviewTests
             File.WriteAllText(Path.Combine(dir, "Season 01", "Alpha Show - S01E03.strm"), $"{Base}/stream?link={HA}&index=3&play\n");
             list = f.Engine.ListSeriesEpisodes(dir);
             check(list.Count == 2 && list.Any(x => x.Season == 1 && x.Episode == 3 && x.Hash == HA), "series episodes: a .strm added by hand is listed");
+        }
+    }
+    // ---- final review of the branch: what the index sees, routing without ids, the merge
+    private static async Task FinalReview(Action<bool, string> check)
+    {
+        static string H(char c) => new(c, 40);
+        static string Small(IEnumerable<object> layout, IEnumerable<object> torrents) => Write(new
+        {
+            categories = new[] { new { name = "Movies", folder = "movies", type = "movie" }, new { name = "Shows", folder = "shows", type = "show" } },
+            streamBase = Base,
+            layout = layout.ToList(),
+            alternateStreams = new Dictionary<string, object>(),
+            torrents = torrents.ToList()
+        });
+
+        // H1. A title that starts with '#', '@' or '$' is an item folder like any other; only system folders by name are skipped.
+        check(!LibraryIndex.IsSystemFolder("#Alive (2020)") && !LibraryIndex.IsSystemFolder("@Home (2001)") && !LibraryIndex.IsSystemFolder("$5 a Day (2008)") &&
+              new[] { "lost+found", "System Volume Information", "$RECYCLE.BIN", "@eaDir", "@Recycle", "@Recently-Snapshot", "#recycle", "#snapshot", ".Trash-1000", ".snapshot", ".snapshots", ".hidden" }.All(LibraryIndex.IsSystemFolder),
+            "final review: system folders are known by name, titles starting with '#', '@' or '$' are not system folders");
+        using (var f = new GoldenFixture(Small(
+            new object[]
+            {
+                new { p = "movies/#Phi (2020)/#Phi (2020).strm", h = H('1'), i = 1 },
+                new { p = "movies/Chi (2011)/Chi (2011).strm", h = H('1'), i = 1 },
+                new { p = "movies/#recycle/Old (1999)/Old (1999).strm", h = H('2'), i = 1 },
+                new { p = "movies/@eaDir/Thumb (2000)/Thumb (2000).strm", h = H('3'), i = 1 },
+            },
+            new[] { T(H('1'), "#Phi (2020) 1080p", "Movies", "Phi.2020.mkv") })))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var index = f.Engine.BuildStrmIndex();
+            check(index.TryGetValue(H('1'), out var phi) && phi.Any(p => p.Contains("#Phi (2020)", StringComparison.Ordinal)) && !index.ContainsKey(H('2')) && !index.ContainsKey(H('3')),
+                "final review: the index sees an item folder named '#Phi (2020)' and skips #recycle and @eaDir");
+            File.Delete(Path.Combine(f.Media, "movies", "Chi (2011)", "Chi (2011).strm"));
+            check(f.Engine.IsTorrentReferenced(H('1')), "final review: a torrent played only from '#Phi (2020)' is still referenced (TorrServer keeps it)");
         }
     }
 }

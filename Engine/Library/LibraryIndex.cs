@@ -234,8 +234,8 @@ internal sealed class LibraryIndex
                     {
                         if (entry is DirectoryInfo sub)
                         {
-                            // System and hidden folders (lost+found, .Trash-1000, @eaDir, #recycle, ...) are no part of the
-                            // library; deep enough for any library, and a folder link that loops ends here.
+                            // System and hidden folders (lost+found, .Trash-1000, @eaDir, #recycle, ... see IsSystemFolder)
+                            // are no part of the library; deep enough for any library, and a folder link that loops ends here.
                             if (depth < MaxDepth && !IsSystemFolder(sub.Name))
                             {
                                 pending.Push((sub.FullName, depth + 1));
@@ -356,11 +356,21 @@ internal sealed class LibraryIndex
         return new LibraryIndexSnapshot.Strm(path, null, null, null);
     }
 
-    /// <summary>A folder the operating system, a NAS or a desktop keeps for itself (never part of the library).</summary>
+    // Folders an operating system, a NAS or a desktop keeps for itself, by exact name: a title may well start with '#',
+    // '@' or '$' ("#Alive (2020)"), and an item folder the index does not see is a torrent nothing seems to play.
+    private static readonly HashSet<string> SystemFolderNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "lost+found", "System Volume Information", "$RECYCLE.BIN",
+        "@eaDir", "@Recycle", "@Recently-Snapshot", "#recycle", "#snapshot",
+    };
+
+    /// <summary>
+    /// A folder the operating system, a NAS or a desktop keeps for itself (never part of the library): one of a fixed
+    /// list of names, or a hidden folder (a leading dot: .Trash-1000, .snapshot, ...). The plugin never names a folder
+    /// with a leading dot, and Jellyfin ignores hidden folders too.
+    /// </summary>
     public static bool IsSystemFolder(string name) =>
-        name.Length > 0 && (name[0] is '.' or '@' or '#' or '$' ||
-            name.Equals("lost+found", StringComparison.OrdinalIgnoreCase) ||
-            name.Equals("System Volume Information", StringComparison.OrdinalIgnoreCase));
+        name.Length > 0 && (name[0] == '.' || SystemFolderNames.Contains(name));
 
     public static bool IsIdNfo(string path)
     {

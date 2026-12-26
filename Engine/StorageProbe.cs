@@ -20,6 +20,11 @@ public sealed class StorageProbe
 
     private readonly ILogger<StorageProbe> _logger;
     private readonly object _lock = new();
+
+    // The probe of each path that has not answered yet: a dead mount keeps at most one blocked thread, not one per call.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<DriveSample?>> _probes = new(StringComparer.Ordinal);
+
+    private sealed record DriveSample(long TotalSize, long AvailableFreeSpace, string Root);
     private string? _measuredPath;
     private long? _usedBytes;
     private DateTime? _measuredUtc;
@@ -47,16 +52,22 @@ public sealed class StorageProbe
 
             try
             {
+                if (_probes.TryGetValue(path, out var stuck) && !stuck.IsCompleted)
+                {
+                    continue; // still waiting for the path from an earlier call
+                }
+
                 var probe = Task.Run(() =>
                 {
                     if (!Directory.Exists(path))
                     {
-                        return null;
+                        return (DriveSample?)null;
                     }
 
                     var info = new DriveInfo(path);
-                    return new { info.TotalSize, info.AvailableFreeSpace, Root = info.RootDirectory.FullName };
+                    return new DriveSample(info.TotalSize, info.AvailableFreeSpace, info.RootDirectory.FullName);
                 });
+                _probes[path] = probe;
                 if (!probe.Wait(DriveTimeout) || probe.Result == null)
                 {
                     continue;

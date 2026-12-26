@@ -47,6 +47,9 @@ public sealed class RequestService
     private readonly ItemVisibility? _visibility;
     private readonly object _cacheLock = new();
     private readonly Dictionary<Guid, Guid> _jobOf = new();
+
+    // Approved series whose one-off check (CheckWhenScannedAsync) is still ahead.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, byte> _scanPending = new();
     private (DateTime At, LibraryIdSnapshot Snapshot, Dictionary<string, Guid> Items)? _cache;
 
     public RequestService(
@@ -546,7 +549,8 @@ public sealed class RequestService
         // never comes.
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         var autoOn = r.Kind == "movie" ? config.AutoMoviesFillPlaceholders : config.AutoEpisodesEnabled;
-        if (!autoOn && view.State is "not_found" or "searching" or "error" && (r.Kind != "movie" || _jobs.ActiveFor(r.TmdbId) == null))
+        var oneCheckAhead = r.Kind == "movie" ? _jobs.ActiveFor(r.TmdbId) != null : _scanPending.ContainsKey(r.Id);
+        if (!autoOn && !oneCheckAhead && view.State is "not_found" or "searching" or "error")
         {
             view.NextCheckUtc = null;
             if (view.State != "error")
@@ -703,6 +707,7 @@ public sealed class RequestService
         if (!string.IsNullOrEmpty(folder))
         {
             _engine.NotifyPathChanged(folder);
+            _scanPending[request.Id] = 0;
             _ = Task.Run(() => CheckWhenScannedAsync(request.Id, request.TmdbId, folder));
         }
     }
@@ -738,6 +743,11 @@ public sealed class RequestService
         catch (Exception ex)
         {
             _logger.LogWarning("Checking the requested series failed ({Type})", ex.GetType().Name);
+        }
+        finally
+        {
+            _scanPending.TryRemove(requestId, out _);
+            Invalidate();
         }
     }
 

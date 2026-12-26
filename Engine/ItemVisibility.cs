@@ -18,6 +18,10 @@ public class ItemVisibility
     private readonly IUserManager? _users;
     private readonly ILibraryManager? _library;
     private readonly ILogger<ItemVisibility>? _logger;
+    private static readonly TimeSpan UserCacheTime = TimeSpan.FromSeconds(10);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(Type Item, Type User), MethodInfo?> _isVisible = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, (DateTime At, object? User)> _usersById = new();
     private MethodInfo? _getUser;
     private int _warned;
 
@@ -51,7 +55,7 @@ public class ItemVisibility
                 return false;
             }
 
-            var isVisible = FindIsVisible(item.GetType(), user.GetType(), "IsVisibleStandalone");
+            var isVisible = _isVisible.GetOrAdd((item.GetType(), user.GetType()), key => FindIsVisible(key.Item, key.User, "IsVisibleStandalone"));
             if (isVisible == null)
             {
                 Warn(null);
@@ -75,7 +79,31 @@ public class ItemVisibility
         }
     }
 
+    // One list of search results asks for the same user many times: the user is looked up once per few seconds.
     private object? GetUser(Guid userId)
+    {
+        if (_users == null)
+        {
+            return null;
+        }
+
+        var now = DateTime.UtcNow;
+        if (_usersById.TryGetValue(userId, out var cached) && now - cached.At < UserCacheTime)
+        {
+            return cached.User;
+        }
+
+        var user = LookUpUser(userId);
+        if (_usersById.Count > 1000)
+        {
+            _usersById.Clear();
+        }
+
+        _usersById[userId] = (now, user);
+        return user;
+    }
+
+    private object? LookUpUser(Guid userId)
     {
         if (_users == null)
         {

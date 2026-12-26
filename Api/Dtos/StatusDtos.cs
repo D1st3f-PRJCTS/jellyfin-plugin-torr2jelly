@@ -48,6 +48,12 @@ public sealed class TorrServerHealthDto
 
     /// <summary>Torrents TorrServer holds; null when its list could not be read.</summary>
     public int? ActiveTorrents { get; set; }
+
+    /// <summary>Download speed of all torrents together (bytes per second); null when the list could not be read.</summary>
+    public double? DownloadBytesPerSecond { get; set; }
+
+    /// <summary>Upload speed of all torrents together (bytes per second); null when the list could not be read.</summary>
+    public double? UploadBytesPerSecond { get; set; }
 }
 
 /// <summary>One file system the plugin writes to, with what is on it (cache, media, data).</summary>

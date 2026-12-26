@@ -66,6 +66,13 @@ public class TorrTorrent
     [JsonPropertyName("total_peers")]
     public int? TotalPeers { get; set; }
 
+    // Bytes per second; TorrServer and the built-in engine report them only while the torrent is active.
+    [JsonPropertyName("download_speed")]
+    public double? DownloadSpeed { get; set; }
+
+    [JsonPropertyName("upload_speed")]
+    public double? UploadSpeed { get; set; }
+
     [JsonPropertyName("file_stats")]
     public List<TorrTorrentFile>? FileStats { get; set; }
 

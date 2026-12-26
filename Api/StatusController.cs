@@ -57,13 +57,16 @@ public sealed class StatusController : ControllerBase
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
 
         int? active = null;
+        (double Down, double Up)? speeds = null;
         if (_daemon.IsRunning)
         {
             try
             {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 cts.CancelAfter(TorrServerTimeout);
-                active = (await _torr.ListTorrentsAsync(cts.Token))?.Count;
+                var list = await _torr.ListTorrentsAsync(cts.Token);
+                active = list?.Count;
+                speeds = TotalSpeeds(list);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
@@ -83,7 +86,9 @@ public sealed class StatusController : ControllerBase
                 Online = _daemon.IsRunning,
                 Version = _daemon.DaemonVersion,
                 Message = _daemon.StatusMessage,
-                ActiveTorrents = active
+                ActiveTorrents = active,
+                DownloadBytesPerSecond = speeds?.Down,
+                UploadBytesPerSecond = speeds?.Up
             },
             Storage = _storage.Describe(StoragePaths(config)),
             Cache = _storage.Cache(config),
@@ -101,6 +106,27 @@ public sealed class StatusController : ControllerBase
         };
 
         return Ok(overview);
+    }
+
+    /// <summary>Speeds of all torrents together, in bytes per second; null when the list could not be read.</summary>
+    internal static (double Down, double Up)? TotalSpeeds(IEnumerable<TorrTorrent>? torrents)
+    {
+        if (torrents == null)
+        {
+            return null;
+        }
+
+        double down = 0, up = 0;
+        foreach (var t in torrents)
+        {
+            // A negative or non-finite value from the backend is noise, not a speed.
+            down += Usable(t?.DownloadSpeed);
+            up += Usable(t?.UploadSpeed);
+        }
+
+        return (down, up);
+
+        static double Usable(double? v) => v is double d && double.IsFinite(d) && d > 0 ? d : 0;
     }
 
     private IEnumerable<(string Use, string? Path)> StoragePaths(PluginConfiguration config)

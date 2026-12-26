@@ -215,8 +215,11 @@ public class Torr2JellyUserApiController : ControllerBase
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "Adding releases is only available to administrators." });
         }
 
+        // A link behind an opaque result id came from the server's own search: no host check needed for it.
+        var fromSearchResult = false;
         if (UserResultLinks.IsOpaque(req.Link))
         {
+            fromSearchResult = true;
             var real = UserResultLinks.Resolve(req.Link);
             if (real == null)
             {
@@ -233,7 +236,7 @@ public class Torr2JellyUserApiController : ControllerBase
 
         // The server fetches http(s) links itself (to follow redirects to magnet links), so a regular user may only
         // hand it links of the configured indexers; magnet links and bare hashes involve no request.
-        if (!isAdmin && !IsAllowedForRegularUser(req.Link, config))
+        if (!isAdmin && !fromSearchResult && !IsAllowedForRegularUser(req.Link, config))
         {
             return BadRequest(new { error = "Only magnet links, info-hashes or links from the configured indexers can be added." });
         }

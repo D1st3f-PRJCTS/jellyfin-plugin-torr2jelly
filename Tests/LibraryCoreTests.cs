@@ -275,7 +275,7 @@ public static class LibraryCoreTests
             check(!afterAdopt.NeedsAdoption && afterAdopt.AdoptedUtc != null && afterAdopt.Count == 2, "manifest: a saved adoption is not repeated");
 
             // Gone torrents: kept for the grace period, forgotten after, a returning torrent is kept.
-            var g = new LibraryManifest(TempDir(), Log);
+            var g = new LibraryManifest(Directory.CreateDirectory(Path.Combine(data, "grace")).FullName, Log);
             g.Set(h1, Entry(mDir, "movie", ("1", "a.strm")));
             g.Set(h2, Entry(mDir, "movie", ("1", "b.strm")));
             var t0 = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
@@ -289,7 +289,7 @@ public static class LibraryCoreTests
             check(g.MarkGone(h => h == h1, t0.AddDays(12).AddDays(30), grace) == 1 && !g.Contains(h1) && g.Contains(h2), "manifest: forgotten after the grace period");
 
             // KnowsFilesBelow
-            var k = new LibraryManifest(TempDir(), Log);
+            var k = new LibraryManifest(Directory.CreateDirectory(Path.Combine(data, "knows")).FullName, Log);
             var shows = Path.Combine(data, "mnt", "shows");
             k.Set(h1, Entry(Path.Combine(shows, "Show"), "show", ("1", "Season 01/e.strm")));
             k.Set(h2, Entry(Path.Combine(data, "mnt", "empty", "Nothing"), "movie"));

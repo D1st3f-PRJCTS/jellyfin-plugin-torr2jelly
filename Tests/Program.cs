@@ -685,5 +685,10 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
         throw new Exception("Unexpected network request: " + uri.Host);
     }
     private static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json") };
-    protected override void Dispose(bool disposing) { Ratings.Dispose(); base.Dispose(disposing); }
+    protected override void Dispose(bool disposing)
+    {
+        Ratings.Dispose();
+        try { Directory.Delete(Root, recursive: true); } catch { }
+        base.Dispose(disposing);
+    }
 }

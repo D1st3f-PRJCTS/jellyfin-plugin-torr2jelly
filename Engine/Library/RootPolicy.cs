@@ -58,7 +58,7 @@ internal sealed class RootPolicy
 
     private static PluginConfiguration Config => Plugin.Instance?.Configuration ?? new PluginConfiguration();
 
-    /// <summary>Problems found while resolving the roots, for the status page (category or root → reason).</summary>
+    /// <summary>Roots that could not be used the last time they were checked, for the status page (folder → reason).</summary>
     public IReadOnlyDictionary<string, string> Problems => new Dictionary<string, string>(_problems, StringComparer.Ordinal);
 
     // ------------------------------------------------------------------------------------------------------------
@@ -280,6 +280,21 @@ internal sealed class RootPolicy
     /// </summary>
     public bool IsAvailable(string canonicalRoot, out string? reason)
     {
+        var available = CheckAvailable(canonicalRoot, out reason);
+        if (available)
+        {
+            _problems.TryRemove(canonicalRoot, out _);
+        }
+        else
+        {
+            _problems[canonicalRoot] = reason ?? "unavailable";
+        }
+
+        return available;
+    }
+
+    private bool CheckAvailable(string canonicalRoot, out string? reason)
+    {
         reason = null;
         try
         {
@@ -335,7 +350,6 @@ internal sealed class RootPolicy
     {
         if (!IsAvailable(root.Dir, out reason))
         {
-            _problems[root.Name] = reason ?? "unavailable";
             WarnOnce("unavailable|" + root.Dir, "Category '{Category}' ({Folder}) is unavailable: {Reason}; nothing is written there", root.Name, root.Dir, reason ?? string.Empty);
             return false;
         }
@@ -343,14 +357,13 @@ internal sealed class RootPolicy
         try
         {
             Directory.CreateDirectory(root.Dir);
-            _problems.TryRemove(root.Name, out _);
             _warned.TryRemove("unavailable|" + root.Dir, out _);
             return true;
         }
         catch (Exception ex)
         {
             reason = "the folder cannot be created (" + ex.GetType().Name + ")";
-            _problems[root.Name] = reason;
+            _problems[root.Dir] = reason;
             return false;
         }
     }

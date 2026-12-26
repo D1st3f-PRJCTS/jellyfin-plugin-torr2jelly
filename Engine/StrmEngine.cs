@@ -472,6 +472,12 @@ public partial class StrmEngine
         return _manifest.TryGet(hash, out var entry) ? entry : null;
     }
 
+    /// <summary>The number of torrents the library manifest records.</summary>
+    public int GetManifestCount() => _manifest.Count;
+
+    /// <summary>When the library on disk was first recorded in the manifest (null before the first sync after the update).</summary>
+    public DateTime? GetManifestAdoptedUtc() => _manifest.AdoptedUtc;
+
     /// <summary>A copy of every library manifest entry (hash → entry).</summary>
     public IReadOnlyDictionary<string, ManifestEntry> GetManifestEntries() => _manifest.Snapshot();
 

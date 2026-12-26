@@ -100,7 +100,10 @@ public class Torr2JellyApiController : ControllerBase
             ActiveTorrentsCount = torrents?.Count ?? 0,
             CacheSizeMb = config.CacheSizeMb,
             UseDiskCache = config.UseDiskCache,
-            DiskCachePath = config.DiskCachePath
+            DiskCachePath = config.DiskCachePath,
+            LibraryProblems = new Dictionary<string, string>(_strmEngine.GetRootProblems()),
+            LibraryTorrents = _strmEngine.GetManifestCount(),
+            LibraryAdoptedUtc = _strmEngine.GetManifestAdoptedUtc()
         };
 
         return Ok(status);

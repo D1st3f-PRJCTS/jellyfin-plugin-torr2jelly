@@ -43,6 +43,15 @@ public class PluginStatusDto
     public int CacheSizeMb { get; set; }
     public bool UseDiskCache { get; set; }
     public string DiskCachePath { get; set; } = string.Empty;
+
+    /// <summary>Category folders nothing is written to right now, with the reason (a disk that is not mounted, ...).</summary>
+    public Dictionary<string, string> LibraryProblems { get; set; } = new();
+
+    /// <summary>Torrents whose place in the library the manifest records.</summary>
+    public int LibraryTorrents { get; set; }
+
+    /// <summary>When the library on disk was first recorded in the manifest; null before the first sync after the update.</summary>
+    public DateTime? LibraryAdoptedUtc { get; set; }
 }
 
 public class TestConnectionRequestDto

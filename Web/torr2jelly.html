@@ -665,8 +665,8 @@
                                 <span class="t2j-mode-desc" data-t2je="cardEmbeddedDesc">Runs inside the plugin; no separate TorrServer needed. Optional VPN for the torrent traffic.</span>
                                 <span class="t2j-mode-active" data-t2je="inUse">in use</span>
                             </label>
-                            <label class="t2j-mode-card" data-mode="External">
-                                <input type="radio" name="t2jeMode" value="External">
+                            <label class="t2j-mode-card is-selected" data-mode="External">
+                                <input type="radio" name="t2jeMode" value="External" checked>
                                 <span class="t2j-mode-name" data-t2je="cardExternal">External TorrServer</span>
                                 <span class="t2j-mode-desc" data-t2je="cardExternalDesc">A TorrServer you run yourself, at its own address.</span>
                                 <span class="t2j-mode-active" data-t2je="inUse">in use</span>
@@ -804,7 +804,7 @@
                         </details>
                         </div>
 
-                        <div id="t2jeExternalPanel" class="t2j-mode-panel hidden">
+                        <div id="t2jeExternalPanel" class="t2j-mode-panel">
                         <div class="t2j-callout t2j-callout-warn hidden" id="t2jeSideBySide" role="status">
                             <div class="fieldDescription" id="t2jeSideBySideText">The built-in engine runs next to TorrServer.</div>
                             <div class="t2j-testRow">

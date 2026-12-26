@@ -10,7 +10,7 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 
 public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, StrmEngine engine,
-    TorrentSearchService search, TorrClientService torr, TorrentLinkResolver links, IHttpClientFactory factory,
+    TorrentSearchService search, TorrClientService torr, TorrentLinkResolver links,
     ILibraryManager library, ILogger<MovieDiscoveryService> logger)
 {
     private readonly SemaphoreSlim _addLock = new(1, 1);

@@ -569,7 +569,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
         var tmdb = new TmdbClient(NullLogger<TmdbClient>.Instance, this);
         var search = Search = new TorrentSearchService(NullLogger<TorrentSearchService>.Instance, new ProwlarrSearchProvider(NullLogger<ProwlarrSearchProvider>.Instance, this), new TorznabSearchProvider(NullLogger<TorznabSearchProvider>.Instance, this));
         Client = new TorrClientService(NullLogger<TorrClientService>.Instance, this, daemon, paths);
-        Service = new MovieDiscoveryService(tmdb, Ratings, Engine, search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, lib, NullLogger<MovieDiscoveryService>.Instance);
+        Service = new MovieDiscoveryService(tmdb, Ratings, Engine, search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), lib, NullLogger<MovieDiscoveryService>.Instance);
     }
     public string MarkerPath => Path.Combine(Root, "data", "torr2jelly-discovery-pending", Metadata.Hash);
     public Guid SetPendingMarker()

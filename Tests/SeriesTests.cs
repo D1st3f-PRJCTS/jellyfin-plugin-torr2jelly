@@ -364,6 +364,11 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
     public bool ServerHidesFiles, TmdbDown, ServerDown, DownloadFails;
     /// <summary>The size of every episode file the fixture's torrents hold (default: about a kilobyte).</summary>
     public long? EpisodeLength;
+    /// <summary>The seasons TMDb lists (season_number, name, air_date, episode_count), by language ("uk-UA", "en-US") or for every one.</summary>
+    public List<object>? TmdbSeasons;
+    public Dictionary<string, List<object>> TmdbSeasonsByLanguage = new();
+    public string? TmdbOverview;
+    public int EnglishNameCalls;
 
     // TorrServer: hash -> (title, files)
     public Dictionary<string, (string Title, List<TorrTorrentFile> Files)> Server = new(StringComparer.OrdinalIgnoreCase);
@@ -413,7 +418,7 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
     public TmdbClient Tmdb => _tmdb;
     public ILibraryManager Library => _lib;
 
-    public NewEpisodesService NewService(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null, UkrUpgradeService? ukr = null, TorrentGrabMemory? grabs = null, RequestStore? requests = null) => new(_tmdb, Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<NewEpisodesService>.Instance, guard, notifier, ukr, grabs, requests: requests)
+    public NewEpisodesService NewService(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null, UkrUpgradeService? ukr = null, TorrentGrabMemory? grabs = null, RequestStore? requests = null, ItemRefresher? refresher = null) => new(_tmdb, Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<NewEpisodesService>.Instance, guard, notifier, ukr, grabs, requests: requests, refresher: refresher)
     {
         SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1), Clock = () => Now
     };
@@ -561,8 +566,12 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
         {
             TmdbCalls++;
             if (TmdbDown) return new(HttpStatusCode.ServiceUnavailable);
-            var seasons = Enumerable.Range(1, _lastSeason).Select(n => new { season_number = n, episode_count = 8 }).Prepend(new { season_number = 0, episode_count = 3 });
-            return Json(new { id = 4242, name = "Шоу", original_name = "Show", first_air_date = "2024-01-05", status = _ended ? "Ended" : "Returning Series", last_episode_to_air = new { season_number = _lastSeason, episode_number = _lastEpisode }, seasons });
+            var language = Uri.UnescapeDataString(uri.Query).Split('&').Select(q => q.TrimStart('?')).Where(q => q.StartsWith("language=")).Select(q => q["language=".Length..]).FirstOrDefault();
+            if (language == "en-US" && uri.AbsolutePath.EndsWith("/tv/4242")) EnglishNameCalls++;
+            object seasons = Enumerable.Range(1, _lastSeason).Select(n => new { season_number = n, episode_count = 8 }).Prepend(new { season_number = 0, episode_count = 3 });
+            if (language != null && TmdbSeasonsByLanguage.TryGetValue(language, out var byLanguage)) seasons = byLanguage;
+            else if (TmdbSeasons != null) seasons = TmdbSeasons;
+            return Json(new { id = 4242, name = "Шоу", original_name = "Show", overview = TmdbOverview, first_air_date = "2024-01-05", status = _ended ? "Ended" : "Returning Series", last_episode_to_air = new { season_number = _lastSeason, episode_number = _lastEpisode }, seasons });
         }
 
         if (uri.Host == "indexer.test")

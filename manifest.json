@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.10.1.0",
+        "changelog": "A movie folder gets only movie.nfo (Jellyfin does not read a second <folder>.nfo next to it). An existing movie.nfo is never replaced: only missing TMDb/IMDb ids are added, the rest of the file stays byte for byte; files the plugin cannot write back exactly (other encodings, very large) are left alone, and Jellyfin's own stream details are never replaced.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.10.1.0/Torr2Jelly_1.10.1.0.zip",
+        "checksum": "1e7885c228e05a6ef6f4f1508748bd7e",
+        "timestamp": "2026-12-26T13:55:56Z"
+      },
+      {
         "version": "1.10.0.0",
         "changelog": "Abandoned releases are found and replaced automatically. The plugin remembers which tracker page each torrent came from and checks every few hours whether the page got a new torrent, whether the release disappeared, and (built-in engine) what the tracker answers for it (not registered, frozen). A replacement of the same or better quality takes the old one's place, the watched state stays; a worse one is added as another version. Nothing is removed before the replacement is written, nothing that is playing is touched, searches and downloads are limited. A tracker outage is not taken for removed releases.",
         "targetAbi": "10.9.0.0",

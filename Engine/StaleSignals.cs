@@ -32,6 +32,7 @@ public static class StaleSignals
     public const string SignalNoSeeders = "no_seeders";
 
     internal const int ConfirmingFails = 2;
+    internal static readonly TimeSpan ConfirmAfter = TimeSpan.FromHours(6);
     internal const int MissingChecks = 3;
     internal static readonly TimeSpan MissingFor = TimeSpan.FromHours(48);
     internal static readonly TimeSpan NoSeedersFor = TimeSpan.FromDays(7);
@@ -415,6 +416,14 @@ public static class StaleSignals
     /// <summary>Stale, suspect (a signal that is not enough on its own), or neither; with the signal codes.</summary>
     public sealed record Verdict(bool Stale, bool Suspect, IReadOnlyList<string> Signals);
 
+    /// <summary>
+    /// Whether the tracker said for certain that it no longer tracks the torrent: "not registered" or "frozen" twice in a
+    /// row, the second answer at least <see cref="ConfirmAfter"/> after the first (a tracker hiccup does not last that long).
+    /// </summary>
+    public static bool TrackerConfirmed(StaleEntryDto entry, DateTime now) =>
+        entry.TrackerVerdict is Unregistered or Frozen && entry.TrackerFails >= ConfirmingFails &&
+        entry.TrackerFirstFailUtc is { } first && now - first >= ConfirmAfter;
+
     public static Verdict Evaluate(StaleEntryDto entry, DateTime now)
     {
         var signals = new List<string>();
@@ -429,8 +438,8 @@ public static class StaleSignals
             });
         }
 
-        var trackerConfirmed = dead && entry.TrackerFails >= ConfirmingFails;
-        var trackerOnce = dead && entry.TrackerFails < ConfirmingFails;
+        var trackerConfirmed = TrackerConfirmed(entry, now);
+        var trackerOnce = dead && !trackerConfirmed;
 
         // A re-uploaded page is a fact of the page: seen twice (searches days apart), or once when both listings carry an
         // info-hash and so cannot be the same torrent misread.

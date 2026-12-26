@@ -64,6 +64,10 @@ public sealed class StaleEntryDto
     public int TrackerFails { get; set; }
     public string? TrackerMessage { get; set; }
     public DateTime? TrackerAtUtc { get; set; }
+
+    /// <summary>When the tracker first answered "not registered" / "frozen" in the current run of such answers.</summary>
+    public DateTime? TrackerFirstFailUtc { get; set; }
+
     public DateTime? LastProbeUtc { get; set; }
 
     /// <summary>The signal codes of the last verdict (<see cref="StaleSignals"/>).</summary>
@@ -136,7 +140,9 @@ public sealed class StaleReleaseService
     private static readonly TimeSpan RetryWatched = TimeSpan.FromDays(7);
     private static readonly TimeSpan RetryUnknown = TimeSpan.FromDays(7);
     private static readonly TimeSpan ProbeEvery = TimeSpan.FromHours(24);
-    private static readonly TimeSpan ProbeConfirm = TimeSpan.FromHours(1);
+    private static readonly TimeSpan ProbeConfirm = StaleSignals.ConfirmAfter;
+    private static readonly TimeSpan ControlSeenWithin = TimeSpan.FromDays(3);
+    private const int IncidentTorrents = 3;
     private static readonly TimeSpan ProbeUnknownEvery = TimeSpan.FromDays(7);
     private static readonly TimeSpan ProbeUnsupportedFor = TimeSpan.FromHours(24);
     private static readonly TimeSpan KeepReplaced = TimeSpan.FromDays(14);
@@ -512,11 +518,14 @@ public sealed class StaleReleaseService
     private static void ApplyTrackers(StaleEntryDto entry, IReadOnlyList<TorrTrackerStatus>? trackers)
     {
         var summary = StaleSignals.Summarize(trackers);
-        if (summary == null || (entry.TrackerAtUtc is { } known && summary.AtUtc is { } at && at < known))
+        if (summary == null || (entry.TrackerAtUtc is { } known && summary.AtUtc is { } at && at <= known))
         {
             return;
         }
 
+        // When the tracker first said it no longer knows the torrent: the second "no" must come hours later.
+        var dead = summary.Verdict is StaleSignals.Unregistered or StaleSignals.Frozen;
+        entry.TrackerFirstFailUtc = dead ? entry.TrackerFirstFailUtc ?? summary.AtUtc : null;
         entry.TrackerVerdict = summary.Verdict;
         entry.TrackerFails = summary.Verdict == null ? 0 : summary.Fails;
         entry.TrackerMessage = summary.AnyOk ? null : summary.Message;
@@ -547,25 +556,14 @@ public sealed class StaleReleaseService
                 .ToList();
         }
 
+        var answers = new List<(StaleEntryDto Entry, TrackerProbeResult Result)>();
         foreach (var entry in due)
         {
             ct.ThrowIfCancellationRequested();
-            var result = Probe != null ? await Probe(entry.Hash, ct) : await _torr.ProbeTrackersAsync(entry.Hash, ct);
+            var result = await ProbeOnceAsync(entry.Hash, now, ct);
             if (result == null)
             {
-                return; // the engine is in trouble: not now
-            }
-
-            if (!result.Supported)
-            {
-                _probeUnsupportedUntil = now + ProbeUnsupportedFor;
-                _logger.LogDebug("The engine has no tracker probe; the stale-release check uses searches only");
-                return;
-            }
-
-            if (string.Equals(result.Note, "network down", StringComparison.OrdinalIgnoreCase))
-            {
-                return; // the engine's own network is down: nothing a tracker said, not now
+                break; // the engine is in trouble, or has no probe: not now
             }
 
             if (result.NotFound || string.Equals(result.Note, "active", StringComparison.OrdinalIgnoreCase))
@@ -573,18 +571,117 @@ public sealed class StaleReleaseService
                 continue; // played or seeding right now: its own announces say it all, and it is not touched anyway
             }
 
-            lock (_stateLock)
+            answers.Add((entry, result));
+        }
+
+        // A tracker that suddenly does not know several torrents at once is more likely down than having dropped them all:
+        // one torrent of it that searches show alive is probed too, and when that one is "unknown" as well (or there is
+        // none to ask and three or more said so) the answers of that tracker in this run are not taken.
+        var incidents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var probed = answers.Select(a => a.Entry.Hash).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var host in answers.SelectMany(a => DeadHosts(a.Result.Trackers).Select(h => (Host: h, a.Entry))).GroupBy(x => x.Host, StringComparer.OrdinalIgnoreCase))
+        {
+            var dead = host.Select(x => x.Entry).ToList();
+            if (dead.Count < 2)
             {
-                ApplyTrackers(entry, result.Trackers);
+                continue;
+            }
+
+            bool? controlDead = null;
+            var control = PickControl(dead, targets, playing, probed, now);
+            if (control != null)
+            {
+                var answer = await ProbeOnceAsync(control.Hash, now, ct);
+                if (answer is { Probed: true } && answer.Trackers?.Any(t => string.Equals(t.Host, host.Key, StringComparison.OrdinalIgnoreCase)) == true)
+                {
+                    controlDead = DeadHosts(answer.Trackers).Contains(host.Key, StringComparer.OrdinalIgnoreCase);
+                    if (controlDead == false)
+                    {
+                        answers.Add((control, answer));
+                    }
+                }
+            }
+
+            if (controlDead == true || (controlDead == null && dead.Count >= IncidentTorrents))
+            {
+                incidents.Add(host.Key);
+                _logger.LogWarning("Tracker {Host} answered {Count} torrents as unknown in one run; taken as a tracker problem, not as stale releases", host.Key, dead.Count);
+            }
+        }
+
+        lock (_stateLock)
+        {
+            foreach (var (entry, result) in answers)
+            {
+                if (DeadHosts(result.Trackers).Any(incidents.Contains))
+                {
+                    // Not taken, and not taken again from the engine's list either (same answer, same time).
+                    var at = StaleSignals.Summarize(result.Trackers)?.AtUtc;
+                    if (at != null && (entry.TrackerAtUtc == null || at > entry.TrackerAtUtc))
+                    {
+                        entry.TrackerAtUtc = at;
+                    }
+                }
+                else
+                {
+                    ApplyTrackers(entry, result.Trackers);
+                }
+
                 if (result.Probed || string.Equals(result.Note, "no trackers", StringComparison.OrdinalIgnoreCase))
                 {
                     // A torrent without a tracker to ask is not asked again every run either.
                     entry.LastProbeUtc = now;
                     report.Probed += result.Probed ? 1 : 0;
                 }
-
-                SaveState();
             }
+
+            SaveState();
+        }
+    }
+
+    // One probe; null when the engine cannot answer now (and the rest of this run's probes are skipped).
+    private async Task<TrackerProbeResult?> ProbeOnceAsync(string hash, DateTime now, CancellationToken ct)
+    {
+        var result = Probe != null ? await Probe(hash, ct) : await _torr.ProbeTrackersAsync(hash, ct);
+        if (result == null)
+        {
+            return null;
+        }
+
+        if (!result.Supported)
+        {
+            _probeUnsupportedUntil = now + ProbeUnsupportedFor;
+            _logger.LogDebug("The engine has no tracker probe; the stale-release check uses searches only");
+            return null;
+        }
+
+        // The engine's own network is down: nothing a tracker said.
+        return string.Equals(result.Note, "network down", StringComparison.OrdinalIgnoreCase) ? null : result;
+    }
+
+    private static IEnumerable<string> DeadHosts(IReadOnlyList<TorrTrackerStatus>? trackers) =>
+        trackers?.Where(t => t != null && !t.Ok && StaleSignals.Classify(t.Error) is StaleSignals.Unregistered or StaleSignals.Frozen)
+            .Select(t => t.Host).Where(h => !string.IsNullOrWhiteSpace(h)).Distinct(StringComparer.OrdinalIgnoreCase)
+        ?? Enumerable.Empty<string>();
+
+    // A torrent of the same tracker (an indexer its pages share) that a search lately showed alive.
+    private StaleEntryDto? PickControl(IReadOnlyList<StaleEntryDto> dead, IReadOnlyDictionary<string, Target> targets, IReadOnlySet<string> playing, IReadOnlySet<string> probed, DateTime now)
+    {
+        var indexers = dead.SelectMany(e => _origins.Get(e.Hash)?.Topics.Select(t => t.Indexer) ?? Enumerable.Empty<string>())
+            .Where(i => !string.IsNullOrWhiteSpace(i)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (indexers.Count == 0)
+        {
+            return null;
+        }
+
+        lock (_stateLock)
+        {
+            return LoadState().Items
+                .Where(i => i.State == "ok" && i.Origin == "known" && i.LastSeenUtc is { } seen && now - seen <= ControlSeenWithin &&
+                            targets.ContainsKey(i.Hash) && !playing.Contains(i.Hash) && !probed.Contains(i.Hash) &&
+                            (_origins.Get(i.Hash)?.Topics.Any(t => indexers.Contains(t.Indexer)) ?? false))
+                .OrderByDescending(i => i.LastSeenUtc)
+                .FirstOrDefault();
         }
     }
 
@@ -1462,10 +1559,11 @@ public sealed class StaleReleaseService
     private async Task RetireOldVersionsAsync(IReadOnlyDictionary<string, Target> targets, IReadOnlyDictionary<string, TorrTorrent> live, IReadOnlySet<string> playing, StaleRunReport report, CancellationToken ct)
     {
         List<StaleEntryDto> waiting;
+        var now = Clock();
         lock (_stateLock)
         {
             waiting = LoadState().Items.Where(i => i.State == "version_added" && i.NewHash != null && targets.ContainsKey(i.Hash) &&
-                                                   i.TrackerVerdict is StaleSignals.Unregistered or StaleSignals.Frozen && i.TrackerFails >= StaleSignals.ConfirmingFails).ToList();
+                                                   StaleSignals.TrackerConfirmed(i, now)).ToList();
         }
 
         foreach (var entry in waiting)

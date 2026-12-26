@@ -128,7 +128,7 @@ public sealed class LibFixture : HttpMessageHandler, IHttpClientFactory, IDispos
     };
 
     /// <summary>Every file below the media root: relative path → SHA-256 of its bytes.</summary>
-    public Dictionary<string, string> Snapshot()
+    public Dictionary<string, string> Snapshot(bool ignoreBom = false)
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!Directory.Exists(Media)) return map;
@@ -136,15 +136,17 @@ public sealed class LibFixture : HttpMessageHandler, IHttpClientFactory, IDispos
         {
             // The marker of a real category folder is the engine's, not part of the library.
             if (Path.GetFileName(file) == RootPolicy.MarkerName) continue;
-            map[Path.GetRelativePath(Media, file)] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file)));
+            var bytes = File.ReadAllBytes(file);
+            if (ignoreBom && bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) bytes = bytes[3..];
+            map[Path.GetRelativePath(Media, file)] = Convert.ToHexString(SHA256.HashData(bytes));
         }
 
         return map;
     }
 
-    public List<string> Diff(Dictionary<string, string> before)
+    public List<string> Diff(Dictionary<string, string> before, bool ignoreBom = false)
     {
-        var now = Snapshot();
+        var now = Snapshot(ignoreBom);
         var diff = new List<string>();
         foreach (var (path, sha) in before)
         {

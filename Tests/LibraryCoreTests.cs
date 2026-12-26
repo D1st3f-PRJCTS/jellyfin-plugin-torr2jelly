@@ -73,7 +73,7 @@ public static class LibraryCoreTests
             check(Directory.Exists(removedDir), "tx rollback: a removed folder is back");
             check(Journals(jd).Length == 0, "tx rollback: the journal is removed");
 
-            // .strm files are UTF-8 with a BOM, and an identical text is not written again.
+            // .strm files are UTF-8 without a BOM (NFO files keep it), and an identical text is not written again.
             var strm = Path.Combine(root, "bom", "a.strm");
             using (var tx = new FileTransaction(jd, Log, "bom"))
             {
@@ -82,7 +82,21 @@ public static class LibraryCoreTests
             }
 
             var bytes = File.ReadAllBytes(strm);
-            check(bytes.Length > 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF, "tx: a .strm is written as UTF-8 with a BOM");
+            check(bytes.Length > 4 && Encoding.ASCII.GetString(bytes, 0, 4) == "http", "tx: a .strm is written without a BOM: its bytes start with the address");
+            var nfo = Path.Combine(root, "bom", "movie.nfo");
+            var withBom = Path.Combine(root, "bom", "old.strm");
+            File.WriteAllText(withBom, "http://x/stream?link=old\n", Encoding.UTF8); // as every earlier release wrote it
+            var oldBytes = File.ReadAllBytes(withBom);
+            using (var tx = new FileTransaction(jd, Log, "nfo"))
+            {
+                await tx.WriteTextIfChangedAsync(nfo, "<movie />\n", ct);
+                check(!await tx.WriteTextIfChangedAsync(withBom, "http://x/stream?link=old\n", ct), "tx: an existing .strm with a BOM and the same address is not rewritten only for the BOM");
+                tx.Commit();
+            }
+
+            var nfoBytes = File.ReadAllBytes(nfo);
+            check(nfoBytes.Length > 3 && nfoBytes[0] == 0xEF && nfoBytes[1] == 0xBB && nfoBytes[2] == 0xBF && File.ReadAllBytes(withBom).SequenceEqual(oldBytes),
+                "tx: an NFO is still written with a BOM, and the old .strm keeps its bytes");
             using (var tx = new FileTransaction(jd, Log, "same"))
             {
                 var stamp = File.GetLastWriteTimeUtc(strm);
@@ -703,7 +717,7 @@ public static class LibraryCoreTests
         var r = await Add(f, Grid(hMovie));
         check(r.Success && r.CreatedStrmFiles.SequenceEqual(new[] { moviePath }), "engine: a new movie is placed by its name in a category folder that did not exist yet (" + r.ErrorMessage + ")");
         var bytes = File.ReadAllBytes(moviePath);
-        check(bytes.Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF }) && Text(moviePath) == $"{LibFixture.StreamBase}/stream?link={hMovie}&index=1&play\n", "engine: the .strm holds the stream line, UTF-8 with BOM");
+        check(Encoding.ASCII.GetString(bytes, 0, 4) == "http" && Text(moviePath) == $"{LibFixture.StreamBase}/stream?link={hMovie}&index=1&play\n", "engine: the .strm holds the stream line alone, without a BOM");
         var entry = f.Engine.GetManifestEntry(hMovie)!;
         check(entry.Kind == "movie" && entry.Category == "Movies" && entry.AddedBy == "sync" && entry.Files["1"] == "The Grid (1999).strm" && entry.Dir == Path.GetDirectoryName(moviePath), "engine: the manifest records kind, category, folder and the file relative to it");
         check(File.Exists(f.ManifestPath) && File.Exists(f.ManifestPath + ".bak"), "engine: the manifest is on disk after the first sync");
@@ -1042,6 +1056,7 @@ public static class LibraryCoreTests
         }
 
         var before = f.Snapshot();
+        var beforeText = f.Snapshot(ignoreBom: true);
         var newBase = "http://127.0.0.1:8091";
         f.Notified.Clear();
         var rewritten = await f.Engine.RewriteStreamBaseAsync(new[] { LibFixture.StreamBase + "/" }, newBase + "/");
@@ -1051,7 +1066,7 @@ public static class LibraryCoreTests
         var movieStrm = Path.Combine(f.Media, "movies", "The Grid (1999)", "The Grid (1999).strm");
         check(Text(movieStrm) == $"{newBase}/stream?link={h1}&index=1&play\n", "rewrite: only the prefix changes (hash, file index and the rest of the line stay)");
         check(Text(placeholder) == $"{newBase}/t2j-placeholder?imdb=tt7000001\n", "rewrite: a placeholder is rewritten too");
-        check(File.ReadAllBytes(movieStrm).Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF }), "rewrite: the BOM stays");
+        check(Encoding.ASCII.GetString(File.ReadAllBytes(movieStrm), 0, 4) == "http", "rewrite: a rewritten .strm is written without a BOM");
         check(f.Notified.Count > 0 && f.Notified.Any(p => RootPolicy.IsInsideOrEqual(p, Path.GetDirectoryName(movieStrm)!)), "rewrite: Jellyfin is told which folders changed");
         check(f.Engine.GetManifestEntry(h1)!.AllFiles().Single() == movieStrm, "rewrite: the manifest is not affected");
 
@@ -1059,7 +1074,7 @@ public static class LibraryCoreTests
         f.Notified.Clear();
         check(await f.Engine.RewriteStreamBaseAsync(new[] { LibFixture.StreamBase }, newBase) == 0 && f.Diff(afterOnce).Count == 0 && f.Notified.Count == 0, "rewrite: running it again rewrites and reports nothing");
         check(await f.Engine.RewriteStreamBaseAsync(new[] { newBase }, newBase) == 0 && await f.Engine.RewriteStreamBaseAsync(Array.Empty<string>(), newBase) == 0 && await f.Engine.RewriteStreamBaseAsync(new[] { LibFixture.StreamBase }, "  ") == 0, "rewrite: the same address, no old address or an empty new one do nothing");
-        check(await f.Engine.RewriteStreamBaseAsync(new[] { newBase }, LibFixture.StreamBase) == 4 && f.Diff(before).Count == 0, "rewrite: going back restores the library byte for byte");
+        check(await f.Engine.RewriteStreamBaseAsync(new[] { newBase }, LibFixture.StreamBase) == 4 && f.Diff(beforeText, ignoreBom: true).Count == 0, "rewrite: going back restores the library's text (a rewritten .strm has no BOM)");
 
         check(StrmEngine.ReplaceStreamBase($"\uFEFF{LibFixture.StreamBase}/stream?link={h1}&index=2&play\r\nsecond line {LibFixture.StreamBase}\r\n", new[] { LibFixture.StreamBase }, "http://n")
               == $"\uFEFFhttp://n/stream?link={h1}&index=2&play\r\nsecond line {LibFixture.StreamBase}\r\n", "rewrite: only the first line's prefix, line endings and BOM stay");

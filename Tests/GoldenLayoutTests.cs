@@ -79,6 +79,7 @@ public static class GoldenLayoutTests
             (f.Config.MovieFolderTemplate, f.Config.MovieFileTemplate, f.Config.ShowFolderTemplate, f.Config.ShowSeasonFolderTemplate, f.Config.ShowEpisodeFileTemplate) = templates;
 
             // A new stream address rewrites the lines in place; nothing is created, moved or deleted.
+            var beforeText = f.Snapshot(ignoreBom: true);
             var oldBase = f.Config.TorrServerStreamUrl!;
             f.Config.TorrServerStreamUrl = f.Config.ExternalTorrServerUrl = "http://127.0.0.1:8091";
             await f.Engine.FullSyncAsync(f.Torrents);
@@ -90,8 +91,9 @@ public static class GoldenLayoutTests
             await f.Engine.RewriteStreamBaseAsync(new[] { "http://127.0.0.1:8091" }, oldBase);
             f.Config.TorrServerStreamUrl = f.Config.ExternalTorrServerUrl = oldBase;
             await f.Engine.FullSyncAsync(f.Torrents);
-            diff = f.Diff(before);
-            check(diff.Count == 0, "golden: switching the stream address back restores every file byte for byte" + Describe(diff));
+            // A rewritten .strm loses the BOM earlier releases wrote (since 1.6.2 a .strm has none); its text is back as it was.
+            diff = f.Diff(beforeText, ignoreBom: true);
+            check(diff.Count == 0, "golden: switching the stream address back restores every file's text" + Describe(diff));
         }
 
         // A damaged manifest: read from its backup, nothing moves.
@@ -509,7 +511,8 @@ public sealed class GoldenFixture : HttpMessageHandler, IHttpClientFactory, IDis
 
         var daemon = _daemon = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, this, Paths);
 
-        // The library as it is on disk: .strm files with the server's exact content (UTF-8 with BOM), the rest as stand-ins.
+        // The library as it is on disk: .strm files with the server's exact content (UTF-8 with BOM, as every release before
+        // 1.6.2 wrote them), the rest as stand-ins.
         var old = DateTime.UtcNow.AddDays(-3);
         var pairs = new HashSet<(string, int)>();
         foreach (var entry in corpus.GetProperty("layout").EnumerateArray())
@@ -584,8 +587,8 @@ public sealed class GoldenFixture : HttpMessageHandler, IHttpClientFactory, IDis
     /// <summary>A second engine on the same folders, with a watched-state guard.</summary>
     public StrmEngine NewEngine(WatchedStateGuard guard) => new(NullLogger<StrmEngine>.Instance, _lib, _monitor, Paths, _daemon, this, null, guard);
 
-    /// <summary>Every file below the media root: relative path → SHA-256 of its bytes.</summary>
-    public Dictionary<string, string> Snapshot()
+    /// <summary>Every file below the media root: relative path → SHA-256 of its bytes (of its text without a leading BOM with <paramref name="ignoreBom"/>).</summary>
+    public Dictionary<string, string> Snapshot(bool ignoreBom = false)
     {
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var file in Directory.EnumerateFiles(Media, "*", SearchOption.AllDirectories))
@@ -596,15 +599,21 @@ public sealed class GoldenFixture : HttpMessageHandler, IHttpClientFactory, IDis
                 continue;
             }
 
-            map[Path.GetRelativePath(Media, file)] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file)));
+            var bytes = File.ReadAllBytes(file);
+            if (ignoreBom && bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+            {
+                bytes = bytes[3..];
+            }
+
+            map[Path.GetRelativePath(Media, file)] = Convert.ToHexString(SHA256.HashData(bytes));
         }
 
         return map;
     }
 
-    public List<string> Diff(Dictionary<string, string> before)
+    public List<string> Diff(Dictionary<string, string> before, bool ignoreBom = false)
     {
-        var now = Snapshot();
+        var now = Snapshot(ignoreBom);
         var diff = new List<string>();
         foreach (var (path, sha) in before)
         {

@@ -84,7 +84,7 @@ internal sealed class FileTransaction : IDisposable
     // ------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Writes <paramref name="content"/> (UTF-8 with BOM, as the plugin always has) unless the file already holds exactly
+    /// Writes <paramref name="content"/> unless the file already holds exactly
     /// that text. Returns true when written. A file that exists but cannot be read (so its old content could not be put
     /// back) is not overwritten: an <see cref="IOException"/> says why.
     /// </summary>
@@ -107,7 +107,7 @@ internal sealed class FileTransaction : IDisposable
         }
 
         ct.ThrowIfCancellationRequested();
-        var bytes = Encode(content);
+        var bytes = Encode(content, ByteOrderMarkFor(path));
         EnsureDirectory(Path.GetDirectoryName(path)!);
         Record(existed
             ? new JournalOp { Op = "overwrite", Path = path, New = Fingerprint(bytes), Old = Convert.ToBase64String(old!) }
@@ -648,9 +648,14 @@ internal sealed class FileTransaction : IDisposable
         }
     }
 
-    internal static byte[] Encode(string content)
+    // A .strm is the stream address alone, as players that take its first line for the URL expect: UTF-8 without a BOM.
+    // Every other file (NFO) is written with the BOM, as the plugin always has. The text comparison ignores a BOM, so an
+    // existing file is never rewritten only for it.
+    internal static bool ByteOrderMarkFor(string path) => !path.EndsWith(".strm", StringComparison.OrdinalIgnoreCase);
+
+    internal static byte[] Encode(string content, bool byteOrderMark = true)
     {
-        var preamble = Encoding.UTF8.GetPreamble();
+        var preamble = byteOrderMark ? Encoding.UTF8.GetPreamble() : Array.Empty<byte>();
         var body = Encoding.UTF8.GetBytes(content);
         var bytes = new byte[preamble.Length + body.Length];
         preamble.CopyTo(bytes, 0);

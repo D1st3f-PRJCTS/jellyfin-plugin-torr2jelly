@@ -298,10 +298,10 @@ public static class LibraryReviewTests
         {
             await f.Engine.FullSyncAsync(f.Torrents);
             var e2 = Path.Combine(f.Media, "shows", "Alpha Show (2020)", "Season 01", "Alpha Show - S01E02.strm");
-            var content = File.ReadAllBytes(e2);
+            var content = File.ReadAllText(e2);
             File.Delete(e2);
             await f.Engine.FullSyncAsync(f.Torrents);
-            check(File.Exists(e2) && File.ReadAllBytes(e2).SequenceEqual(content), "review: an episode deleted by hand is put back where it was");
+            check(File.Exists(e2) && File.ReadAllText(e2) == content, "review: an episode deleted by hand is put back where it was");
             var moved = Path.Combine(f.Media, "shows", "Alpha Show (2020)", "Season 1", "Alpha S01E02.strm");
             Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
             File.Move(e2, moved);

@@ -535,22 +535,10 @@ public sealed class RequestService
         var (snapshot, items) = context.Library;
         var inLibrary = snapshot.Lookup(r.Kind, r.TmdbId, null);
         var itemId = ItemOf(items, r.Kind, r.TmdbId);
+        // A user who joined before the title landed in a library they may not open sees it like its creator does
+        // ("in a library you have no access to"): nobody joins a request for a hidden title any more (see CreateAsync).
         var visible = Visible(user, itemId);
         view.ItemId = visible ? itemId : null;
-        if (!visible && inLibrary != null && r.Creator != user.Id)
-        {
-            // Somebody else's request that this user joined, for a title in a library they may not open: what
-            // happened to it would tell them the title is there. For them it is their own request, still waiting
-            // for the administrator.
-            view.State = "pending";
-            view.Status = RequestStatus.Pending;
-            view.DecidedUtc = null;
-            view.DecidedBy = null;
-            view.Note = null;
-            view.Requesters = 1;
-            view.ItemId = null;
-            return view;
-        }
 
         if (inLibrary == LibraryIdSnapshot.AsStream)
         {

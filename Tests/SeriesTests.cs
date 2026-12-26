@@ -409,7 +409,11 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
         Service = NewService();
     }
 
-    public NewEpisodesService NewService(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null, UkrUpgradeService? ukr = null, TorrentGrabMemory? grabs = null) => new(_tmdb, Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<NewEpisodesService>.Instance, guard, notifier, ukr, grabs)
+    public IApplicationPaths Paths => _paths;
+    public TmdbClient Tmdb => _tmdb;
+    public ILibraryManager Library => _lib;
+
+    public NewEpisodesService NewService(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null, UkrUpgradeService? ukr = null, TorrentGrabMemory? grabs = null, RequestStore? requests = null) => new(_tmdb, Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<NewEpisodesService>.Instance, guard, notifier, ukr, grabs, requests: requests)
     {
         SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1), Clock = () => Now
     };

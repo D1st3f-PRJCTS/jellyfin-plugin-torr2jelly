@@ -305,6 +305,7 @@ public partial class StrmEngine
             TmdbId = tmdbId is > 0 ? tmdbId : previous?.TmdbId,
             ImdbId = NormalizeImdbId(imdbId) ?? previous?.ImdbId,
             TvdbId = previous?.TvdbId,
+            SeasonMap = previous?.SeasonMap,
             AddedBy = previous?.AddedBy ?? addedBy,
             AddedUtc = previous?.AddedUtc ?? DateTime.UtcNow
         };
@@ -628,7 +629,9 @@ public partial class StrmEngine
     // existing one first), the episode name of the templates, and a free name when that is taken. A name is free when
     // nothing is there, or when the target already has this very file there (same torrent, same file index: SameFile).
     // Another file of the same torrent is never written over (as FreePathFor in a sync). Always the same answer for the
-    // same folders: the merge plans again and compares with the dry run's token.
+    // same folders: the merge plans again and compares with the dry run's token. The season and episode come from the
+    // .strm written in the source folder, already in the series' numbering: a torrent's season map is not applied again
+    // (it moves along with the torrent's manifest entry).
     private (string Path, bool SameFile) MergeTarget(PluginConfiguration config, string target, Dictionary<string, string> tokens, IReadOnlyDictionary<int, string> seasonFolders,
         SeriesEpisodeFile file, HashSet<string> used)
     {

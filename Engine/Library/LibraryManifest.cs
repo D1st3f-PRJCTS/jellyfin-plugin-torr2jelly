@@ -94,6 +94,15 @@ public sealed class ManifestEntry
     [JsonPropertyName("goneSinceUtc")]
     public DateTime? GoneSinceUtc { get; set; }
 
+    /// <summary>
+    /// Season in the torrent's files → season of the series, for a release that numbers a season of the series as a
+    /// title of its own (files "S01E01…" that are season 2 of the series). Every name the plugin writes for this torrent
+    /// uses it; the files already written stay where they are. Null: the files' own numbers. Specials (season 0) are
+    /// never renumbered. See <see cref="LayoutPlanner.NormalizeSeasonMap"/>.
+    /// </summary>
+    [JsonPropertyName("seasonMap")]
+    public Dictionary<int, int>? SeasonMap { get; set; }
+
     [JsonIgnore]
     public bool IsSeries => string.Equals(Kind, KindSeries, StringComparison.Ordinal);
 
@@ -125,6 +134,7 @@ public sealed class ManifestEntry
         var copy = (ManifestEntry)MemberwiseClone();
         copy.Files = new Dictionary<string, string>(Files, StringComparer.Ordinal);
         copy.Sources = new Dictionary<string, string>(Sources ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+        copy.SeasonMap = SeasonMap == null ? null : new Dictionary<int, int>(SeasonMap);
         return copy;
     }
 

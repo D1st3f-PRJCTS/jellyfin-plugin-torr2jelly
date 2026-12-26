@@ -291,7 +291,8 @@ internal static class LayoutPlanner
         string hash,
         string streamBase,
         Func<string, bool> isTaken,
-        ICollection<string>? warnings = null)
+        ICollection<string>? warnings = null,
+        IReadOnlyDictionary<int, int>? seasonMap = null)
     {
         var plan = new List<PlannedStrm>();
         var seasonFolderTemplate = !string.IsNullOrWhiteSpace(config.ShowSeasonFolderTemplate) ? config.ShowSeasonFolderTemplate : DefaultSeasonFolderTemplate;
@@ -300,6 +301,13 @@ internal static class LayoutPlanner
         var ordered = videoFiles.OrderBy(f => f.Path, NaturalOrder.Instance).ToList();
         var episodeInfos = ordered.Select(f => EpisodeMatcher.ParseEpisodeInfo(f.Path, 0)).ToList();
         EpisodeMatcher.AssignFallbackEpisodeNumbers(episodeInfos);
+
+        // The season of the series, not of the files (a season released as a title of its own): every name below
+        // (season folder, {Season}, {EpisodeTag}) and the planned season use it.
+        foreach (var info in episodeInfos)
+        {
+            info.SeasonNumber = MapSeason(seasonMap, info.SeasonNumber);
+        }
 
         var usedPaths = new HashSet<string>(PathComparer);
         for (var i = 0; i < ordered.Count; i++)
@@ -348,6 +356,28 @@ internal static class LayoutPlanner
         }
 
         return plan;
+    }
+
+    /// <summary>
+    /// The season of the series for a season of a torrent's files: <paramref name="season"/> itself without a map, for a
+    /// season the map does not name, and always for specials (season 0).
+    /// </summary>
+    public static int MapSeason(IReadOnlyDictionary<int, int>? seasonMap, int season) =>
+        season > 0 && seasonMap != null && seasonMap.TryGetValue(season, out var mapped) && mapped > 0 ? mapped : season;
+
+    /// <summary>
+    /// A season map as the manifest keeps it: only seasons above 0 on both sides that actually change (specials are
+    /// never renumbered, nothing becomes a special); null when nothing is left.
+    /// </summary>
+    public static Dictionary<int, int>? NormalizeSeasonMap(IReadOnlyDictionary<int, int>? seasonMap)
+    {
+        if (seasonMap == null)
+        {
+            return null;
+        }
+
+        var map = seasonMap.Where(kv => kv.Key > 0 && kv.Value > 0 && kv.Key != kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value);
+        return map.Count == 0 ? null : map;
     }
 
     /// <summary>

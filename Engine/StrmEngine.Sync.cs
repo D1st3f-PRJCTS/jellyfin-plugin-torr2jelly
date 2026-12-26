@@ -723,7 +723,7 @@ public partial class StrmEngine
         {
             var fileTitle = TitleCleaner.GetEnglishOrLatinTitle(cleanTitle, originalTitle);
             return isShow
-                ? LayoutPlanner.PlanShowEpisodes(config, dir, LayoutPlanner.ShowTokens(fileTitle, originalTitle, extractedYear, rawTitle), videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash))
+                ? LayoutPlanner.PlanShowEpisodes(config, dir, LayoutPlanner.ShowTokens(fileTitle, originalTitle, extractedYear, rawTitle), videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash), seasonMap: entry.SeasonMap)
                 : LayoutPlanner.PlanMovieFiles(config, dir, Path.GetFileName(dir), LayoutPlanner.MovieTokens(fileTitle, originalTitle, extractedYear, rawTitle), rawTitle, videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash));
         });
 
@@ -1141,7 +1141,7 @@ public partial class StrmEngine
         {
             var showTokens = LayoutPlanner.ShowTokens(fileTitle, originalTitle, extractedYear, rawTitle);
             itemDir = Path.Combine(categoryDir, LayoutPlanner.ShowFolderName(config, showTokens, rawTitle, fileTitle, extractedYear, hash));
-            plan = LayoutPlanner.PlanShowEpisodes(config, itemDir, showTokens, videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash), warnings);
+            plan = LayoutPlanner.PlanShowEpisodes(config, itemDir, showTokens, videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash), warnings, previous?.SeasonMap);
         }
         else
         {
@@ -1176,6 +1176,7 @@ public partial class StrmEngine
             TmdbId = tmdbId is > 0 ? tmdbId : previous?.TmdbId,
             ImdbId = NormalizeImdbId(imdbId) ?? previous?.ImdbId,
             TvdbId = tvdbId,
+            SeasonMap = previous?.SeasonMap,
             AddedBy = previous?.AddedBy ?? addedBy,
             AddedUtc = previous?.AddedUtc ?? DateTime.UtcNow
         };

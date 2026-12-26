@@ -102,7 +102,8 @@ public partial class StrmEngine
         string seriesDir,
         TorrTorrent torrent,
         CancellationToken ct = default,
-        string? addedBy = null)
+        string? addedBy = null,
+        IReadOnlyDictionary<int, int>? seasonMap = null)
     {
         ArgumentNullException.ThrowIfNull(torrent);
 
@@ -130,7 +131,7 @@ public partial class StrmEngine
             EnsureAdopted();
             using var tx = BeginTransaction("add to series " + hash);
             var before = _manifest.TryGet(hash, out var saved) ? saved : null;
-            result = await AddTorrentToSeriesCoreAsync(seriesDir, torrent, hash, result, tx, before, addedBy, ct);
+            result = await AddTorrentToSeriesCoreAsync(seriesDir, torrent, hash, result, tx, before, addedBy, seasonMap, ct);
             FinishSeriesTransaction(tx, result, hash, before, Array.Empty<(string, ManifestEntry?)>());
             return result;
         }
@@ -154,7 +155,8 @@ public partial class StrmEngine
         TorrTorrent torrent,
         IReadOnlyCollection<string> superseded,
         CancellationToken ct = default,
-        string? addedBy = null)
+        string? addedBy = null,
+        IReadOnlyDictionary<int, int>? seasonMap = null)
     {
         ArgumentNullException.ThrowIfNull(torrent);
         ArgumentNullException.ThrowIfNull(superseded);
@@ -191,10 +193,28 @@ public partial class StrmEngine
             using var tx = BeginTransaction("replace in series " + hash);
             var before = _manifest.TryGet(hash, out var saved) ? saved : null;
             var oldBefore = old.Select(h => (h, _manifest.TryGet(h, out var e) ? e : (ManifestEntry?)null)).ToList();
+
+            // A new copy of the same release numbers its seasons as the copy it replaces: without a map of its own it takes
+            // theirs (when they agree on one).
+            if (LayoutPlanner.NormalizeSeasonMap(seasonMap) == null && before?.SeasonMap == null)
+            {
+                var dirOfSeries = Canonicalize(seriesDir) ?? seriesDir;
+                var maps = oldBefore.Select(x => x.Item2).Where(e => e?.SeasonMap is { Count: > 0 } && PathEquals(Canonicalize(e.Dir) ?? e.Dir, dirOfSeries))
+                    .Select(e => e!.SeasonMap!).ToList();
+                if (maps.Count > 0 && maps.All(m => m.Count == maps[0].Count && !m.Except(maps[0]).Any()))
+                {
+                    seasonMap = maps[0];
+                }
+                else if (maps.Count > 0)
+                {
+                    _logger.LogWarning("The torrents {Hash} replaces number their seasons differently; it keeps the numbers of its own files", hash);
+                }
+            }
+
             _superseded = old;
             try
             {
-                result = await AddTorrentToSeriesCoreAsync(seriesDir, torrent, hash, result, tx, before, addedBy, ct);
+                result = await AddTorrentToSeriesCoreAsync(seriesDir, torrent, hash, result, tx, before, addedBy, seasonMap, ct);
                 if (result.Success && !result.Pending)
                 {
                     var managedRoots = GetManagedRoots();
@@ -311,6 +331,7 @@ public partial class StrmEngine
         FileTransaction tx,
         ManifestEntry? existing,
         string? addedBy,
+        IReadOnlyDictionary<int, int>? seasonMap,
         CancellationToken ct)
     {
         try
@@ -376,6 +397,17 @@ public partial class StrmEngine
                 AddedBy = existing?.AddedBy ?? addedBy ?? AddedByUser,
                 AddedUtc = existing?.AddedUtc ?? DateTime.UtcNow
             };
+
+            // Recorded with the registration, so that a release whose file list is not loaded yet is written by its map too.
+            if (LayoutPlanner.NormalizeSeasonMap(seasonMap) is { } map)
+            {
+                entry.SeasonMap = map;
+            }
+            else if (!registeredHere && existing?.SeasonMap != null)
+            {
+                entry.SeasonMap = existing.SeasonMap;
+            }
+
             _manifest.Set(hash, entry);
 
             var outcome = await MaterializeSeriesAsync(dir, hash, torrent, entry, managedRoots, tx, ct);
@@ -502,7 +534,7 @@ public partial class StrmEngine
         var written = await KeepFilesInPlaceAsync(entry, hash, videoFiles, Index(managedRoots), streamBase, tx, ct, allFiles: files, plan: () =>
         {
             var warnings = new List<string>();
-            var plan = LayoutPlanner.PlanShowEpisodes(config, seriesDir, LayoutPlanner.SeriesFolderTokens(seriesDir), videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash), warnings);
+            var plan = LayoutPlanner.PlanShowEpisodes(config, seriesDir, LayoutPlanner.SeriesFolderTokens(seriesDir), videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash), warnings, entry.SeasonMap);
             foreach (var warning in warnings)
             {
                 _logger.LogWarning("{Warning}", warning);

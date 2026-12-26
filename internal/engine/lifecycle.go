@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,6 +34,10 @@ type Active struct {
 	seedOnly   bool
 	// Trackers left out because their host name did not resolve (tried again by housekeeping).
 	unresolved int
+	// Serialises retrack; gen counts changes of info or network (a retrack that saw an older
+	// generation chooses again).
+	retrackMu sync.Mutex
+	gen       atomic.Uint64
 	// The last piece write failed (disk floor): data download is off until the disk has room.
 	writeBlocked bool
 	// Bytes the streams of this session read (to tell a viewing from a probe).
@@ -128,7 +133,9 @@ func (e *Engine) awaitInfo(a *Active) {
 	if err := e.saveRecord(rec, mi.InfoBytes, persisted); err != nil {
 		e.log.Error("saving torrent info", "hash", a.hashStr, "err", err)
 	}
-	// Trackers are given only now that the size (and the private flag) is known.
+	// The private flag is known now: the tracker list is chosen again (and any retrack still
+	// working from before is told so).
+	a.gen.Add(1)
 	e.retrack(a)
 	e.log.Info("torrent metadata received", "hash", a.hashStr, "name", rec.Name, "files", len(files), "private", rec.Private)
 }

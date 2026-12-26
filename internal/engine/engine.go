@@ -55,10 +55,14 @@ type Engine struct {
 	settings  compat.BTSets
 	portSrc   string
 	ns        netState
+	dns       dnsCache
+	netEpoch  atomic.Uint64
 	lc        liveConfig
-	ci        cacheImport
-	linger    time.Duration
-	conns     int
+	// Guarded by mu: the last warning about rule-owed seeders over the limit.
+	ruledWarnAt time.Time
+	ci          cacheImport
+	linger      time.Duration
+	conns       int
 
 	streams atomic.Int64
 

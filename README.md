@@ -306,6 +306,8 @@ All plugin API endpoints require a Jellyfin login. The one exception is the stat
 
 With the two non-admin switches off, other users cannot reach your trackers at all; they ask for titles through requests instead.
 
+The requests search marks a title as "in the library" (and links to it) whatever library it is in: it does not check which libraries the user may open. A user can therefore learn that a title exists in a library hidden from them. On a server where users must not see each other's libraries, turn requests off.
+
 Other safeguards:
 
 - **Indexer API keys** are stripped from the search results and links sent to the browser and re-added on the server when a release is added. Only the administrators' settings page loads the saved keys, because it edits them.

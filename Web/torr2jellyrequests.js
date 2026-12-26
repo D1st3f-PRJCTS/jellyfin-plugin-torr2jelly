@@ -55,7 +55,7 @@ window._t2jCreateRequests = function (host) {
         .t2j-req-msg { white-space: normal; overflow-wrap: anywhere; }
         .t2j-req-open { cursor: pointer; }
         .t2j-req-open:hover .t2j-title, .t2j-req-open:focus-visible .t2j-title { text-decoration: underline; }
-        .t2j-why { margin: 1em 0 1.5em; max-width: 60em; }
+        .t2j-why { margin: 0 0 1.5em; max-width: 60em; min-width: 0; }
         .t2j-why > .sectionTitle { margin: 0 0 .4em; }
         .t2j-why-lines { display: flex; flex-direction: column; gap: .25em; }
         .t2j-why-lines .fieldDescription { margin: 0; padding: 0; white-space: normal; overflow-wrap: anywhere; }
@@ -558,25 +558,29 @@ window._t2jCreateRequests = function (host) {
         if (page && host.itemId(page) === itemId) renderWhy(page);
     }
 
-    function anchorFor(page) {
-        var buttons = page.querySelectorAll('.mainDetailButtons');
-        for (var i = 0; i < buttons.length; i++) {
-            if (buttons[i].offsetParent !== null) return buttons[i];
+    // The panel goes at the top of the item's main content (above the overview), never into the header row with
+    // the buttons, which is a flex row and would squeeze it into a narrow column on phones.
+    function placeWhy(page) {
+        var primary = page.querySelector('.detailPageSecondaryContainer .detailPagePrimaryContent') || page.querySelector('.detailPagePrimaryContent');
+        if (primary) {
+            if (why.panel.parentNode !== primary || primary.firstElementChild !== why.panel) primary.insertBefore(why.panel, primary.firstElementChild);
+            return true;
         }
-        return buttons[0] || null;
+        var ribbon = page.querySelector('.detailRibbon') || (page.querySelector('.mainDetailButtons') || {}).parentNode;
+        if (!ribbon || !ribbon.parentNode) return false;
+        if (why.panel.previousElementSibling !== ribbon) ribbon.parentNode.insertBefore(why.panel, ribbon.nextSibling);
+        return true;
     }
 
     function renderWhy(page) {
         var data = why.data;
         if (!data) { removeWhy(); return; }
-        var anchor = anchorFor(page);
-        if (!anchor || !anchor.parentNode) return;
         if (!why.panel || !document.body.contains(why.panel)) {
             why.panel = document.createElement('div');
-            why.panel.className = 'verticalSection t2j-why';
+            why.panel.className = 'verticalSection detailVerticalSection t2j-why';
             why.panel.setAttribute('role', 'region');
         }
-        if (why.panel.previousElementSibling !== anchor) anchor.parentNode.insertBefore(why.panel, anchor.nextSibling);
+        if (!placeWhy(page)) return;
         why.panel.setAttribute('aria-label', t('Чому немає', 'Why it is not here'));
         // Drawn again only after something changed: the page watcher calls this several times per view.
         if (why.panel._t2jVersion === why.version && why.panel.firstChild) return;

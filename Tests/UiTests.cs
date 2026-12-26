@@ -295,7 +295,7 @@ public static class UiTests
             f.Air(1, 3);
             f.Offer("B", "Show S01E01-03 1080p UKR", 1, 1, 3);
             f.Config.AutoEpisodesFillPlaceholders = false;
-            var service = f.NewService(null, store);
+            var service = f.NewService(requests: store);
             await service.RunAsync(true, null, default);
             check(f.Searches.Count == 0 && service.Status().Single().State == "placeholder", "a placeholder without a request is not searched (switch off)");
 

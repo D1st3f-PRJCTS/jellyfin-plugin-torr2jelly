@@ -360,6 +360,7 @@
                 <div class="inputContainer">
                     <input is="emby-input" type="password" id="cfgProwlarrKeyInput" label="Prowlarr API Key" autocomplete="off">
                     <div class="fieldDescription" id="descProwlarrKey">Found in Prowlarr under Settings, General.</div>
+                    <label class="checkboxContainer hidden" id="cfgProwlarrKeyClearRow"><input is="emby-checkbox" type="checkbox" id="cfgProwlarrKeyClear"><span class="t2j-clearKeyText">Remove the saved key</span></label>
                 </div>
                 <div class="t2j-testRow">
                     <button type="button" is="emby-button" class="raised" id="testProwlarrBtn"><span id="btnTestProwlarrText">Test Prowlarr</span></button>
@@ -377,6 +378,7 @@
                 <div class="inputContainer">
                     <input is="emby-input" type="password" id="cfgTorznabKeyInput" label="Torznab API Key" autocomplete="off">
                     <div class="fieldDescription" id="descTorznabKey">API key of the Torznab indexer.</div>
+                    <label class="checkboxContainer hidden" id="cfgTorznabKeyClearRow"><input is="emby-checkbox" type="checkbox" id="cfgTorznabKeyClear"><span class="t2j-clearKeyText">Remove the saved key</span></label>
                 </div>
             </div>
 
@@ -387,6 +389,7 @@
                 <div class="inputContainer">
                     <input is="emby-input" type="password" id="cfgTmdbKeyInput" label="TMDb API key" autocomplete="off">
                     <div class="fieldDescription" id="descTmdbKey">Needed to look titles up by name. Get a free key at themoviedb.org (Settings, API). Either the API key or the read access token works.</div>
+                    <label class="checkboxContainer hidden" id="cfgTmdbKeyClearRow"><input is="emby-checkbox" type="checkbox" id="cfgTmdbKeyClear"><span class="t2j-clearKeyText">Remove the saved key</span></label>
                 </div>
                 <div class="t2j-testRow">
                     <button type="button" is="emby-button" class="raised" id="testTmdbBtn"><span id="btnTestTmdbText">Test TMDb key</span></button>
@@ -1040,8 +1043,19 @@
 
     function setSecretField(el, stored) {
         if (!el) return;
+        var uk = getLang() === 'uk';
         el.value = '';
-        el.setAttribute('placeholder', stored ? (getLang() === 'uk' ? '•••••••• збережено; залиште порожнім, щоб не змінювати' : '•••••••• saved; leave empty to keep it') : '');
+        el.setAttribute('placeholder', stored ? (uk ? '•••••••• збережено; залиште порожнім, щоб не змінювати' : '•••••••• saved; leave empty to keep it') : '');
+        // "Remove the saved key": only offered while a key is stored; a save then sends Clear{Name}: true.
+        var page = getPage();
+        var clear = page ? page.querySelector('#' + el.id.replace('Input', 'Clear')) : null;
+        var row = page ? page.querySelector('#' + el.id.replace('Input', 'ClearRow')) : null;
+        if (clear) clear.checked = false;
+        if (row) {
+            row.classList.toggle('hidden', !stored);
+            var text = row.querySelector('.t2j-clearKeyText');
+            if (text) text.textContent = uk ? 'Видалити збережений ключ' : 'Remove the saved key';
+        }
     }
 
     function setBtnText(btn, text) {
@@ -2969,7 +2983,12 @@
         // A secret is only sent when typed; the server keeps the stored one for a blank or missing value.
         function putSecret(key, el) {
             var v = el ? String(el.value || '').trim() : '';
-            if (v) payload[key] = v;
+            if (v) {
+                payload[key] = v;
+                return;
+            }
+            var clear = el ? page.querySelector('#' + el.id.replace('Input', 'Clear')) : null;
+            if (clear && clear.checked) payload['Clear' + key] = true;
         }
 
         putStr('DefaultLanguage', cfgLanguageSelect);
@@ -3027,6 +3046,12 @@
                 // Keep the cached copy of the stored configuration in sync with what was just saved.
                 var cachedCfg = window.t2jState.config || (window.t2jState.config = {});
                 Object.keys(payload).forEach(function (k) {
+                    if (k === 'ClearProwlarrApiKey' || k === 'ClearTorznabApiKey' || k === 'ClearTmdbApiKey') {
+                        var name = k.substring(5);
+                        cachedCfg['Has' + name] = false;
+                        setSecretField(page.querySelector(name === 'ProwlarrApiKey' ? '#cfgProwlarrKeyInput' : name === 'TorznabApiKey' ? '#cfgTorznabKeyInput' : '#cfgTmdbKeyInput'), false);
+                        return;
+                    }
                     if (k === 'ProwlarrApiKey' || k === 'TorznabApiKey' || k === 'TmdbApiKey') {
                         // Never keep a secret in the page state; just remember that one is stored now.
                         cachedCfg['Has' + k] = true;

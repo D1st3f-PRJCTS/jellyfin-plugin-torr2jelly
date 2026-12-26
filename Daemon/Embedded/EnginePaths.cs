@@ -48,12 +48,41 @@ public sealed class EnginePaths
 
     public string StateFile(EngineConfiguration engine) => Path.Combine(DataDirectory(engine), "engine.json");
 
-    /// <summary>Creates the engine root (owner-only on Unix: the data folder holds tracker passkeys).</summary>
+    /// <summary>
+    /// Creates the engine root, readable by Jellyfin's account only: the data folder holds tracker passkeys, the root
+    /// the WireGuard key and the API token. Unix: 0700. Windows: a protected ACL (no inheritance) for the current
+    /// account, SYSTEM and Administrators. An existing root that others may read is refused, not used silently.
+    /// </summary>
     public void EnsureRoot()
     {
+        if (OperatingSystem.IsWindows())
+        {
+            WindowsPrivateFolder.Ensure(Root);
+            return;
+        }
+
         CreatePrivateDirectory(Root);
+        var mode = File.GetUnixFileMode(Root);
+        const UnixFileMode others = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+                                    UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+        if ((mode & others) != 0)
+        {
+            try
+            {
+                File.SetUnixFileMode(Root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new UnauthorizedAccessException(
+                    $"The engine folder '{Root}' can be read by other accounts and belongs to another one; make it private to Jellyfin's account (chmod 700) or remove it.", ex);
+            }
+        }
     }
 
+    /// <summary>
+    /// Creates a folder inside the engine root (Windows: it inherits the root's protected ACL), or, on Unix, any
+    /// folder as 0700. An existing folder is left as it is.
+    /// </summary>
     internal static void CreatePrivateDirectory(string path)
     {
         if (Directory.Exists(path))
@@ -71,26 +100,34 @@ public sealed class EnginePaths
         }
     }
 
-    /// <summary>The API token, created on first use. 32 random bytes, hex.</summary>
+    /// <summary>
+    /// The API token, created on first use (32 random bytes, hex). An existing token file is never replaced: a running
+    /// engine read it at its start, and a new token would lock the plugin out of it. One that cannot be read is an
+    /// error for the admin to look at.
+    /// </summary>
     public string GetOrCreateToken()
     {
-        try
+        EnsureRoot();
+        if (File.Exists(TokenFile))
         {
-            if (File.Exists(TokenFile))
+            string existing;
+            try
             {
-                var existing = File.ReadAllText(TokenFile).Trim();
-                if (existing.Length >= 32)
-                {
-                    return existing;
-                }
+                existing = File.ReadAllText(TokenFile).Trim();
             }
-        }
-        catch (IOException)
-        {
-            // unreadable: make a new one below
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException($"The engine's API token '{TokenFile}' cannot be read ({ex.Message}). Fix its permissions, or stop the engine and delete the file.", ex);
+            }
+
+            if (existing.Length < 32)
+            {
+                throw new IOException($"The engine's API token '{TokenFile}' is damaged. Stop the engine and delete the file; a new one is made on the next start.");
+            }
+
+            return existing;
         }
 
-        EnsureRoot();
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         WritePrivateFile(TokenFile, token + "\n");
         return token;

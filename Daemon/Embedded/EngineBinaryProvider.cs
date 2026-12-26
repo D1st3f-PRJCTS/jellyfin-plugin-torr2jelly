@@ -67,7 +67,7 @@ public class EngineBinaryProvider
     private readonly EnginePaths _paths;
     private readonly SemaphoreSlim _installGate = new(1, 1);
 
-    // Verified binaries by path, so the checksum of a 30 MB file is not recomputed on every restart of the engine.
+    // The 'version' output of binaries by path, size and time, so it is not asked again on every restart of the engine.
     private readonly ConcurrentDictionary<string, (DateTime WriteTime, long Length, EngineVersionInfo Info)> _verified = new();
 
     public EngineBinaryProvider(ILogger logger, IHttpClientFactory httpClientFactory, EnginePaths paths, EngineAssetManifest manifest)
@@ -133,9 +133,13 @@ public class EngineBinaryProvider
             var target = InstalledAssetPath()!;
             if (File.Exists(target))
             {
-                if (await IsVerifiedAsync(target, asset, cancellationToken))
+                // Checked and probed through one handle that keeps the file from being replaced meanwhile.
+                using (var hold = await TryHoldVerifiedAsync(target, asset, cancellationToken))
                 {
-                    return new EngineBinary(target, await ProbeCachedAsync(target, cancellationToken), IsManual: false);
+                    if (hold != null)
+                    {
+                        return new EngineBinary(target, await ProbeCachedAsync(target, cancellationToken), IsManual: false);
+                    }
                 }
 
                 _logger.LogWarning("The installed engine binary {Path} does not match the checksum of this release; downloading it again", target);
@@ -144,7 +148,13 @@ public class EngineBinaryProvider
 
             progress?.Invoke("Downloading the engine " + Manifest.Version);
             await DownloadAsync(asset, target, cancellationToken);
-            var info = await ProbeCachedAsync(target, cancellationToken);
+            EngineVersionInfo info;
+            using (var hold = await TryHoldVerifiedAsync(target, asset, cancellationToken)
+                ?? throw new EngineBinaryException("The installed engine binary changed right after its download; it was not run."))
+            {
+                info = await ProbeCachedAsync(target, cancellationToken);
+            }
+
             RemoveOtherVersions(Path.GetDirectoryName(target)!);
             _logger.LogInformation("Installed the engine {Version} for {Platform} at {Path}", info.Version, platform, target);
             return new EngineBinary(target, info, IsManual: false);
@@ -155,23 +165,55 @@ public class EngineBinaryProvider
         }
     }
 
-    private async Task<bool> IsVerifiedAsync(string path, EngineAsset asset, CancellationToken cancellationToken)
+    /// <summary>
+    /// Opens the binary so that it cannot be replaced while the caller uses it (Windows enforces the share mode: no
+    /// writer, no delete), and, for a release asset, checks its SHA-256 from that very handle. The caller keeps the
+    /// handle until <c>Process.Start</c> has returned. A manual binary is only held, not checked.
+    /// </summary>
+    public async Task<IDisposable> HoldVerifiedAsync(EngineBinary binary, CancellationToken cancellationToken)
     {
-        var file = new FileInfo(path);
-        if (_verified.TryGetValue(path, out var known) && known.WriteTime == file.LastWriteTimeUtc && known.Length == file.Length)
+        if (binary.IsManual)
         {
-            return true;
+            return new FileStream(binary.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
         }
 
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken));
-        return string.Equals(hash, asset.Sha256, StringComparison.OrdinalIgnoreCase);
+        var platform = EnginePlatform.Current;
+        var asset = platform == null ? null : Manifest.ForPlatform(platform);
+        if (asset == null)
+        {
+            throw new EngineBinaryException("This build of the plugin names no engine binary for this platform.");
+        }
+
+        return await TryHoldVerifiedAsync(binary.Path, asset, cancellationToken)
+            ?? throw new EngineBinaryException($"The engine binary '{binary.Path}' no longer matches the checksum of this release; it was not run.");
+    }
+
+    // The open, checked handle, or null when the content does not match.
+    private static async Task<FileStream?> TryHoldVerifiedAsync(string path, EngineAsset asset, CancellationToken cancellationToken)
+    {
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken));
+            if (string.Equals(hash, asset.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return stream;
+            }
+        }
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
+        }
+
+        await stream.DisposeAsync();
+        return null;
     }
 
     private async Task DownloadAsync(EngineAsset asset, string target, CancellationToken cancellationToken)
     {
         var dir = Path.GetDirectoryName(target)!;
-        EnginePaths.CreatePrivateDirectory(_paths.Root);
+        _paths.EnsureRoot();
         Directory.CreateDirectory(dir);
 
         var url = Manifest.DownloadUrl(asset);

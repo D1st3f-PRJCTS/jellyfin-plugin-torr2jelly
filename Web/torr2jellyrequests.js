@@ -153,7 +153,9 @@ window._t2jCreateRequests = function (host) {
             write_failed: t('не вдалося записати', 'write failed'),
             file_metadata_mismatch: t('файли не збігаються з .torrent', 'files differ from the .torrent'),
             intake_superseded: t('перебито іншим додаванням', 'superseded by another add'),
-            recovery_pending: t('чекає відновлення', 'recovery pending')
+            recovery_pending: t('чекає відновлення', 'recovery pending'),
+            ukr_external_only: t('UKR лише окремим аудіофайлом', 'UKR only as a separate audio file'),
+            ukr_not_delivered: t('ця роздача вже не дала UKR', 'this release did not deliver UKR before')
         };
         return map[code] || code || '';
     }

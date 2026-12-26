@@ -1,0 +1,392 @@
+package engine
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha1"
+	"io"
+	"log/slog"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/anacrolix/torrent/bencode"
+	"github.com/anacrolix/torrent/metainfo"
+
+	"t2j-stream/internal/config"
+	"t2j-stream/internal/store"
+)
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
+func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+func testCfg(t *testing.T, dir string) *config.Config {
+	t.Helper()
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.DataDir, cfg.CacheDir = dir, t.TempDir()
+	cfg.CacheBudget, cfg.MinFreeBytes, cfg.MinFreePercent = 1<<30, 0, 0
+	cfg.EnableDHT, cfg.EnableUTP, cfg.SeedResume = false, false, false
+	cfg.UploadLimit, cfg.DownloadLimit = 0, 0
+	cfg.UploadLimitLocked, cfg.DownloadLimitLocked = false, false
+	return cfg
+}
+
+func newEngineOn(t *testing.T, st *store.Store, cfg *config.Config, logs io.Writer) *Engine {
+	t.Helper()
+	e, err := New(cfg, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})), st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// synth is a synthetic torrent: real data and a matching info dictionary.
+type synth struct {
+	hash   metainfo.Hash
+	info   []byte
+	pieces [][]byte
+	pl     int
+	size   int64
+}
+
+func mkSynth(t *testing.T, name string, pieces, pl int, private bool) synth {
+	t.Helper()
+	data := make([]byte, pieces*pl)
+	rand.Read(data)
+	var hashes []byte
+	var ps [][]byte
+	for i := 0; i < pieces; i++ {
+		p := data[i*pl : (i+1)*pl]
+		h := sha1.Sum(p)
+		hashes = append(hashes, h[:]...)
+		ps = append(ps, p)
+	}
+	info := metainfo.Info{Name: name, PieceLength: int64(pl), Pieces: hashes, Length: int64(len(data))}
+	if private {
+		info.Private = &private
+	}
+	ib, err := bencode.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return synth{metainfo.HashBytes(ib), ib, ps, pl, int64(len(data))}
+}
+
+func (s synth) rec(trackers [][]string, private bool) *store.Record {
+	return &store.Record{Hash: s.hash.HexString(), Title: "t", Size: s.size, Trackers: trackers, Private: private}
+}
+
+func TestMigrationDropsRetrackersOnce(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	own := "http://private.invalid/announce"
+	multi := [][]string{{own, "http://retracker.local/announce"}, {"http://second-tier.invalid/announce"}}
+	a, b, c := mkSynth(t, "A.mkv", 1, 16384, true), mkSynth(t, "B.mkv", 1, 16384, true), mkSynth(t, "C.mkv", 1, 16384, false)
+	ra, rb, rc := a.rec(multi, true), b.rec(multi, true), c.rec(multi, false)
+	ra.Source = "torrserver"
+	rb.Source = "upload" // other source: untouched
+	rc.Source = "torrserver"
+	for _, x := range []struct {
+		r *store.Record
+		s synth
+	}{{ra, a}, {rb, b}, {rc, c}} {
+		if err := st.Put(x.r, x.s.info); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st.Meta(migrationPrivateTrackers) != nil {
+		t.Fatal("migration flag set before the first start")
+	}
+	cfg := testCfg(t, dir)
+	e := newEngineOn(t, st, cfg, io.Discard)
+	e.Close()
+	if got := st.Get(ra.Hash).Trackers; !reflect.DeepEqual(got, [][]string{{own}}) {
+		t.Errorf("private torrserver record: %v", got)
+	}
+	if got := st.Get(rb.Hash).Trackers; !reflect.DeepEqual(got, multi) {
+		t.Errorf("other source record changed: %v", got)
+	}
+	if got := st.Get(rc.Hash).Trackers; !reflect.DeepEqual(got, multi) {
+		t.Errorf("public torrserver record changed: %v", got)
+	}
+	if string(st.Meta(migrationPrivateTrackers)) == "" {
+		t.Error("migration flag not set")
+	}
+	// A restart does not run it again.
+	if _, err := st.Update(ra.Hash, func(r *store.Record) { r.Trackers = multi }); err != nil {
+		t.Fatal(err)
+	}
+	cfg2 := testCfg(t, dir)
+	e = newEngineOn(t, st, cfg2, io.Discard)
+	e.Close()
+	if got := st.Get(ra.Hash).Trackers; !reflect.DeepEqual(got, multi) {
+		t.Errorf("migration ran twice: %v", got)
+	}
+}
+
+func TestClientTrackers(t *testing.T) {
+	e := testEngine(t, func(c *config.Config) { c.PrivateTrackerHosts = []string{"private.invalid"} })
+	tiers := [][]string{
+		{"http://tracker.private.invalid/announce", "http://evil.invalid/announce", "wss://tracker.invalid"},
+		{"udp://localhost:6969/announce"},
+	}
+	// magnet: no info, no trackers yet
+	if trs, un := e.clientTrackers(&store.Record{Hash: "x", Trackers: tiers}, false); trs != nil || un != 0 {
+		t.Errorf("without info: %v %d", trs, un)
+	}
+	// private + allow list: only the listed hosts (suffix match)
+	trs, _ := e.clientTrackers(&store.Record{Hash: "x", Private: true, Trackers: tiers}, true)
+	if want := [][]string{{"http://tracker.private.invalid/announce"}}; !reflect.DeepEqual(trs, want) {
+		t.Errorf("private: %v want %v", trs, want)
+	}
+	// public: everything, wss dropped, UDP name resolved to an IP literal, 
+	trs, un := e.clientTrackers(&store.Record{Hash: "x", Trackers: tiers}, true)
+	if len(trs) != 2 || len(trs[0]) != 2 || trs[0][1] != "http://evil.invalid/announce" {
+		t.Fatalf("public: %v", trs)
+	}
+	if len(trs[1]) != 1 || trs[1][0] != "udp://127.0.0.1:6969/announce" {
+		t.Errorf("udp tracker not resolved: %v", trs[1])
+	}
+	if un != 0 {
+		t.Errorf("unresolved = %d, want 0", un)
+	}
+	// without an allow list a private torrent keeps its trackers
+	e2 := testEngine(t, nil)
+	trs, _ = e2.clientTrackers(&store.Record{Hash: "x", Private: true, Trackers: tiers[:1]}, true)
+	if len(trs) != 1 || len(trs[0]) != 2 {
+		t.Errorf("no allow list: %v", trs)
+	}
+}
+
+// What the client really holds: trackers appear in the announce list only for a torrent with info.
+func TestLoadGivesTrackersToClient(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := store.Open(dir)
+	defer st.Close()
+	logs := &syncBuf{}
+	cfg := testCfg(t, dir)
+	cfg.PrivateTrackerHosts = []string{"private.invalid"}
+	e := newEngineOn(t, st, cfg, logs)
+	defer e.Close()
+
+	trs := [][]string{{"http://tracker.private.invalid/announce", "http://foreign.invalid/announce"}}
+	priv, pub, mag := mkSynth(t, "P.mkv", 1, 16384, true), mkSynth(t, "Q.mkv", 1, 16384, false), mkSynth(t, "M.mkv", 1, 16384, false)
+	st.Put(priv.rec(trs, true), priv.info)
+	st.Put(pub.rec(trs, false), pub.info)
+	st.Put(mag.rec(trs, false), nil) // no info: a magnet
+
+	announce := func(s synth) [][]string {
+		a, err := e.load(s.hash, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.t.Metainfo().AnnounceList
+	}
+	if got := announce(priv); !reflect.DeepEqual(got, [][]string{{"http://tracker.private.invalid/announce"}}) {
+		t.Errorf("private announce list %v", got)
+	}
+	if !strings.Contains(logs.String(), "not in private_tracker_hosts") {
+		t.Error("no log about the skipped tracker")
+	}
+	if got := announce(pub); len(got) != 1 || len(got[0]) != 2 {
+		t.Errorf("public announce list %v", got)
+	}
+	if got := announce(mag); len(got) != 0 {
+		t.Errorf("magnet without info got trackers: %v", got)
+	}
+}
+
+func TestUnresolvedTrackerCounted(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := store.Open(dir)
+	defer st.Close()
+	e := newEngineOn(t, st, testCfg(t, dir), io.Discard)
+	defer e.Close()
+	s := mkSynth(t, "U.mkv", 1, 16384, false)
+	st.Put(s.rec([][]string{{"udp://no-such-host.invalid:6969/announce", "udp://localhost:7000/announce"}}, false), s.info)
+	a, err := e.load(s.hash, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.unresolved != 1 {
+		t.Errorf("unresolved = %d", a.unresolved)
+	}
+	if got := [][]string(a.t.Metainfo().AnnounceList); !reflect.DeepEqual(got, [][]string{{"udp://127.0.0.1:7000/announce"}}) {
+		t.Errorf("announce list %q", got)
+	}
+}
+
+// ---- seeding policy ----
+
+func TestSeedPolicy(t *testing.T) {
+	utp := &store.Record{Trackers: [][]string{{"https://tracker.utp.to/announce?k=1"}}}
+	other := &store.Record{Trackers: [][]string{{"https://tracker.example.invalid/announce"}}}
+	e := testEngine(t, func(c *config.Config) { c.SeedEnabled, c.SeedRatio, c.SeedTime = true, 2, 48*time.Hour })
+	if r, d := e.seedPolicy(utp); r != 0 || d != 168*time.Hour {
+		t.Errorf("utp.to rule: ratio %v time %v", r, d)
+	}
+	if r, d := e.seedPolicy(other); r != 2 || d != 48*time.Hour {
+		t.Errorf("defaults: ratio %v time %v", r, d)
+	}
+	if r, d := e.seedPolicy(nil); r != 2 || d != 48*time.Hour {
+		t.Errorf("nil record: %v %v", r, d)
+	}
+	// "notutp.to" is not a subdomain of utp.to
+	if r, _ := e.seedPolicy(&store.Record{Trackers: [][]string{{"http://notutp.to/a"}}}); r != 2 {
+		t.Errorf("suffix without dot matched: %v", r)
+	}
+	off := testEngine(t, func(c *config.Config) { c.SeedEnabled = false })
+	if _, d := off.seedPolicy(utp); d != 0 {
+		t.Errorf("seeding disabled yet time %v", d)
+	}
+	none := testEngine(t, func(c *config.Config) { c.SeedEnabled, c.SeedRules = true, nil })
+	if r, d := none.seedPolicy(utp); d != none.cfg.SeedTime || r != none.cfg.SeedRatio {
+		t.Errorf("rules removed: %v %v", r, d)
+	}
+}
+
+// loadSynth stores the torrent and loads it; written pieces go to the cache like downloaded ones.
+func loadSynth(t *testing.T, e *Engine, s synth, trackers [][]string, write ...int) *Active {
+	t.Helper()
+	if err := e.store.Put(s.rec(trackers, false), s.info); err != nil {
+		t.Fatal(err)
+	}
+	a, err := e.load(s.hash, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range write {
+		p := a.t.Piece(i).Storage()
+		if _, err := p.WriteAt(s.pieces[i], 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.MarkComplete(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return a
+}
+
+func seedUntil(e *Engine, s synth) int64 { return e.store.Get(s.hash.HexString()).SeedUntil }
+
+// A stream that read less than min(min_share*size, min_bytes) is a probe: no seeding is owed.
+func TestSeedOnlyAfterRealViewing(t *testing.T) {
+	e := testEngine(t, func(c *config.Config) {
+		c.SeedEnabled, c.SeedRatio, c.SeedTime = true, 1, time.Hour
+		c.SeedMinShare, c.SeedMinBytes = 0.5, 1<<30
+	})
+	s := mkSynth(t, "V.mkv", 4, 16384, false) // 64 KiB: threshold = half
+	a := loadSynth(t, e, s, nil)
+	e.updateRecord(s.hash.HexString(), func(r *store.Record) { r.Downloaded = s.size })
+
+	view := func(read int64) {
+		e.readerOpened(a)
+		a.streamed.Store(read)
+		e.readerClosed(a)
+	}
+	view(s.size/2 - 1)
+	if u := seedUntil(e, s); u != 0 {
+		t.Errorf("probe set SeedUntil %d", u)
+	}
+	view(s.size / 2)
+	u := seedUntil(e, s)
+	if want := time.Now().Add(time.Hour).Unix(); u < want-5 || u > want+5 {
+		t.Errorf("SeedUntil %d, want about %d", u, want)
+	}
+
+	// min_bytes smaller than the share wins
+	e2 := testEngine(t, func(c *config.Config) {
+		c.SeedEnabled, c.SeedRatio, c.SeedTime = true, 1, time.Hour
+		c.SeedMinShare, c.SeedMinBytes = 1, 1000
+	})
+	s2 := mkSynth(t, "W.mkv", 4, 16384, false)
+	a2 := loadSynth(t, e2, s2, nil)
+	e2.updateRecord(s2.hash.HexString(), func(r *store.Record) { r.Downloaded = s2.size })
+	e2.readerOpened(a2)
+	a2.streamed.Store(1000)
+	e2.readerClosed(a2)
+	if seedUntil(e2, s2) == 0 {
+		t.Error("min_bytes threshold not honoured")
+	}
+
+	// seeding disabled: never
+	e3 := testEngine(t, func(c *config.Config) { c.SeedEnabled = false; c.SeedMinBytes = 1 })
+	s3 := mkSynth(t, "X.mkv", 4, 16384, false)
+	a3 := loadSynth(t, e3, s3, nil)
+	e3.updateRecord(s3.hash.HexString(), func(r *store.Record) { r.Downloaded = s3.size })
+	e3.readerOpened(a3)
+	a3.streamed.Store(s3.size)
+	e3.readerClosed(a3)
+	if seedUntil(e3, s3) != 0 {
+		t.Error("seeding disabled yet SeedUntil set")
+	}
+}
+
+// A global ratio of 0 seeds for the time only, however much was uploaded.
+func TestSeedRatioZeroIsTimeOnly(t *testing.T) {
+	for _, tc := range []struct {
+		ratio float64
+		up    int64
+		owed  bool
+	}{{0, 1 << 40, true}, {1, 1 << 40, false}, {1, 0, true}} {
+		e := testEngine(t, func(c *config.Config) { c.SeedEnabled, c.SeedRatio, c.SeedTime = true, tc.ratio, time.Hour })
+		s := mkSynth(t, "R.mkv", 2, 16384, false)
+		a := loadSynth(t, e, s, nil, 0, 1)
+		e.updateRecord(s.hash.HexString(), func(r *store.Record) {
+			r.Downloaded, r.Uploaded, r.SeedUntil = s.size, tc.up, time.Now().Add(time.Hour).Unix()
+		})
+		if got := e.seedOwed(a, e.meta(s.hash.HexString()), time.Now()); got != tc.owed {
+			t.Errorf("ratio %v uploaded %d: owed=%v want %v", tc.ratio, tc.up, got, tc.owed)
+		}
+	}
+}
+
+// More incomplete seeders than seeding.max_incomplete: the extras are dropped.
+func TestSeedMaxIncompleteDropsExtras(t *testing.T) {
+	logs := &syncBuf{}
+	dir := t.TempDir()
+	st, _ := store.Open(dir)
+	defer st.Close()
+	cfg := testCfg(t, dir)
+	cfg.SeedEnabled, cfg.SeedRatio, cfg.SeedTime, cfg.SeedMaxIncomplete, cfg.SeedMaxActive = true, 0, time.Hour, 1, 0
+	e := newEngineOn(t, st, cfg, logs)
+	defer e.Close()
+	e.linger = 0
+
+	var all []synth
+	for i := 0; i < 3; i++ {
+		s := mkSynth(t, "I"+string(rune('a'+i))+".mkv", 2, 16384, false)
+		a := loadSynth(t, e, s, nil, 0) // one piece of two: incomplete
+		if a.t.BytesMissing() == 0 {
+			t.Fatal("torrent complete")
+		}
+		until := time.Now().Add(time.Hour + time.Duration(i)*time.Minute).Unix()
+		e.updateRecord(s.hash.HexString(), func(r *store.Record) { r.Downloaded, r.SeedUntil = 1, until })
+		all = append(all, s)
+	}
+	e.reap()
+	e.mu.Lock()
+	left := len(e.active)
+	_, lastKept := e.active[all[2].hash]
+	e.mu.Unlock()
+	if left != 1 || !lastKept {
+		t.Errorf("%d torrents left loaded (last kept=%v); want only the one whose deadline is farthest", left, lastKept)
+	}
+	if n := strings.Count(logs.String(), "reason=seed-limit-incomplete"); n != 2 {
+		t.Errorf("torrent unloaded with seed-limit-incomplete %d times\n%s", n, logs.String())
+	}
+}

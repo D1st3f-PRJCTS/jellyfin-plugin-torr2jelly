@@ -15,29 +15,42 @@ namespace Jellyfin.Plugin.Torr2Jelly.Daemon;
 internal static class TorrServerSettingsPlan
 {
     /// <summary>
-    /// The managed TorrServer fields and the values the plugin wants for them. <c>TorrentsSavePath</c> is only
-    /// managed when <see cref="PluginConfiguration.DiskCachePath"/> is set (an empty path is never pushed), and
-    /// <c>PeersListenPort</c> only when a forwarded port was read.
+    /// The managed TorrServer fields and the values the plugin wants for them, already normalised the way
+    /// TorrServer's <c>SetBTSets</c> stores them (so a value it would change never looks like a difference).
+    /// <c>TorrentsSavePath</c> is only managed when <see cref="PluginConfiguration.DiskCachePath"/> is set (an empty
+    /// path is never pushed), and <c>PeersListenPort</c> only when a forwarded port was read. <c>UseDisk</c> is not
+    /// managed when the path is not managed and TorrServer's own path (<paramref name="current"/>) is empty:
+    /// TorrServer turns UseDisk off without a path.
     /// </summary>
-    public static List<KeyValuePair<string, object>> Desired(PluginConfiguration config, int? targetPort)
+    public static List<KeyValuePair<string, object>> Desired(PluginConfiguration config, int? targetPort, JsonObject? current = null)
     {
-        var desired = new List<KeyValuePair<string, object>>
+        var path = config.DiskCachePath?.Trim();
+        var pathManaged = !string.IsNullOrEmpty(path);
+        var serverPath = current?["TorrentsSavePath"] is JsonValue pv && pv.TryGetValue<string>(out var sp) ? sp : null;
+
+        // SetBTSets: CacheSize 0 -> 64 MiB, TorrentDisconnectTimeout 0 -> 30 s, ReaderReadAHead 5..100, PreloadCache 0..100.
+        var cacheBytes = (long)config.CacheSizeMb * 1024 * 1024;
+        var desired = new List<KeyValuePair<string, object>>();
+        if (pathManaged || current == null || !string.IsNullOrEmpty(serverPath))
         {
-            new("UseDisk", config.UseDiskCache),
-            new("CacheSize", (long)config.CacheSizeMb * 1024 * 1024),
-            new("PreloadCache", (long)config.PreloadCachePercent),
-            new("ReaderReadAHead", (long)config.ReaderReadAHeadPercent),
-            new("TorrentDisconnectTimeout", (long)config.TorrentDisconnectTimeout),
+            desired.Add(new("UseDisk", config.UseDiskCache));
+        }
+
+        desired.AddRange(new KeyValuePair<string, object>[]
+        {
+            new("CacheSize", cacheBytes <= 0 ? 64L * 1024 * 1024 : cacheBytes),
+            new("PreloadCache", (long)Math.Clamp(config.PreloadCachePercent, 0, 100)),
+            new("ReaderReadAHead", (long)Math.Clamp(config.ReaderReadAHeadPercent, 5, 100)),
+            new("TorrentDisconnectTimeout", config.TorrentDisconnectTimeout <= 0 ? 30L : config.TorrentDisconnectTimeout),
             new("RemoveCacheOnDrop", false),
             new("DisableDHT", config.DisableDht),
             new("DisablePEX", config.DisablePex),
             new("UploadRateLimit", (long)Math.Max(0, config.UploadRateLimitKbps))
-        };
+        });
 
-        var path = config.DiskCachePath?.Trim();
-        if (!string.IsNullOrEmpty(path))
+        if (pathManaged)
         {
-            desired.Add(new("TorrentsSavePath", path));
+            desired.Add(new("TorrentsSavePath", path!));
         }
 
         if (targetPort.HasValue)

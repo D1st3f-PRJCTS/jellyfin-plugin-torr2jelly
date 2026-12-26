@@ -186,6 +186,12 @@ internal static class SettingsMerger
             }
         }
 
+        // TorrServer stores these normalised (SetBTSets): ReaderReadAHead 5..100, CacheSize 0 -> 64 MiB,
+        // TorrentDisconnectTimeout 0 -> 30 s. Keep the plugin's values within what TorrServer keeps.
+        config.ReaderReadAHeadPercent = Math.Clamp(config.ReaderReadAHeadPercent, 5, 100);
+        config.CacheSizeMb = Math.Max(1, config.CacheSizeMb);
+        config.TorrentDisconnectTimeout = Math.Max(1, config.TorrentDisconnectTimeout);
+
         // Only a changed URL is validated: a value that was stored earlier must not block saving something else.
         var urls = new (string Name, string New, string Old)[]
         {

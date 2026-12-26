@@ -195,7 +195,7 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         // Optional VPN port-forwarding file (only when the user configured one).
         var targetPort = await ReadForwardedPortAsync(config.ForwardedPortFilePath, cancellationToken);
 
-        var desired = TorrServerSettingsPlan.Desired(config, targetPort);
+        var desired = TorrServerSettingsPlan.Desired(config, targetPort, rootObj);
         var mismatched = TorrServerSettingsPlan.Mismatched(rootObj, desired);
         if (mismatched.Count == 0)
         {

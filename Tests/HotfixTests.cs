@@ -313,6 +313,24 @@ public static partial class HotfixTests
         c.UploadRateLimitKbps = -5;
         check(Equals(TorrServerSettingsPlan.Desired(c, null).Single(p => p.Key == "UploadRateLimit").Value, 0L), "F11: a negative upload limit becomes 0");
 
+        // TorrServer's SetBTSets normalisation is mirrored, so a value it changes never looks like a difference
+        var n = new PluginConfiguration { CacheSizeMb = 0, TorrentDisconnectTimeout = 0, ReaderReadAHeadPercent = 2, PreloadCachePercent = 150, DiskCachePath = "" };
+        var nd = TorrServerSettingsPlan.Desired(n, null);
+        object NV(string k) => nd.Single(p => p.Key == k).Value;
+        check(Equals(NV("CacheSize"), 64L * 1024 * 1024) && Equals(NV("TorrentDisconnectTimeout"), 30L) && Equals(NV("ReaderReadAHead"), 5L) && Equals(NV("PreloadCache"), 100L),
+            "F11: CacheSize 0, DisconnectTimeout 0, ReadAhead < 5 and Preload > 100 are desired as TorrServer stores them");
+        n.ReaderReadAHeadPercent = 120;
+        check(Equals(TorrServerSettingsPlan.Desired(n, null).Single(p => p.Key == "ReaderReadAHead").Value, 100L), "F11: ReadAhead above 100 is desired as 100");
+        var noPath = Obj("{\"TorrentsSavePath\":\"\",\"UseDisk\":false}");
+        check(!TorrServerSettingsPlan.Desired(n, null, noPath).Any(p => p.Key == "UseDisk"), "F11: UseDisk is not managed when neither the plugin nor TorrServer has a cache path");
+        var hasPath = Obj("{\"TorrentsSavePath\":\"/srv/cache\",\"UseDisk\":false}");
+        check(TorrServerSettingsPlan.Desired(n, null, hasPath).Any(p => p.Key == "UseDisk"), "F11: UseDisk is managed when TorrServer has its own cache path");
+        n.DiskCachePath = "/cache/t2j";
+        check(TorrServerSettingsPlan.Desired(n, null, noPath).Any(p => p.Key == "UseDisk"), "F11: UseDisk is managed together with a managed cache path");
+        check(SettingsMerger.TryMerge(new PluginConfiguration(), Js("{\"ReaderReadAHeadPercent\":0,\"CacheSizeMb\":0,\"TorrentDisconnectTimeout\":0}"), out var norm, out _) &&
+            norm.ReaderReadAHeadPercent == 5 && norm.CacheSizeMb == 1 && norm.TorrentDisconnectTimeout == 1,
+            "F11: saved settings keep ReadAhead >= 5, CacheSizeMb >= 1 and TorrentDisconnectTimeout >= 1");
+
         // ---- integration through the daemon manager
         var root = Path.Combine(Path.GetTempPath(), "t2j-settings-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(root, "data")); Directory.CreateDirectory(Path.Combine(root, "config"));

@@ -144,12 +144,16 @@ func TestClientTrackers(t *testing.T) {
 		{"http://tracker.private.invalid/announce", "http://evil.invalid/announce", "wss://tracker.invalid"},
 		{"udp://localhost:6969/announce", "udp://127.0.0.1:7000/announce"},
 	}
-	// Info unknown, a magnet or a bare hash: privacy is unknown, so the trackers of the link
-	// minus those on private_tracker_hosts; wss never.
+	// Info unknown, a magnet or a bare hash, with a tracker on private_tracker_hosts among the
+	// link's: likely private, so no tracker at all until the info is in.
 	trs, _ := e.clientTrackers(&store.Record{Hash: "x", Trackers: tiers}, false, true)
-	if len(trs) != 2 || !reflect.DeepEqual(trs[0], []string{"http://evil.invalid/announce"}) ||
-		!reflect.DeepEqual(trs[1], []string{"udp://127.0.0.1:6969/announce", "udp://127.0.0.1:7000/announce"}) {
-		t.Errorf("magnet without info: %q", trs)
+	if len(trs) != 0 {
+		t.Errorf("magnet with a private host, without info: %q", trs)
+	}
+	// ... and with none of the link's trackers on the list: all of them, wss never.
+	trs, _ = e.clientTrackers(&store.Record{Hash: "x", Trackers: tiers[1:]}, false, true)
+	if !reflect.DeepEqual(trs, [][]string{{"udp://127.0.0.1:6969/announce", "udp://127.0.0.1:7000/announce"}}) {
+		t.Errorf("magnet without a private host, without info: %q", trs)
 	}
 	// Info unknown, imported from TorrServer (likely private): only the listed hosts.
 	trs, _ = e.clientTrackers(&store.Record{Hash: "x", Source: "torrserver", Trackers: tiers}, false, true)
@@ -178,8 +182,10 @@ func TestClientTrackers(t *testing.T) {
 	if want := []string{"udp://127.0.0.1:6969/announce", "udp://127.0.0.1:7000/announce"}; !reflect.DeepEqual(trs[1], want) || pending != 0 {
 		t.Errorf("udp trackers %q pending %d", trs[1], pending)
 	}
-	// resolve=false: names are left out and counted, no lookup; literals stay
-	trs, pending = e.clientTrackers(&store.Record{Hash: "x", Trackers: tiers}, true, false)
+	// resolve=false: names not in the resolver cache are left out and counted, no lookup;
+	// literals stay (a fresh engine: the calls above put localhost in the cache of e)
+	e3 := testEngine(t, nil)
+	trs, pending = e3.clientTrackers(&store.Record{Hash: "x", Trackers: tiers}, true, false)
 	if pending != 1 || len(trs) != 2 || !reflect.DeepEqual(trs[1], []string{"udp://127.0.0.1:7000/announce"}) {
 		t.Errorf("without resolving: %q pending %d", trs, pending)
 	}
@@ -229,8 +235,8 @@ func TestLoadGivesTrackersToClient(t *testing.T) {
 	if got := load(pub); len(got) != 1 || len(got[0]) != 2 {
 		t.Errorf("public announce list %q", got)
 	}
-	// a magnet announces to the link's trackers except the private hosts' ones
-	if got := load(mag); !reflect.DeepEqual(got, [][]string{{"http://foreign.invalid/announce"}}) {
+	// a magnet whose link has a tracker on the private hosts announces nowhere before its info
+	if got := load(mag); len(got) != 0 {
 		t.Errorf("magnet announce list %q", got)
 	}
 	// a TorrServer record without info: only the private hosts' trackers
@@ -478,8 +484,8 @@ func TestRuledSeedersExemptFromIncompleteLimit(t *testing.T) {
 	_ = ss
 }
 
-// A magnet starts with the link's trackers minus the private hosts'; once the info shows the
-// torrent is private, retrack leaves only the allowed hosts.
+// A magnet whose link names a private host announces nowhere until the info shows the torrent
+// is private; then retrack gives it only the allowed hosts.
 func TestRetrackWhenInfoArrivesPrivate(t *testing.T) {
 	dir := t.TempDir()
 	st, _ := store.Open(dir)
@@ -497,7 +503,8 @@ func TestRetrackWhenInfoArrivesPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := annList(a); !reflect.DeepEqual(got, [][]string{{"http://foreign.invalid/announce"}}) {
+	// a private host among the link's trackers: nowhere before the info
+	if got := annList(a); len(got) != 0 {
 		t.Fatalf("before the info: %q", got)
 	}
 	if err := a.t.SetInfoBytes(s.info); err != nil {

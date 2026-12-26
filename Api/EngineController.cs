@@ -227,7 +227,7 @@ public class EngineController : ControllerBase
 
         // In the embedded mode a new engine port is a new address in every .strm.
         int? rewritten = null;
-        if (!string.Equals(StreamBaseRewriter.NormalizeBase(oldStreamBase), StreamBaseRewriter.NormalizeBase(newStreamBase), StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(StreamBaseHistory.NormalizeBase(oldStreamBase), StreamBaseHistory.NormalizeBase(newStreamBase), StringComparison.OrdinalIgnoreCase))
         {
             var pass = await _modes.OnStreamBaseChangedAsync(oldStreamBase, cancellationToken);
             rewritten = pass?.Rewritten;
@@ -328,7 +328,7 @@ public class EngineController : ControllerBase
     public async Task<ActionResult> RewriteStreamBase(CancellationToken cancellationToken)
     {
         var pass = await _modes.RunPendingPassAsync(CancellationToken.None);
-        return Ok(new { rewritten = pass?.Rewritten ?? 0, failed = pass?.Failed ?? 0, streamBase = _modes.GetStreamBaseStatus() });
+        return Ok(new { rewritten = pass?.Rewritten ?? 0, remaining = pass?.Remaining ?? 0, streamBase = _modes.GetStreamBaseStatus() });
     }
 
     [HttpGet("Import/Preview")]

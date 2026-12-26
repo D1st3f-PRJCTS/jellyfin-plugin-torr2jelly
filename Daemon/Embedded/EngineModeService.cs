@@ -8,7 +8,6 @@ using System.Threading.Tasks;
 using Jellyfin.Plugin.Torr2Jelly.Api;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
 using Jellyfin.Plugin.Torr2Jelly.Engine;
-using MediaBrowser.Controller.Library;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -86,9 +85,10 @@ public sealed class StreamBaseStatus
 /// <summary>
 /// Switching between the external TorrServer and the embedded engine, which only happens on an explicit action of
 /// the admin. A switch checks that the target backend answers and has the library's torrents, changes the mode, and
-/// rewrites the base URL of the plugin's .strm files (the files of the category folders, exactly the set the check
-/// counted; nothing is deleted). The rewrite is repeated after a few minutes and on the next start until a pass finds
-/// nothing left, so an interrupted pass, or a line a sync computed with the old base just before the switch, is caught.
+/// has the library rewrite the base URL of its .strm files (<see cref="StrmEngine.RewriteStreamBaseAsync"/>: under the
+/// engine lock, atomic per file, versions, placeholders and orphans included; nothing is deleted). The check and the
+/// preview read exactly that set (<see cref="StrmEngine.ScanStreamBaseAsync"/>). The old base stays in the history until
+/// a pass after a few minutes leaves nothing on it, so an interrupted pass is finished later, also after a restart.
 /// </summary>
 public sealed class EngineModeService : IHostedService, IDisposable
 {
@@ -99,16 +99,13 @@ public sealed class EngineModeService : IHostedService, IDisposable
     /// <summary>Why the embedded mode needs the playback routing of the plugin.</summary>
     public const string RoutingRequired =
         "The embedded engine needs 'Play TorrServer streams through Jellyfin' (Settings, playback): the .strm files then point at 127.0.0.1, which only the Jellyfin server can reach, so clients must play them through the server instead of trying the address themselves.";
-    private const int MaxStrmBytes = 64 * 1024;
 
     private readonly ILogger<EngineModeService> _logger;
     private readonly EnginePaths _paths;
     private readonly EngineApiClient _api;
     private readonly EngineManager _engine;
     private readonly StrmEngine _strmEngine;
-    private readonly ILibraryManager _libraryManager;
     private readonly TorrServerDaemonManager _daemonManager;
-    private readonly StreamBaseRewriter _rewriter;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _switchLock = new();
     private EngineModeSwitchStatus _switch = new();
@@ -120,7 +117,6 @@ public sealed class EngineModeService : IHostedService, IDisposable
         EngineApiClient api,
         EngineManager engine,
         StrmEngine strmEngine,
-        ILibraryManager libraryManager,
         TorrServerDaemonManager daemonManager)
     {
         _logger = logger;
@@ -128,9 +124,7 @@ public sealed class EngineModeService : IHostedService, IDisposable
         _api = api;
         _engine = engine;
         _strmEngine = strmEngine;
-        _libraryManager = libraryManager;
         _daemonManager = daemonManager;
-        _rewriter = new StreamBaseRewriter(logger);
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -173,14 +167,15 @@ public sealed class EngineModeService : IHostedService, IDisposable
     public async Task<EngineModeReport> PreviewAsync(string target, CancellationToken cancellationToken)
     {
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        var (files, failedRoots) = await ListStrmFilesAsync(cancellationToken);
-        var report = await CheckTargetAsync(config, target, files, cancellationToken);
-
-        var oldBases = new List<string> { report.OldStreamBase };
+        var (oldBase, newBase) = Bases(config, target);
+        var oldBases = new List<string> { oldBase };
         oldBases.AddRange(StreamBaseHistory.Load(_paths.StreamBaseFile).Previous);
-        var dry = await Task.Run(() => _rewriter.Rewrite(files, oldBases, report.NewStreamBase, dryRun: true, cancellationToken), cancellationToken);
-        report.StrmFiles = dry.Rewritten;
-        report.StrmFailed = dry.Failed + failedRoots;
+
+        // The same .strm set the rewrite works on (StrmEngine.RewriteStreamBaseAsync), read fresh.
+        var scan = await _strmEngine.ScanStreamBaseAsync(oldBases, newBase, cancellationToken);
+        var report = await CheckTargetAsync(config, target, scan.Hashes, cancellationToken);
+        report.StrmFiles = scan.OnOldBase;
+        report.StrmFailed = scan.ReadErrors;
         return report;
     }
 
@@ -242,8 +237,9 @@ public sealed class EngineModeService : IHostedService, IDisposable
         var switched = false;
         try
         {
-            var (files, _) = await ListStrmFilesAsync(cancellationToken);
-            var report = await CheckTargetAsync(plugin.Configuration, target, files, cancellationToken);
+            var (oldBase, newBase) = Bases(plugin.Configuration, target);
+            var scan = await _strmEngine.ScanStreamBaseAsync(new[] { oldBase }, newBase, cancellationToken);
+            var report = await CheckTargetAsync(plugin.Configuration, target, scan.Hashes, cancellationToken);
             if (report.Blocked != null)
             {
                 return report;
@@ -295,7 +291,7 @@ public sealed class EngineModeService : IHostedService, IDisposable
 
             var pass = await RunPassCoreAsync(cancellationToken);
             report.StrmFiles = pass?.Rewritten ?? 0;
-            report.StrmFailed = pass?.Failed ?? 0;
+            report.StrmFailed = pass?.Remaining ?? 0;
 
             await _daemonManager.CheckExternalServerAsync(cancellationToken);
             return report;
@@ -317,7 +313,7 @@ public sealed class EngineModeService : IHostedService, IDisposable
     /// After the stream base changed for another reason (the engine port of the embedded mode): records the old base
     /// and rewrites the library.
     /// </summary>
-    public async Task<StreamBaseRewriteReport?> OnStreamBaseChangedAsync(string oldBase, CancellationToken cancellationToken)
+    public async Task<StreamBasePass?> OnStreamBaseChangedAsync(string oldBase, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -336,7 +332,7 @@ public sealed class EngineModeService : IHostedService, IDisposable
     }
 
     /// <summary>Brings every .strm to the current base (no-op when nothing is pending).</summary>
-    public async Task<StreamBaseRewriteReport?> RunPendingPassAsync(CancellationToken cancellationToken)
+    public async Task<StreamBasePass?> RunPendingPassAsync(CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -349,7 +345,7 @@ public sealed class EngineModeService : IHostedService, IDisposable
         }
     }
 
-    private async Task<StreamBaseRewriteReport?> RunPassCoreAsync(CancellationToken cancellationToken)
+    private async Task<StreamBasePass?> RunPassCoreAsync(CancellationToken cancellationToken)
     {
         var history = StreamBaseHistory.Load(_paths.StreamBaseFile);
         if (!history.Pending || history.Previous.Count == 0)
@@ -360,49 +356,39 @@ public sealed class EngineModeService : IHostedService, IDisposable
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         var current = EngineEndpoints.StreamBase(config);
         var oldBases = history.Previous
-            .Where(b => !string.Equals(StreamBaseRewriter.NormalizeBase(b), StreamBaseRewriter.NormalizeBase(current), StringComparison.OrdinalIgnoreCase))
+            .Where(b => !string.Equals(StreamBaseHistory.NormalizeBase(b), StreamBaseHistory.NormalizeBase(current), StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        var (files, failedRoots) = await ListStrmFilesAsync(cancellationToken);
-        var report = await Task.Run(() => _rewriter.Rewrite(files, oldBases, current, dryRun: false, cancellationToken), cancellationToken);
+        // The library's own rewrite: under the engine lock (no sync writes an old address after it), atomic per file,
+        // Jellyfin told which folders changed; it covers versions, placeholders and orphans too.
+        var rewritten = await _strmEngine.RewriteStreamBaseAsync(oldBases, current, cancellationToken);
 
-        // A root that could not be walked to the end leaves files unvisited: the pass counts as failed, so the old base
-        // stays owed and the next pass tries again.
-        if (failedRoots > 0)
-        {
-            report = report with { Failed = report.Failed + failedRoots };
-        }
+        // What is still on an old base (a file that could not be written, a folder that could not be read): the pass
+        // stays owed until nothing is left.
+        var after = await _strmEngine.ScanStreamBaseAsync(oldBases, current, cancellationToken);
+        var pass = new StreamBasePass(rewritten, after.OnOldBase + after.ReadErrors);
 
         history = StreamBaseHistory.Load(_paths.StreamBaseFile);
-        history.Current = StreamBaseRewriter.NormalizeBase(current);
+        history.Current = StreamBaseHistory.NormalizeBase(current);
         history.LastRunUtc = DateTime.UtcNow;
-        history.LastRewritten = report.Rewritten;
-        history.LastFailed = report.Failed;
+        history.LastRewritten = pass.Rewritten;
+        history.LastFailed = pass.Remaining;
 
-        // Done once a pass after the follow-up delay finds nothing left to rewrite and nothing failed.
+        // Done once a pass after the follow-up delay leaves nothing behind.
         var settled = history.SwitchedUtc == null || DateTime.UtcNow - history.SwitchedUtc.Value >= FollowUpPassDelay - TimeSpan.FromSeconds(30);
-        if (report.Rewritten == 0 && report.Failed == 0 && settled)
+        if (pass.Remaining == 0 && settled)
         {
             history.Pending = false;
         }
 
         history.Save(_paths.StreamBaseFile);
 
-        if (report.Rewritten > 0)
+        if (pass.Remaining > 0)
         {
-            _logger.LogInformation(
-                "Rewrote the stream address of {Count} .strm file(s) to {Base} ({Failed} failed, {Scanned} scanned); a library scan is queued",
-                report.Rewritten, current, report.Failed, report.Scanned);
-
-            // Jellyfin reads a .strm (ShortcutPath) when it refreshes the item; the changed file time makes it do so.
-            _libraryManager.QueueLibraryScan();
-        }
-        else if (report.Failed > 0)
-        {
-            _logger.LogWarning("{Failed} .strm file(s) could not be rewritten to {Base}; they are tried again later", report.Failed, current);
+            _logger.LogWarning("{Remaining} .strm file(s) are still on an old stream address after the pass to {Base}; they are tried again later", pass.Remaining, current);
         }
 
-        return report;
+        return pass;
     }
 
     // One chain of follow-up passes at a time: a pass after the delay, and another one later while the history says a
@@ -454,7 +440,15 @@ public sealed class EngineModeService : IHostedService, IDisposable
         }, CancellationToken.None);
     }
 
-    private async Task<EngineModeReport> CheckTargetAsync(PluginConfiguration config, string target, IReadOnlyList<string> files, CancellationToken cancellationToken)
+    // The stream base now and after switching to the target.
+    private static (string Old, string New) Bases(PluginConfiguration config, string target)
+    {
+        var engine = (config.Engine ?? new EngineConfiguration()).Normalized();
+        var toEmbedded = string.Equals(target?.Trim(), EngineConfiguration.ModeEmbedded, StringComparison.OrdinalIgnoreCase);
+        return (EngineEndpoints.StreamBase(config), toEmbedded ? EngineApiClient.BaseUrl(engine) : EngineEndpoints.ExternalStreamBase(config));
+    }
+
+    private async Task<EngineModeReport> CheckTargetAsync(PluginConfiguration config, string target, IReadOnlyCollection<string> library, CancellationToken cancellationToken)
     {
         var to = string.Equals(target?.Trim(), EngineConfiguration.ModeEmbedded, StringComparison.OrdinalIgnoreCase)
             ? EngineConfiguration.ModeEmbedded
@@ -495,47 +489,11 @@ public sealed class EngineModeService : IHostedService, IDisposable
         }
 
         // The torrents of exactly the files the switch rewrites.
-        var library = await Task.Run(() => LibraryHashes(files), cancellationToken);
         var missing = library.Where(h => !targetHashes.Contains(h)).OrderBy(h => h, StringComparer.Ordinal).ToList();
         report.LibraryTorrents = library.Count;
         report.MissingInTarget = missing.Count;
         report.MissingSample = missing.Take(MissingSampleSize).ToList();
         return report;
-    }
-
-    private async Task<(List<string> Files, int FailedRoots)> ListStrmFilesAsync(CancellationToken cancellationToken) =>
-        await Task.Run(() =>
-        {
-            var files = _strmEngine.ListCategoryStrmFiles(out var failedRoots);
-            return (files, failedRoots);
-        }, cancellationToken);
-
-    /// <summary>The torrent hashes the given .strm files point at.</summary>
-    internal static HashSet<string> LibraryHashes(IEnumerable<string> files)
-    {
-        var hashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in files)
-        {
-            try
-            {
-                var info = new FileInfo(file);
-                if (!info.Exists || info.Length > MaxStrmBytes)
-                {
-                    continue;
-                }
-
-                if (TorrentHash.TryExtractFromStrm(File.ReadAllText(file, Encoding.UTF8), out var hash))
-                {
-                    hashes.Add(hash);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // unreadable right now: neither counted nor rewritten in this pass
-            }
-        }
-
-        return hashes;
     }
 
     public void Dispose()

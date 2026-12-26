@@ -191,7 +191,7 @@ public class PluginConfiguration : BasePluginConfiguration
     public int StaleCheckIntervalHours { get; set; } = 24;
 
     /// <summary>Searches per run of the stale-release task (one search covers every torrent of a title).</summary>
-    public int StaleSearchesPerRun { get; set; } = 25;
+    public int StaleSearchesPerRun { get; set; } = 10;
 
     /// <summary>Stale torrents replaced (or given a version) per run at most; 0 = only notice them.</summary>
     public int StaleReplacementsPerRun { get; set; } = 3;

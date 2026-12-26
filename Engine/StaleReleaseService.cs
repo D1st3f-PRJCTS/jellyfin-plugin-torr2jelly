@@ -48,6 +48,9 @@ public sealed class StaleEntryDto
     public int MissingCount { get; set; }
     public DateTime? MissingSinceUtc { get; set; }
     public DateTime? LastSeenUtc { get; set; }
+
+    /// <summary>Looks in a row that found the release's page listing the torrent.</summary>
+    public int SeenStreak { get; set; }
     public int? LastSeenSeeders { get; set; }
     public DateTime? ZeroSeedersSinceUtc { get; set; }
 
@@ -858,8 +861,14 @@ public sealed class StaleReleaseService
             entry.ReuploadTitle = null;
             entry.ReuploadSize = null;
             entry.LastSeenUtc = now;
+            entry.SeenStreak++;
             entry.LastSeenSeeders = seen.SeenSeeders;
             return;
+        }
+
+        if (seen.Replaced > 0 || seen.Missing > 0)
+        {
+            entry.SeenStreak = 0;
         }
 
         if (seen.Replaced > 0)
@@ -927,8 +936,24 @@ public sealed class StaleReleaseService
 
         if (searched)
         {
-            entry.NextCheckUtc = now + (entry.Origin == "unknown" && entry.BootstrapTries >= BootstrapTriesBeforeBackoff ? RetryUnknown : interval);
+            entry.NextCheckUtc = now + (entry.Origin == "unknown" && entry.BootstrapTries >= BootstrapTriesBeforeBackoff ? RetryUnknown : interval * HealthyFactor(entry, now));
         }
+    }
+
+    /// <summary>
+    /// How much longer than the interval a healthy torrent waits for its next look: its page was seen again and again
+    /// (2× after two looks in a row, 4× after three), or its tracker answered fine lately (4×). Searches are what the
+    /// trackers feel; a torrent that keeps being fine is not worth one a day.
+    /// </summary>
+    internal static int HealthyFactor(StaleEntryDto entry, DateTime now)
+    {
+        if (entry.State != "ok")
+        {
+            return 1;
+        }
+
+        var trackerAlive = entry.TrackerVerdict == null && entry.TrackerMessage == null && entry.TrackerAtUtc is { } at && now - at <= TimeSpan.FromHours(48);
+        return trackerAlive || entry.SeenStreak >= 3 ? 4 : entry.SeenStreak == 2 ? 2 : 1;
     }
 
     internal static string Explain(IEnumerable<string> signals)

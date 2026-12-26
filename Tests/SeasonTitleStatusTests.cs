@@ -20,6 +20,10 @@ public static class SeasonTitleStatusTests
         await UpdateNfoRules(check);
         await MoviePlaceholderStatus(check);
         await SeriesPlaceholderStatus(check);
+        await PlaceholderOnlyRules(check);
+        await RealItemsAreNotWritten(check);
+        await NumberedAsTheSeries(check);
+        await RefresherKeepsRealItems(check);
     }
 
     private static TorrentSearchResult R(string title, int? tmdb = null, int? tvdb = null, string? imdb = null)
@@ -67,8 +71,8 @@ public static class SeasonTitleStatusTests
     }
 
     // ---------------------------------------------------------------- NewEpisodesService with a season of its own title
-    private static List<object> Seasons(string season2Name, int? year)
-        => new() { new { season_number = 1, name = "Season 1", air_date = "2020-01-05", episode_count = 3 }, new { season_number = 2, name = season2Name, air_date = year == null ? null : year + "-03-03", episode_count = 3 } };
+    private static List<object> Seasons(string season2Name, int? year, int count = 3)
+        => new() { new { season_number = 1, name = "Season 1", air_date = "2020-01-05", episode_count = 3 }, new { season_number = 2, name = season2Name, air_date = year == null ? null : year + "-03-03", episode_count = count } };
 
     private static async Task<SeriesFixture> Stage(int? year = 2021, string language = "uk")
     {
@@ -440,7 +444,7 @@ public static class SeasonTitleStatusTests
             check(File.ReadAllText(nfo) == text && File.GetLastWriteTimeUtc(nfo).Year == 2001, "movie status: the same state: the .nfo is not rewritten");
             check(saved.Count == 1, "movie status: nor is the item saved again");
 
-            // filled: the line goes, the item is not touched
+            // filled: the line and the tag go from the .nfo and from the item (the .strm keeps its path, so does its item)
             f.MissingIds = false;
             now = now.AddDays(2);
             var findsBefore = finds.Count;
@@ -448,7 +452,10 @@ public static class SeasonTitleStatusTests
             check(service.Status().Single().State == "added", "movie status: the placeholder was filled");
             var after = File.Exists(nfo) ? File.ReadAllText(nfo) : "";
             check(!after.Contains(Marker) && !after.Contains(PlaceholderStatusNfo.Tag), "movie status: a filled placeholder's .nfo has no line and no tag");
-            check(finds.Count == findsBefore && saved.Count == 1, "movie status: the item of a filled placeholder is not looked up (it is a new item)");
+            check(finds.Skip(findsBefore).Contains(strm) && saved.Count == 2 && !item.Overview!.Contains(Marker) && item.Overview.Contains("Опис") && !item.Tags.Contains(PlaceholderStatusNfo.Tag), "movie status: the item of a filled placeholder loses the line and the tag, its description stays");
+            var clean = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Path = strm, Overview = "Опис без рядка.", Tags = new[] { "Мій" } };
+            items[strm] = clean;
+            check(!await Refresher(items, new List<string>(), saved).ApplyStatusAsync(strm, false, null, null, default) && saved.Count == 2 && clean.Overview == "Опис без рядка.", "movie status: an item that carries no line is not saved");
         }
 
         // no id: the line says the search cannot work
@@ -520,4 +527,223 @@ public static class SeasonTitleStatusTests
     }
 
     private static bool PathEq(string a, string b) => string.Equals(Path.GetFullPath(a).TrimEnd('/'), Path.GetFullPath(b).TrimEnd('/'), StringComparison.Ordinal);
+
+    // ---------------------------------------------------------------- only a folder that is nothing but a placeholder
+    private const string PlaceholderText = "http://torrserver.test:8090/t2j-placeholder?imdb=tt0000007";
+    private static readonly string StreamText = "http://torrserver.test:8090/stream/x.mkv?link=" + new string('a', 40) + "&index=1&play";
+
+    private static string Put(string path, string text = "x")
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, text);
+        return path;
+    }
+
+    private static async Task PlaceholderOnlyRules(Action<bool, string> check)
+    {
+        var scratch = Path.Combine(Path.GetTempPath(), "t2j-only-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string Dir(string name) => Path.Combine(scratch, name);
+            bool Only(string name) => StrmEngine.IsPlaceholderOnly(Dir(name));
+
+            Put(Path.Combine(Dir("direct"), "Film (2020).strm"), PlaceholderText);
+            check(Only("direct"), "placeholder only: a placeholder .strm in the folder");
+            Put(Path.Combine(Dir("direct"), "movie.nfo"), "<movie/>"); Put(Path.Combine(Dir("direct"), "poster.jpg"));
+            check(Only("direct"), "placeholder only: its .nfo and poster do not change that");
+            foreach (var season in new[] { "Season 01", "Сезон 2", "S01", "Specials", "Season 10" })
+            {
+                Put(Path.Combine(Dir("show-" + season), season, "Show - S01E01.strm"), PlaceholderText);
+                check(Only("show-" + season), $"placeholder only: a placeholder in «{season}» right below the folder");
+            }
+
+            Put(Path.Combine(Dir("extras"), "Extras", "x.strm"), PlaceholderText);
+            Put(Path.Combine(Dir("other-item"), "Movie X (2020)", "Movie X (2020).strm"), PlaceholderText);
+            Put(Path.Combine(Dir("deep"), "Season 01", "sub", "x.strm"), PlaceholderText);
+            check(!Only("extras") && !Only("other-item") && !Only("deep"), "placeholder only: a placeholder in a folder that is no season folder, or deeper than one level, is another item");
+
+            Put(Path.Combine(Dir("with-video"), "Film.strm"), PlaceholderText); Put(Path.Combine(Dir("with-video"), "Film.mkv"));
+            Put(Path.Combine(Dir("deep-video"), "Season 01", "Show - S01E01.strm"), PlaceholderText); Put(Path.Combine(Dir("deep-video"), "Season 02", "a", "b.MP4"));
+            check(!Only("with-video") && !Only("deep-video"), "placeholder only: a video file anywhere below: not");
+            Put(Path.Combine(Dir("with-stream"), "Film.strm"), PlaceholderText); Put(Path.Combine(Dir("with-stream"), "Film - 2.strm"), StreamText);
+            Put(Path.Combine(Dir("other-strm"), "Season 01", "Show - S01E01.strm"), PlaceholderText); Put(Path.Combine(Dir("other-strm"), "Season 01", "Show - S01E02.strm"), "http://elsewhere.test/live.mp4");
+            check(!Only("with-stream") && !Only("other-strm"), "placeholder only: a .strm that is no placeholder (a stream with a hash, any other link): not");
+            Directory.CreateDirectory(Dir("empty"));
+            Put(Path.Combine(Dir("nfo-only"), "movie.nfo"), "<movie/>");
+            check(!Only("empty") && !Only("nfo-only") && !StrmEngine.IsPlaceholderOnly(Dir("missing")), "placeholder only: an empty folder, only an .nfo, a missing folder: not");
+        }
+        finally
+        {
+            try { Directory.Delete(scratch, true); } catch (IOException) { }
+        }
+
+        // IsPlaceholderOnlyFolder: inside a category folder, not the root
+        using (var f = new Fixture())
+        {
+            var created = await f.Engine.CreateMoviePlaceholderAsync("Movies", "Synthetic Movie", 2020, "tt0000007", null);
+            var root = Path.GetDirectoryName(created.Folder!)!;
+            check(f.Engine.IsPlaceholderOnlyFolder(created.Folder!), "placeholder only folder: the folder of a placeholder inside a category folder");
+            Put(Path.Combine(root, "movie.nfo")); Put(Path.Combine(root, "Loose.strm"), PlaceholderText);
+            check(!f.Engine.IsPlaceholderOnlyFolder(root), "placeholder only folder: the category folder itself, even with a placeholder in it");
+            var outside = Path.Combine(f.Root, "outside-roots", "Film (2020)");
+            Put(Path.Combine(outside, "Film (2020).strm"), PlaceholderText);
+            check(!f.Engine.IsPlaceholderOnlyFolder(outside) && !f.Engine.IsPlaceholderOnlyFolder(Path.Combine(root, "No Such Folder")), "placeholder only folder: outside the category folders, or missing: not");
+
+            // the movie category: a collection folder holding a real movie and a placeholder
+            var coll = Path.Combine(root, "Coll");
+            Put(Path.Combine(coll, "Iron (2008)", "Iron (2008).mkv"));
+            Put(Path.Combine(coll, "Thor (2011)", "Thor (2011).strm"), PlaceholderText);
+            check(!await f.Engine.UpdateNfoAsync(Path.Combine(coll, "movie.nfo"), _ => "<movie/>", default) && !File.Exists(Path.Combine(coll, "movie.nfo")), "update nfo: a collection folder with a real movie and a placeholder: not written");
+            check(!await f.Engine.UpdateNfoAsync(Path.Combine(coll, "Iron (2008)", "movie.nfo"), _ => "<movie/>", default) && !File.Exists(Path.Combine(coll, "Iron (2008)", "movie.nfo")), "update nfo: the real movie's folder: not written");
+            check(await f.Engine.UpdateNfoAsync(Path.Combine(coll, "Thor (2011)", "movie.nfo"), _ => "<movie/>", default), "update nfo: the placeholder's own folder inside the collection: written");
+            Put(Path.Combine(root, "Wait (2020)", "Wait (2020).strm"), PlaceholderText);
+            check(await f.Engine.UpdateNfoAsync(Path.Combine(root, "Wait (2020)", "movie.nfo"), _ => "<movie/>", default), "update nfo: a folder that is only a placeholder, made outside the plugin: written");
+            Put(Path.Combine(root, "Both (2021)", "Both (2021).strm"), PlaceholderText); Put(Path.Combine(root, "Both (2021)", "Both (2021).mkv"));
+            check(!await f.Engine.UpdateNfoAsync(Path.Combine(root, "Both (2021)", "movie.nfo"), _ => "<movie/>", default), "update nfo: a placeholder with a video beside it: not written");
+        }
+
+        using (var f = new SeriesFixture())
+        {
+            var root = Path.GetDirectoryName(f.SeriesDir)!;
+            var real = Path.Combine(root, "Real Show (2010)");
+            Put(Path.Combine(real, "Season 01", "Real Show - S01E01.mkv"));
+            Put(Path.Combine(real, "Season 02", "Real Show - S02E01.strm"), PlaceholderText);
+            check(!await f.Engine.UpdateNfoAsync(Path.Combine(real, "tvshow.nfo"), _ => "<tvshow/>", default) && !File.Exists(Path.Combine(real, "tvshow.nfo")) && !f.Engine.IsPlaceholderOnlyFolder(real), "update nfo: a user's series with videos and one placeholder episode: not written");
+                    }
+    }
+
+    // ---------------------------------------------------------------- a real item of the user's is never written
+    private static async Task RealItemsAreNotWritten(Action<bool, string> check)
+    {
+        var own = "<tvshow><plot>Власний опис.</plot><tag>Мій</tag></tvshow>";
+        async Task<(SeriesFixture F, NewEpisodesService Svc, string Nfo, MediaBrowser.Controller.Entities.BaseItem Item, List<MediaBrowser.Controller.Entities.BaseItem> Saved)> Real(SeriesFixture f)
+        {
+            Put(Path.Combine(f.SeriesDir, "Season 01", "Show - S01E01.mkv"));
+            var nfo = Put(Path.Combine(f.SeriesDir, "tvshow.nfo"), own);
+            var item = new MediaBrowser.Controller.Entities.TV.Series { Id = Guid.NewGuid(), Path = f.SeriesDir, Name = "Show", Overview = "Опис користувача.", Tags = new[] { "Мій" } };
+            var finds = new List<string>(); var saved = new List<MediaBrowser.Controller.Entities.BaseItem>();
+            var svc = f.NewService(refresher: Refresher(new() { [f.SeriesDir] = item }, finds, saved));
+            await Task.CompletedTask;
+            return (f, svc, nfo, item, saved);
+        }
+
+        foreach (var kind in new[] { "no_id", "disabled", "placeholder", "missing" })
+        {
+            using var f = new SeriesFixture(ids: kind != "no_id");
+            if (kind == "disabled") f.Config.AutoEpisodesDisabledSeries.Add("4242");
+            if (kind == "missing") f.Config.AutoEpisodesFillPlaceholders = true; // the user's series without plugin streams is searched too
+            var (_, svc, nfo, item, saved) = await Real(f);
+            f.Air(1, 3);
+            File.SetLastWriteTimeUtc(nfo, new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+            await svc.RunAsync(true, null, default);
+            check(svc.Status().Single().State == kind, $"real series: staged: the state is {kind}");
+            check(File.ReadAllText(nfo) == own && File.GetLastWriteTimeUtc(nfo).Year == 2001, $"real series ({kind}): tvshow.nfo is untouched");
+            check(saved.Count == 0 && item.Overview == "Опис користувача." && item.Tags.SequenceEqual(new[] { "Мій" }), $"real series ({kind}): the item is not saved, its description and tags are as they were");
+        }
+
+        // a series that is nothing but a placeholder in a season folder is written as before
+        using (var f = new SeriesFixture())
+        {
+            var created = await f.Engine.CreateSeriesPlaceholderAsync("Shows", "Show", 2024, null, 77, 4242);
+            var item = new MediaBrowser.Controller.Entities.TV.Series { Id = Guid.NewGuid(), Path = f.SeriesDir, Name = "Show" };
+            var saved = new List<MediaBrowser.Controller.Entities.BaseItem>();
+            var svc = f.NewService(refresher: Refresher(new() { [f.SeriesDir] = item }, new List<string>(), saved));
+            await svc.RunAsync(true, null, default);
+            check(PlaceholderStatusNfo.Read(File.ReadAllText(Path.Combine(created.Folder!, "tvshow.nfo"))) != null && saved.Count == 1, "series placeholder: only the placeholder in Season 01: the line is written, the item saved");
+        }
+
+        // a movie placeholder with a video beside it
+        using (var f = new Fixture { MissingIds = true })
+        {
+            var created = await f.Engine.CreateMoviePlaceholderAsync("Movies", "The Quiver", 1999, "tt0700603", null);
+            var nfo = Path.Combine(created.Folder!, "movie.nfo");
+            Put(Path.Combine(created.Folder!, "The Quiver (1999).mkv"));
+            var before = File.Exists(nfo) ? File.ReadAllText(nfo) : null;
+            var strm = Directory.GetFiles(created.Folder!, "*.strm").Single();
+            var item = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Path = strm, Overview = "Опис користувача." };
+            var saved = new List<MediaBrowser.Controller.Entities.BaseItem>();
+            var tmdb = new TmdbClient(NullLogger<TmdbClient>.Instance, f);
+            var service = new PlaceholderMoviesService(tmdb, f.Engine, f.Service, f.Paths, NullLogger<PlaceholderMoviesService>.Instance, refresher: Refresher(new() { [strm] = item }, new List<string>(), saved)) { SearchDelay = TimeSpan.Zero };
+            f.FindReturnsQuiver = true;
+            await service.RunAsync(true, default);
+            var after = File.Exists(nfo) ? File.ReadAllText(nfo) : null;
+            check(before == after && (after == null || !after.Contains(Marker)) && saved.Count == 0 && item.Overview == "Опис користувача.", "real movie: a placeholder with a video beside it gets no state in its .nfo or on its item");
+        }
+    }
+
+    // ---------------------------------------------------------------- a title that carries the season's name but is numbered as the series
+    private static async Task NumberedAsTheSeries(Action<bool, string> check)
+    {
+        foreach (var title in new[] { "Show: Other Worlds (2021) S02E01-03 1080p UKR", "Show: Other Worlds S02E01-03 1080p UKR" })
+        {
+            using var f = await Stage();
+            var svc = f.NewService();
+            var hash = f.Offer("N", title, 2, 1, 3);
+            await svc.RunAsync(true, null, default);
+            var season2 = f.Strm().Where(kv => kv.Key.Contains("Season 02")).ToList();
+            check(season2.Count == 3 && season2.All(kv => TorrentHash.Equal(kv.Value, hash)) && f.Engine.GetManifestEntry(hash)?.SeasonMap == null, $"numbered as the series: «{title}» is added as season 2, with no season map");
+            check(!svc.Status().Single().Message!.Contains("S01 → S02") && svc.Status().Single().Candidates.Any(c => c.Picked), $"numbered as the series: «{title[..30]}…» the state does not claim a renumbering");
+        }
+
+        // control: the season's name, no year, no id of the series: not that release, and the usual rules refuse it
+        using (var f = await Stage())
+        {
+            var svc = f.NewService();
+            f.Offer("N", "Show: Other Worlds S01E01-03 1080p UKR", 1, 1, 3, tvdb: null);
+            await svc.RunAsync(true, null, default);
+            var c = svc.Status().Single().Candidates.Single();
+            check(c.Rejection == "season_numbering" && c.RejectionDetail!.Contains("2021") && f.Strm().Count == 3, "numbered as the series: no year and no id of the series: season_numbering with the reason");
+        }
+
+        // the files showed too many episodes: the .torrent is downloaded once
+        using (var f = await Stage())
+        {
+            var svc = f.NewService(grabs: Memory2(f));
+            f.Offer("N", "Show: Other Worlds (2021) S01E01-03 1080p UKR", 1, 1, 5); // the name says 3, the files hold 5
+            await svc.RunAsync(true, null, default);
+            var first = svc.Status().Single().Candidates.Single();
+            check(f.Downloads == 1 && first.Rejection == "season_numbering" && first.RejectionDetail!.Contains("E05"), "season memory: the first run downloads the .torrent and refuses it: season_numbering");
+            f.Now = f.Now.AddHours(2);
+            await svc.RunAsync(true, null, default);
+            f.Now = f.Now.AddHours(2);
+            await svc.RunAsync(true, null, default);
+            var again = svc.Status().Single().Candidates.Single();
+            check(f.Downloads == 1 && again.Rejection == "season_numbering" && again.RejectionDetail == "перевірено раніше", "season memory: the next runs download nothing and say it was checked before");
+
+            // TMDb now says the season has 5 episodes: the release is worth another look
+            f.Air(2, 5);
+            f.TmdbSeasonsByLanguage["uk-UA"] = Seasons("Сезон 2", 2021, 5);
+            f.TmdbSeasonsByLanguage["en-US"] = Seasons("Other Worlds", 2021, 5);
+            f.Now = f.Now.AddDays(2); // English names are cached for a day
+            await svc.RunAsync(true, null, default);
+            var season2 = f.Strm().Where(kv => kv.Key.Contains("Season 02")).ToList();
+            check(f.Downloads == 2 && season2.Count == 5 && svc.Status().Single().Candidates.Any(c => c.Picked), "season memory: with the season's length raised the release is downloaded again and taken");
+        }
+    }
+
+    // ---------------------------------------------------------------- taking a state off never rewrites an item that has none
+    private static async Task RefresherKeepsRealItems(Action<bool, string> check)
+    {
+        var saved = new List<MediaBrowser.Controller.Entities.BaseItem>();
+        var items = new Dictionary<string, MediaBrowser.Controller.Entities.BaseItem>();
+        var refresher = Refresher(items, new List<string>(), saved);
+        foreach (var text in new[] { "Опис\r\n\r\n  користувача  ", "  \r\n", "Рядок один.\nРядок два.\n", "" })
+        {
+            var item = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Path = "/m/r.strm", Overview = text, Tags = new[] { "Мій" } };
+            items["/m/r.strm"] = item;
+            var changed = await refresher.ApplyStatusAsync("/m/r.strm", false, null, null, default);
+            check(!changed && saved.Count == 0 && item.Overview == text && item.Tags.SequenceEqual(new[] { "Мій" }), $"refresher: no line, no tag: not saved, the description is byte for byte as it was ({text.Length} chars)");
+        }
+
+        var noTags = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Path = "/m/r.strm", Overview = null, Tags = null! };
+        items["/m/r.strm"] = noTags;
+        check(!await refresher.ApplyStatusAsync("/m/r.strm", false, null, null, default) && saved.Count == 0, "refresher: no description and no tags at all: nothing to take off");
+
+        var tagOnly = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Path = "/m/r.strm", Overview = "Опис\r\nдруга", Tags = new[] { PlaceholderStatusNfo.Tag, "Мій" } };
+        items["/m/r.strm"] = tagOnly;
+        check(await refresher.ApplyStatusAsync("/m/r.strm", false, null, null, default) && saved.Count == 1 && tagOnly.Tags.SequenceEqual(new[] { "Мій" }), "refresher: only our tag on it: it is taken off and the item saved");
+        var lineOnly = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Path = "/m/r.strm", Overview = Marker + " x.\r\n\r\nОпис", Tags = new[] { "Мій" } };
+        items["/m/r.strm"] = lineOnly;
+        check(await refresher.ApplyStatusAsync("/m/r.strm", false, null, null, default) && saved.Count == 2 && lineOnly.Overview == "Опис", "refresher: only our line on it (CRLF): taken off, the description stays");
+    }
 }

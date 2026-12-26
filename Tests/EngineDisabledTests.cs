@@ -112,7 +112,7 @@ public static class EngineDisabledTests
             ((Proxy)(object)lib).Handler = (m, _) => m.Name == "GetVirtualFolders" ? new List<MediaBrowser.Model.Entities.VirtualFolderInfo>() : null;
             var daemon = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, plain, appPaths);
             var strm = new StrmEngine(NullLogger<StrmEngine>.Instance, lib, DispatchProxy.Create<ILibraryMonitor, Proxy>(), appPaths, daemon, plain);
-            modes = new EngineModeService(NullLogger<EngineModeService>.Instance, paths, api, manager, strm, lib, daemon);
+            modes = new EngineModeService(NullLogger<EngineModeService>.Instance, paths, api, manager, strm, daemon);
             var controller = new EngineController(NullLogger<EngineController>.Instance, manager, modes, api, paths);
 
             var treeBefore = Tree(root);

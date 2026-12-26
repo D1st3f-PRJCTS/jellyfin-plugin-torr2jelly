@@ -137,13 +137,19 @@ public static class EngineModeTests
             var lib = DispatchProxy.Create<ILibraryManager, Proxy>();
             ((Proxy)(object)lib).Handler = (m, _) =>
             {
-                if (m.Name == "QueueLibraryScan") s.Scans++;
                 return m.Name == "GetVirtualFolders" ? s.LibraryLocations.Select(l => new MediaBrowser.Model.Entities.VirtualFolderInfo { Locations = new[] { l } }).ToList() : null;
             };
             var daemon = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, http, s.AppPaths);
-            var strm = new StrmEngine(NullLogger<StrmEngine>.Instance, lib, DispatchProxy.Create<ILibraryMonitor, Proxy>(), s.AppPaths, daemon, http);
+            var monitor = DispatchProxy.Create<ILibraryMonitor, Proxy>();
+            // The library's own rewrite tells Jellyfin through the monitor (no library scan any more): Scans counts those reports.
+            ((Proxy)(object)monitor).Handler = (m, _) =>
+            {
+                if (m.Name.StartsWith("ReportFileSystemChange")) System.Threading.Interlocked.Increment(ref s.Scans);
+                return null;
+            };
+            var strm = new StrmEngine(NullLogger<StrmEngine>.Instance, lib, monitor, s.AppPaths, daemon, http);
             s.Strm = strm;
-            s.Modes = new EngineModeService(NullLogger<EngineModeService>.Instance, s.Paths, s.Api, s.Manager, strm, lib, daemon);
+            s.Modes = new EngineModeService(NullLogger<EngineModeService>.Instance, s.Paths, s.Api, s.Manager, strm, daemon);
             s.Controller = new EngineController(NullLogger<EngineController>.Instance, s.Manager, s.Modes, s.Api, s.Paths);
             return s;
         }
@@ -363,7 +369,7 @@ public static class EngineModeTests
 
             var pre = await modes.PreviewAsync("Embedded", CancellationToken.None);
             check(pre.Blocked == null && pre.TargetReachable && pre.LibraryTorrents == 3 && pre.MissingInTarget == 1 && pre.MissingSample.SequenceEqual(new[] { H3 }) && pre.StrmFiles == 3 && pre.OldStreamBase == TsBase && pre.NewStreamBase == engineBase && !pre.Switched, "mode: preview counts library torrents, the missing one and the .strm files");
-            check(Files().SequenceEqual(untouched) && cfg.Engine.Mode == "External" && stack.Scans == 0 && !File.Exists(stack.Paths.StreamBaseFile), "mode: preview changes no file, no mode, no history, queues no scan");
+            check(Files().SequenceEqual(untouched) && cfg.Engine.Mode == "External" && stack.Scans == 0 && !File.Exists(stack.Paths.StreamBaseFile), "mode: preview changes no file, no mode, no history, tells Jellyfin nothing");
 
             // ---- refused: a torrent is missing
             var refused = await modes.SwitchAsync("Embedded", allowMissing: false, CancellationToken.None);
@@ -375,10 +381,10 @@ public static class EngineModeTests
             check(done.Switched && done.Blocked == null && done.From == "External" && done.To == "Embedded" && done.StrmFiles == 3 && done.StrmFailed == 0, "mode: a confirmed switch is done and rewrote 3 files");
             check(cfg.Engine.Mode == "Embedded" && cfg.Engine.Enabled && EngineEndpoints.StreamBase(cfg) == engineBase, "mode: Mode is Embedded and Enabled is on");
             check(Read(a) == Strm(engineBase, H1) + "\n" && Read(b) == Strm(engineBase, H2, 2) && Read(cFile) == Strm(engineBase, H3, 3) + "\r\n", "mode: every .strm is on the engine's address, hash, index and line ending kept");
-            check(HasBom(a) && !HasBom(b), "mode: the BOM of a file is kept, none is added");
+            check(HasBom(a) && HasBom(b) && HasBom(cFile), "mode: the library writes every rewritten .strm as UTF-8 with BOM (a file that had none gets one); the text is read back without it");
             var hist = StreamBaseHistory.Load(stack.Paths.StreamBaseFile);
             check(hist.Previous.Contains(TsBase) && hist.Pending && hist.Current == engineBase, "mode: the history keeps the old base and a pass is pending");
-            check(stack.Scans >= 1, $"mode: a library scan was queued ({stack.Scans})");
+            check(stack.Scans >= 1, $"mode: the rewrite told Jellyfin through the library monitor ({stack.Scans})");
             var sbs = modes.GetStreamBaseStatus();
             check(sbs.Current == engineBase && sbs.Previous.Contains(TsBase) && sbs.Pending && sbs.LastRewritten == 3, "mode: the stream base status reflects the pass");
 

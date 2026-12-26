@@ -16,6 +16,7 @@ public static class EngineHardeningTests
 {
     private const string H1 = "1111111111111111111111111111111111111111";
     private const string H3 = "3333333333333333333333333333333333333333";
+    private const string H2 = "2222222222222222222222222222222222222222";
     private const string TsBase = "http://ts.test:8090";
 
     public static async Task RunAsync(Action<bool, string> check)
@@ -352,21 +353,72 @@ public static class EngineHardeningTests
             var mine = EngineModeTests.WriteStrm(env.Media, "Alpha", EngineModeTests.Strm(TsBase, H1));
             var otherLib = Path.Combine(env.Root, "other-library");
             var foreign = Path.Combine(otherLib, "Show", "Show.strm");
+            var strange = Path.Combine(otherLib, "Show", "Strange.strm");
             Directory.CreateDirectory(Path.GetDirectoryName(foreign)!);
             File.WriteAllText(foreign, EngineModeTests.Strm(TsBase, H3, 4) + "\n");
+            File.WriteAllText(strange, EngineModeTests.Strm("http://elsewhere.test:9", H3, 5) + "\n");
             var foreignBytes = File.ReadAllBytes(foreign);
+            var strangeBytes = File.ReadAllBytes(strange);
             env.Stack.LibraryLocations.Add(otherLib);
             check(await env.StartEngineAsync(), "scope: the fake engine runs");
             File.WriteAllText(Path.Combine(env.EngineData, "torrents.json"), $"[{{\"hash\":\"{H1}\"}}]");
 
             var preview = await env.Stack.Modes.PreviewAsync("Embedded", CancellationToken.None);
-            check(preview.Blocked == null && preview.LibraryTorrents == 1 && preview.MissingInTarget == 0 && !preview.MissingSample.Contains(H3) && preview.StrmFiles == 1, "scope: the preview counts only the category files (the other library's hash is not counted)");
+            check(preview.Blocked == null && preview.LibraryTorrents == 1 && preview.MissingInTarget == 0 && !preview.MissingSample.Contains(H3) && preview.StrmFiles == 1, "scope: the preview counts only the category file; a stranger's .strm in another library (not in the manifest) is neither counted nor does its hash count");
             check(File.ReadAllBytes(foreign).SequenceEqual(foreignBytes), "scope: the preview leaves the other library's file alone");
             var done = await env.Stack.Modes.SwitchAsync("Embedded", allowMissing: false, CancellationToken.None);
-            check(done.Switched && done.StrmFiles == 1 && File.ReadAllText(mine) == EngineModeTests.Strm(env.EngineBase, H1), "scope: the switch rewrote the category file");
-            check(File.ReadAllBytes(foreign).SequenceEqual(foreignBytes), "scope: the other library's .strm is byte for byte unchanged after the switch");
+            check(done.Switched && done.StrmFiles == 1 && EngineModeTests.Read(mine) == EngineModeTests.Strm(env.EngineBase, H1), "scope: the switch rewrote the category file only");
+            check(File.ReadAllBytes(foreign).SequenceEqual(foreignBytes) && File.ReadAllBytes(strange).SequenceEqual(strangeBytes), "scope: the stranger's .strm (same old base) and the one on another address are byte for byte unchanged after the switch");
             var pass = await env.Stack.Modes.RunPendingPassAsync(CancellationToken.None);
-            check((pass?.Rewritten ?? 0) == 0 && File.ReadAllBytes(foreign).SequenceEqual(foreignBytes), "scope: a later pass does not touch it either");
+            check((pass?.Rewritten ?? 0) == 0 && File.ReadAllBytes(foreign).SequenceEqual(foreignBytes) && File.ReadAllBytes(strange).SequenceEqual(strangeBytes), "scope: a later pass does not touch them either");
+
+            // an orphan left in a library (nothing in the manifest) stays on the old base: documented
+            var orphan = Path.Combine(otherLib, "Show", "Orphan.strm");
+            File.WriteAllText(orphan, EngineModeTests.Strm(TsBase, H3, 6));
+            var orphanBytes = File.ReadAllBytes(orphan);
+            await env.Stack.Modes.RunPendingPassAsync(CancellationToken.None);
+            check(File.ReadAllBytes(orphan).SequenceEqual(orphanBytes), "scope: an orphan .strm without a manifest record in a library stays on the old base (documented)");
+            // and in a category folder an orphan is rewritten
+            var lateMine = EngineModeTests.WriteStrm(env.Media, "Late", EngineModeTests.Strm(TsBase, H1, 7));
+            var latePass = await env.Stack.Modes.RunPendingPassAsync(CancellationToken.None);
+            check(latePass is { Rewritten: >= 1 } && EngineModeTests.Read(lateMine) == EngineModeTests.Strm(env.EngineBase, H1, 7), "scope: a late line on the old base under a category is caught by the pending pass");
+        }
+
+        // ---- a version recorded in the manifest is rewritten even in another Jellyfin library
+        using (var env = new Env())
+        {
+            var mine = EngineModeTests.WriteStrm(env.Media, "Alpha", EngineModeTests.Strm(TsBase, H1));
+            var otherLib = Path.Combine(env.Root, "other-library");
+            var itemDir = Path.Combine(otherLib, "Show");
+            var primary = Path.Combine(itemDir, "Show.strm");
+            var alt = Path.Combine(itemDir, "Show - 4K.strm");
+            var stranger = Path.Combine(itemDir, "Stranger.strm");
+            Directory.CreateDirectory(itemDir);
+            File.WriteAllText(primary, EngineModeTests.Strm(TsBase, H3, 4) + "\n");
+            File.WriteAllBytes(alt, new byte[] { 0xEF, 0xBB, 0xBF }.Concat(System.Text.Encoding.UTF8.GetBytes(EngineModeTests.Strm(TsBase, H2, 2) + "\r\n")).ToArray());
+            File.WriteAllText(stranger, EngineModeTests.Strm(TsBase, H3, 9) + "\n");
+            var primaryBytes = File.ReadAllBytes(primary);
+            var strangerBytes = File.ReadAllBytes(stranger);
+            // the manifest the plugin keeps (written through its own class before the engine first reads it)
+            var manifest = new Jellyfin.Plugin.Torr2Jelly.Engine.LibraryManifest(Path.Combine(env.Root, "data"), NullLogger.Instance);
+            var entry = new Jellyfin.Plugin.Torr2Jelly.Engine.ManifestEntry { Kind = "alternate", Dir = itemDir, Category = "Movies", AddedBy = "test", StrmPath = alt };
+            entry.Files["1"] = entry.Record(alt);
+            manifest.Set(H2, entry);
+            check(manifest.Flush(), "alternate: the manifest with a version in another library is saved");
+            env.Stack.LibraryLocations.Add(otherLib);
+            check(await env.StartEngineAsync(), "alternate: the fake engine runs");
+            File.WriteAllText(Path.Combine(env.EngineData, "torrents.json"), $"[{{\"hash\":\"{H1}\"}},{{\"hash\":\"{H2}\"}}]");
+
+            var scan = await env.Stack.Strm.ScanStreamBaseAsync(new[] { TsBase }, env.EngineBase);
+            check(scan.OnOldBase == 2 && scan.Hashes.Count == 2 && scan.Hashes.Contains(H1) && scan.Hashes.Contains(H2) && !scan.Hashes.Contains(H3), "alternate: the scan counts the category file and the recorded version, not the stranger's files");
+            var preview = await env.Stack.Modes.PreviewAsync("Embedded", CancellationToken.None);
+            check(preview.Blocked == null && preview.LibraryTorrents == 2 && preview.StrmFiles == 2 && preview.MissingInTarget == 0, "alternate: the preview counts the recorded version too");
+            var done = await env.Stack.Modes.SwitchAsync("Embedded", allowMissing: false, CancellationToken.None);
+            check(done.Switched && done.StrmFiles == 2, "alternate: the switch rewrote two files");
+            check(EngineModeTests.Read(alt) == EngineModeTests.Strm(env.EngineBase, H2, 2) + "\r\n", "alternate: the recorded version is on the new base, hash, index and CRLF kept");
+            check(File.ReadAllBytes(primary).SequenceEqual(primaryBytes) && File.ReadAllBytes(stranger).SequenceEqual(strangerBytes), "alternate: the unrecorded files next to it are byte for byte unchanged");
+            var pass = await env.Stack.Modes.RunPendingPassAsync(CancellationToken.None);
+            check(pass is { Rewritten: 0 } && File.ReadAllBytes(stranger).SequenceEqual(strangerBytes), "alternate: a later pass finds nothing more");
         }
 
         // ---- the embedded mode needs the playback routing
@@ -495,14 +547,23 @@ public static class EngineHardeningTests
         var b = Path.Combine(shows, "Beta", "Beta.strm");
         Directory.CreateDirectory(Path.GetDirectoryName(b)!);
         File.WriteAllText(b, EngineModeTests.Strm(TsBase, H3, 2));
-        var withFailures = env.Stack.Strm.ListCategoryStrmFiles(out var failed);
-        check(failed == 0 && withFailures.Count == 2 && withFailures.OrderBy(x => x).SequenceEqual(new[] { a, b }.OrderBy(x => x)), "roots: a normal library lists its files with no failed root");
-        check(env.Stack.Strm.ListCategoryStrmFiles().SequenceEqual(withFailures), "roots: the argument-less version returns the same list");
-
-        // A pass that has nothing to rewrite finishes the owed work, unless a root could not be walked.
-        env.Cfg.Engine.Mode = "Embedded";
-        File.WriteAllText(a, EngineModeTests.Strm(env.EngineBase, H1));
+        var scan = await env.Stack.Strm.ScanStreamBaseAsync(new[] { TsBase }, env.EngineBase);
+        check(scan.OnOldBase == 2 && scan.ReadErrors == 0 && scan.Hashes.Count == 2 && scan.Hashes.Contains(H1) && scan.Hashes.Contains(H3), "scan: a normal library reports its torrents and both files on the old base, no read errors");
         File.WriteAllText(b, EngineModeTests.Strm(env.EngineBase, H3, 2));
+        var onNew = await env.Stack.Strm.ScanStreamBaseAsync(new[] { TsBase }, env.EngineBase);
+        check(onNew.OnOldBase == 1 && onNew.Hashes.Count == 2, "scan: a file already on the new base is not counted, its torrent still is");
+        var stub = Path.Combine(env.Media, "movies", "Stub", "Stub.strm");
+        Directory.CreateDirectory(Path.GetDirectoryName(stub)!);
+        File.WriteAllText(stub, TsBase + "/t2j-placeholder?tmdb=1");
+        check((await env.Stack.Strm.ScanStreamBaseAsync(new[] { TsBase }, env.EngineBase)).OnOldBase == 2, "scan: a placeholder on the old base is counted");
+        File.WriteAllText(Path.Combine(env.Media, "movies", "Stub", "x.strm"), "http://other.test:1/stream?link=" + H1 + "&index=1");
+        check((await env.Stack.Strm.ScanStreamBaseAsync(new[] { TsBase }, env.EngineBase)).OnOldBase == 2, "scan: a foreign address is not counted");
+        check((await env.Stack.Strm.ScanStreamBaseAsync(new[] { TsBase }, TsBase)).OnOldBase == 0 && (await env.Stack.Strm.ScanStreamBaseAsync(Array.Empty<string>(), env.EngineBase)).OnOldBase == 0, "scan: old base equal to the new one, or no old bases, counts nothing");
+        File.Delete(stub); File.Delete(Path.Combine(env.Media, "movies", "Stub", "x.strm"));
+        File.WriteAllText(a, EngineModeTests.Strm(env.EngineBase, H1));
+
+        // A pass that has nothing left finishes the owed work (Remaining 0), unless something could not be read.
+        env.Cfg.Engine.Mode = "Embedded";
         void Owe()
         {
             var history = new StreamBaseHistory();
@@ -512,27 +573,25 @@ public static class EngineHardeningTests
 
         Owe();
         var healthy = await env.Stack.Modes.RunPendingPassAsync(CancellationToken.None);
-        check(healthy is { Failed: 0, Rewritten: 0 } && !StreamBaseHistory.Load(env.Stack.Paths.StreamBaseFile).Pending, "roots: with every root walked and nothing left, the pass finishes (Pending off)");
+        check(healthy is { Remaining: 0, Rewritten: 0 } && !StreamBaseHistory.Load(env.Stack.Paths.StreamBaseFile).Pending, "roots: with everything on the new base the pass finishes (Remaining 0, Pending off)");
 
         File.SetUnixFileMode(shows, UnixFileMode.None);
         try
         {
-            ListWithBlockedRoot(env, out var blockedFailed);
-            if (blockedFailed == 0)
+            var blocked = await env.Stack.Strm.ScanStreamBaseAsync(new[] { TsBase }, env.EngineBase);
+            if (blocked.ReadErrors == 0)
             {
-                Console.WriteLine("SKIP roots: an unreadable category folder is skipped silently here (running as root, or IgnoreInaccessible hides it); no reliable way to fail a walk");
+                Console.WriteLine("SKIP roots: an unreadable category folder is skipped silently here (running as root, or IgnoreInaccessible hides it); no reliable way to fail a read");
             }
             else
             {
                 Owe();
                 var failedPass = await env.Stack.Modes.RunPendingPassAsync(CancellationToken.None);
-                check(failedPass != null && failedPass.Failed >= 1 && StreamBaseHistory.Load(env.Stack.Paths.StreamBaseFile).Pending, "roots: a root that could not be walked counts as failed and keeps the pass owed");
+                check(failedPass != null && failedPass.Remaining >= 1 && StreamBaseHistory.Load(env.Stack.Paths.StreamBaseFile).Pending, "roots: a folder that could not be read counts as remaining and keeps the pass owed");
             }
         }
         finally { File.SetUnixFileMode(shows, (UnixFileMode)0b111101101); }
     }
-
-    private static void ListWithBlockedRoot(Env env, out int failed) => env.Stack.Strm.ListCategoryStrmFiles(out failed);
 
     // ------------------------------------------------------------------------------------------ private tracker hosts
 

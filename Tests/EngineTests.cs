@@ -25,9 +25,6 @@ public static class EngineTests
 
     public static async Task RunAsync(Action<bool, string> check)
     {
-        RewriterContent(check);
-        RewriterFiles(check);
-        RewriterTree(check);
         History(check);
         WireGuard(check);
         ConfigBuilder(check);
@@ -60,106 +57,6 @@ public static class EngineTests
     }
 
     private static string Url(string b, int i = 3) => $"{b}/stream?link={Hash40}&index={i}&play";
-
-    // ---------------------------------------------------------------------------------------- StreamBaseRewriter
-
-    private static void RewriterContent(Action<bool, string> check)
-    {
-        var olds = new[] { Old };
-        check(StreamBaseRewriter.RewriteContent(Url(Old), olds, New) == Url(New), "rewriter: a stream line moves to the new base, hash and index kept");
-        var ph = Old + "/t2j-placeholder?tmdb=1&season=2";
-        check(StreamBaseRewriter.RewriteContent(ph, olds, New) == New + "/t2j-placeholder?tmdb=1&season=2", "rewriter: the placeholder line is rewritten too");
-        var withComments = "\n# a comment\n\n   # another\n" + Url(Old) + "\n" + Url(Old, 9) + "\n";
-        var expected = "\n# a comment\n\n   # another\n" + Url(New) + "\n" + Url(Old, 9) + "\n";
-        check(StreamBaseRewriter.RewriteContent(withComments, olds, New) == expected, "rewriter: blank lines and # comments are skipped, only the first significant line changes, the rest is kept");
-        check(StreamBaseRewriter.RewriteContent(Url(Old), new[] { "HTTP://OLD.TEST:8090/" }, New) == Url(New), "rewriter: the old base is case-insensitive and may end with a slash");
-        check(StreamBaseRewriter.RewriteContent(Url(Old), olds, New + "/") == Url(New), "rewriter: the new base may end with a slash");
-        check(StreamBaseRewriter.RewriteContent(Url(Old).Replace("http://old.test", "HTTP://OLD.TEST"), olds, New) == Url(New), "rewriter: the base in the file is matched case-insensitively");
-        check(StreamBaseRewriter.RewriteContent($"http://other.test:1/stream?link={Hash40}&index=1&play", olds, New) == null, "rewriter: a foreign URL is left alone");
-        check(StreamBaseRewriter.RewriteContent(Old + "/stream?index=1&play", olds, New) == null, "rewriter: a stream line without link= is left alone");
-        check(StreamBaseRewriter.RewriteContent(Old + "/stream?link=nothex&index=1", olds, New) == null, "rewriter: a link that is not a torrent hash is left alone");
-        check(StreamBaseRewriter.RewriteContent(Old + "/other?link=" + Hash40, olds, New) == null, "rewriter: another path on the old base is left alone");
-        check(StreamBaseRewriter.RewriteContent(Url(New), olds, New) == null, "rewriter: a file already on the new base gives null");
-        check(StreamBaseRewriter.RewriteContent(Url(Old), new[] { New }, New) == null, "rewriter: the new base among the old ones is ignored");
-        check(StreamBaseRewriter.RewriteContent(Url(Old), olds, "  ") == null, "rewriter: an empty new base gives null");
-        check(StreamBaseRewriter.RewriteContent(Url(Old), Array.Empty<string>(), New) == null, "rewriter: no old bases gives null");
-        check(StreamBaseRewriter.RewriteContent("", olds, New) == null && StreamBaseRewriter.RewriteContent("# only\n\n", olds, New) == null, "rewriter: empty and comment-only files give null");
-        var crlf = "# c\r\n" + Url(Old) + "\r\nline2\r\n";
-        check(StreamBaseRewriter.RewriteContent(crlf, olds, New) == "# c\r\n" + Url(New) + "\r\nline2\r\n", "rewriter: CRLF line endings are kept");
-        check(StreamBaseRewriter.RewriteContent("   " + Url(Old), olds, New) == "   " + Url(New), "rewriter: leading whitespace is kept");
-        check(StreamBaseRewriter.RewriteContent(Url("http://old.test:80900"), new[] { "http://old.test:8090", "http://old.test:80900" }, New) == Url(New), "rewriter: the longest matching old base wins");
-        check(StreamBaseRewriter.RewriteContent(Url("http://old.test:80900"), olds, New) == null, "rewriter: an old base that is only a prefix of another host:port does not match");
-        check(StreamBaseRewriter.RewriteContent(Hash40, olds, New) == null, "rewriter: a bare hash line is left alone");
-    }
-
-    private static void RewriterFiles(Action<bool, string> check)
-    {
-        var dir = Temp();
-        try
-        {
-            var rw = new StreamBaseRewriter(NullLogger.Instance);
-            var bom = new byte[] { 0xEF, 0xBB, 0xBF };
-            var withBom = Path.Combine(dir, "bom.strm");
-            File.WriteAllBytes(withBom, bom.Concat(Encoding.UTF8.GetBytes(Url(Old) + "\n")).ToArray());
-            check(rw.RewriteFile(withBom, new[] { Old }, New) == true, "rewriteFile: a BOM file is rewritten");
-            var bytes = File.ReadAllBytes(withBom);
-            check(bytes.Take(3).SequenceEqual(bom) && !bytes.Skip(3).Take(3).SequenceEqual(bom) && Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3) == Url(New) + "\n", "rewriteFile: the UTF-8 BOM is kept, not doubled");
-            check(rw.RewriteFile(withBom, new[] { Old }, New) == false, "rewriteFile: a second pass changes nothing");
-
-            var plain = Path.Combine(dir, "plain.strm");
-            File.WriteAllText(plain, Url(Old));
-            rw.RewriteFile(plain, new[] { Old }, New);
-            check(!File.ReadAllBytes(plain).Take(3).SequenceEqual(bom) && File.ReadAllText(plain) == Url(New), "rewriteFile: a file without BOM stays without");
-            check(Directory.GetFiles(dir, ".*t2j-tmp").Length == 0 && Directory.GetFiles(dir, "*.t2j-tmp").Length == 0, "rewriteFile: no temporary file is left behind");
-            check(rw.RewriteFile(Path.Combine(dir, "missing.strm"), new[] { Old }, New) == false, "rewriteFile: a missing file is 'nothing to do'");
-
-            var big = Path.Combine(dir, "big.strm");
-            File.WriteAllText(big, Url(Old) + "\n" + new string('x', 70 * 1024));
-            check(rw.RewriteFile(big, new[] { Old }, New) == false && File.ReadAllText(big).StartsWith(Url(Old)), "rewriteFile: a file over 64 KiB is not touched");
-
-            var dry = Path.Combine(dir, "dry.strm");
-            File.WriteAllText(dry, Url(Old));
-            check(rw.RewriteFile(dry, new[] { Old }, New, dryRun: true) == true && File.ReadAllText(dry) == Url(Old), "rewriteFile: a dry run reports true and writes nothing");
-        }
-        finally { Rm(dir); }
-    }
-
-    private static void RewriterTree(Action<bool, string> check)
-    {
-        var root = Temp();
-        try
-        {
-            var rw = new StreamBaseRewriter(NullLogger.Instance);
-            var a = Path.Combine(root, "Movies", "A"); var b = Path.Combine(root, "Movies", "B"); var c = Path.Combine(root, "Shows", "S");
-            Directory.CreateDirectory(a); Directory.CreateDirectory(b); Directory.CreateDirectory(c);
-            File.WriteAllText(Path.Combine(a, "a.strm"), Url(Old));
-            File.WriteAllText(Path.Combine(b, "b.STRM"), Old + "/t2j-placeholder?x=1");
-            File.WriteAllText(Path.Combine(b, "foreign.strm"), $"http://other.test/stream?link={Hash40}&index=1");
-            File.WriteAllText(Path.Combine(c, "done.strm"), Url(New));
-            File.WriteAllText(Path.Combine(c, ".hidden.strm"), Url(Old));
-            File.WriteAllText(Path.Combine(c, "x.strm.t2j-tmp"), Url(Old));
-            File.WriteAllText(Path.Combine(c, "note.txt"), Url(Old));
-            // The rewriter works on the list it is given (StrmEngine.ListCategoryStrmFiles in the plugin).
-            var roots = new[] { Path.Combine(a, "a.strm"), Path.Combine(b, "b.STRM"), Path.Combine(b, "foreign.strm"), Path.Combine(c, "done.strm") };
-
-            var dry = rw.Rewrite(roots, new[] { Old }, New, dryRun: true, CancellationToken.None);
-            check(dry.Scanned == 4 && dry.Rewritten == 2 && dry.Failed == 0, $"rewrite: a dry run counts the files (scanned {dry.Scanned}, rewritten {dry.Rewritten})");
-            check(File.ReadAllText(Path.Combine(a, "a.strm")) == Url(Old) && File.ReadAllText(Path.Combine(b, "b.STRM")).StartsWith(Old), "rewrite: a dry run changes nothing");
-            var real = rw.Rewrite(roots, new[] { Old }, New, dryRun: false, CancellationToken.None);
-            check(real.Scanned == 4 && real.Rewritten == 2 && real.Failed == 0 && real.ChangedDirectories.Count == 2, "rewrite: counters and changed directories");
-            check(File.ReadAllText(Path.Combine(a, "a.strm")) == Url(New) && File.ReadAllText(Path.Combine(b, "b.STRM")) == New + "/t2j-placeholder?x=1", "rewrite: files are on the new base");
-            check(File.ReadAllText(Path.Combine(c, ".hidden.strm")) == Url(Old) && File.ReadAllText(Path.Combine(c, "x.strm.t2j-tmp")) == Url(Old) && File.ReadAllText(Path.Combine(c, "note.txt")) == Url(Old), "rewrite: files outside the given list are never touched");
-            var second = rw.Rewrite(roots, new[] { Old }, New, false, CancellationToken.None);
-            check(second.Rewritten == 0 && second.Failed == 0 && second.ChangedDirectories.Count == 0, "rewrite: a second pass finds nothing to do");
-            check(rw.Rewrite(roots, Array.Empty<string>(), New, false, CancellationToken.None).Scanned == 0, "rewrite: without old bases nothing is scanned");
-            var cts = new CancellationTokenSource(); cts.Cancel();
-            var cancelled = false;
-            try { rw.Rewrite(roots, new[] { Old }, New, true, cts.Token); } catch (OperationCanceledException) { cancelled = true; }
-            check(cancelled, "rewrite: a cancelled pass throws OperationCanceledException");
-        }
-        finally { Rm(root); }
-    }
-
 
     // ---------------------------------------------------------------------------------------- StreamBaseHistory
 

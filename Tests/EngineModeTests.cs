@@ -123,6 +123,7 @@ public static class EngineModeTests
         public EngineModeService Modes = null!;
         public EngineController Controller = null!;
         public int Scans;
+        public StrmEngine Strm = null!;
         public List<string> LibraryLocations = new();
 
         public static Stack Create(string root, PluginConfiguration cfg)
@@ -141,6 +142,7 @@ public static class EngineModeTests
             };
             var daemon = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, http, s.AppPaths);
             var strm = new StrmEngine(NullLogger<StrmEngine>.Instance, lib, DispatchProxy.Create<ILibraryMonitor, Proxy>(), s.AppPaths, daemon, http);
+            s.Strm = strm;
             s.Modes = new EngineModeService(NullLogger<EngineModeService>.Instance, s.Paths, s.Api, s.Manager, strm, lib, daemon);
             s.Controller = new EngineController(NullLogger<EngineController>.Instance, s.Manager, s.Modes, s.Api, s.Paths);
             return s;

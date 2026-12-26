@@ -26,6 +26,7 @@ public static class EngineHardeningTests
         await HoldVerifiedAsync(check);
         await InstanceAsync(check);
         await SwitchAsync(check);
+        await FollowUpsAsync(check);
     }
 
     private static bool UnixWithPython => OperatingSystem.IsLinux() && new[] { "/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3" }.Any(File.Exists);
@@ -427,4 +428,106 @@ public static class EngineHardeningTests
             await EngineTests.WaitAsync(() => modes.GetSwitchStatus().State != "running", 30);
         }
     }
+
+    // ------------------------------------------------------------------------------------------ follow-ups of the review
+
+    private static async Task FollowUpsAsync(Action<bool, string> check)
+    {
+        // the data folder warning is a Windows matter
+        var root = EngineTests.Temp();
+        try
+        {
+            var paths = new EnginePaths(root);
+            var engine = new EngineConfiguration { DataDirectory = Path.Combine(root, "elsewhere") };
+            Directory.CreateDirectory(engine.DataDirectory);
+            if (!OperatingSystem.IsWindows())
+            {
+                check(paths.DataFolderWarning(engine) == null && paths.DataFolderWarning(new EngineConfiguration()) == null, "dataFolderWarning: always null off Windows");
+                Console.WriteLine("SKIP dataFolderWarning: the Windows ACL branch cannot be tested on Unix");
+            }
+            else
+            {
+                check(paths.DataFolderWarning(new EngineConfiguration()) == null, "dataFolderWarning: the default data folder gives no warning");
+            }
+        }
+        finally { EngineTests.Rm(root); }
+
+        if (!OperatingSystem.IsLinux() || !File.Exists("/bin/sleep"))
+        {
+            Console.WriteLine("SKIP owned child and category roots: needs Linux with /bin/sleep");
+            return;
+        }
+
+        // ---- an own child is judged by .NET, not by its start time
+        var dir = EngineTests.Temp();
+        Process? child = null;
+        try
+        {
+            var paths = new EnginePaths(dir);
+            var engine = new EngineConfiguration { ApiPort = EngineTests.FreePort() };
+            child = Sleep();
+            var owned = EngineInstance.Start(child, EngineApiClient.BaseUrl(engine), engine, paths, null!, detached: false, NullLogger.Instance);
+            check(!owned.Adopted && owned.IsSameProcess(), "owned child: IsSameProcess is true while it runs");
+            check(owned.SendTerminate(), "owned child: SIGTERM reaches it");
+            check(child.WaitForExit(5000) && !owned.IsSameProcess(), "owned child: IsSameProcess is false once it ended");
+            var second = Sleep();
+            var again = EngineInstance.Start(second, EngineApiClient.BaseUrl(engine), engine, paths, null!, detached: false, NullLogger.Instance);
+            again.Kill();
+            check(second.WaitForExit(5000) && !again.IsSameProcess(), "owned child: Kill ends it, then IsSameProcess is false");
+        }
+        finally
+        {
+            try { if (child is { HasExited: false }) child.Kill(); } catch { /* gone */ }
+            EngineTests.Rm(dir);
+        }
+
+        if (!UnixWithPython) return;
+
+        // ---- the category file list and unwalked roots
+        using var env = new Env();
+        var shows = Path.Combine(env.Media, "shows");
+        Directory.CreateDirectory(shows);
+        env.Cfg.Categories = new() { new("Movies", "movies", "movie", new() { 2000 }, true), new("Shows", "shows", "tv", new() { 5000 }, true) };
+        var a = EngineModeTests.WriteStrm(env.Media, "Alpha", EngineModeTests.Strm(TsBase, H1));
+        var b = Path.Combine(shows, "Beta", "Beta.strm");
+        Directory.CreateDirectory(Path.GetDirectoryName(b)!);
+        File.WriteAllText(b, EngineModeTests.Strm(TsBase, H3, 2));
+        var withFailures = env.Stack.Strm.ListCategoryStrmFiles(out var failed);
+        check(failed == 0 && withFailures.Count == 2 && withFailures.OrderBy(x => x).SequenceEqual(new[] { a, b }.OrderBy(x => x)), "roots: a normal library lists its files with no failed root");
+        check(env.Stack.Strm.ListCategoryStrmFiles().SequenceEqual(withFailures), "roots: the argument-less version returns the same list");
+
+        // A pass that has nothing to rewrite finishes the owed work, unless a root could not be walked.
+        env.Cfg.Engine.Mode = "Embedded";
+        File.WriteAllText(a, EngineModeTests.Strm(env.EngineBase, H1));
+        File.WriteAllText(b, EngineModeTests.Strm(env.EngineBase, H3, 2));
+        void Owe()
+        {
+            var history = new StreamBaseHistory();
+            history.Switch(TsBase, env.EngineBase, DateTime.UtcNow.AddHours(-1));
+            history.Save(env.Stack.Paths.StreamBaseFile);
+        }
+
+        Owe();
+        var healthy = await env.Stack.Modes.RunPendingPassAsync(CancellationToken.None);
+        check(healthy is { Failed: 0, Rewritten: 0 } && !StreamBaseHistory.Load(env.Stack.Paths.StreamBaseFile).Pending, "roots: with every root walked and nothing left, the pass finishes (Pending off)");
+
+        File.SetUnixFileMode(shows, UnixFileMode.None);
+        try
+        {
+            ListWithBlockedRoot(env, out var blockedFailed);
+            if (blockedFailed == 0)
+            {
+                Console.WriteLine("SKIP roots: an unreadable category folder is skipped silently here (running as root, or IgnoreInaccessible hides it); no reliable way to fail a walk");
+            }
+            else
+            {
+                Owe();
+                var failedPass = await env.Stack.Modes.RunPendingPassAsync(CancellationToken.None);
+                check(failedPass != null && failedPass.Failed >= 1 && StreamBaseHistory.Load(env.Stack.Paths.StreamBaseFile).Pending, "roots: a root that could not be walked counts as failed and keeps the pass owed");
+            }
+        }
+        finally { File.SetUnixFileMode(shows, (UnixFileMode)0b111101101); }
+    }
+
+    private static void ListWithBlockedRoot(Env env, out int failed) => env.Stack.Strm.ListCategoryStrmFiles(out failed);
 }

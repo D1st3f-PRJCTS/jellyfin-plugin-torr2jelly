@@ -12,9 +12,10 @@ using MediaBrowser.Model.Serialization;
 using Microsoft.Extensions.Logging.Abstractions;
 
 /// <summary>
-/// Golden test on a real library: the layout of the live server (every file below the media root, 2026-12-26, hashes
-/// replaced by stand-ins) and the torrent list TorrServer returned at the same time. Updating the plugin must not move,
-/// rename, rewrite or delete a single file of it.
+/// Golden test on a real library: the layout of a live server (every file below the media root, hashes replaced by
+/// stand-ins) and the torrent list TorrServer returned at the same time. Updating the plugin must not move, rename,
+/// rewrite or delete a single file of it. The snapshot is private (it lists what someone watches) and lives outside the
+/// repository; the test is skipped without it.
 /// </summary>
 public static class GoldenLayoutTests
 {
@@ -25,7 +26,7 @@ public static class GoldenLayoutTests
         var corpusPath = FindCorpus();
         if (corpusPath == null)
         {
-            Console.WriteLine("SKIP golden layout: corpus " + CorpusName + " is not in Tests/Corpus");
+            Console.WriteLine("SKIP golden layout: set T2J_CORPUS to a library snapshot (" + CorpusName + "), see tools/corpus/README.md");
             return;
         }
 
@@ -141,19 +142,30 @@ public static class GoldenLayoutTests
     private static string Describe(List<string> diff) =>
         diff.Count == 0 ? string.Empty : " — " + diff.Count + " change(s), e.g. " + string.Join(" | ", diff.Take(6));
 
+    // The snapshot holds the names of a real library: it is never part of the repository. T2J_CORPUS names the file,
+    // or the folder that holds it (see tools/corpus/README.md for how to make one).
     private static string? FindCorpus()
     {
-        var dir = AppContext.BaseDirectory;
-        for (var i = 0; i < 8 && dir != null; i++)
+        var configured = Environment.GetEnvironmentVariable("T2J_CORPUS");
+        if (string.IsNullOrWhiteSpace(configured))
         {
-            var candidate = Path.Combine(dir, "Tests", "Corpus", CorpusName);
-            if (File.Exists(candidate)) return candidate;
-            candidate = Path.Combine(dir, "Corpus", CorpusName);
-            if (File.Exists(candidate)) return candidate;
-            dir = Path.GetDirectoryName(dir);
+            return null;
         }
 
-        return null;
+        if (File.Exists(configured))
+        {
+            return configured;
+        }
+
+        var inFolder = Path.Combine(configured, CorpusName);
+        if (File.Exists(inFolder))
+        {
+            return inFolder;
+        }
+
+        return Directory.Exists(configured)
+            ? Directory.EnumerateFiles(configured, "*library*.json").OrderByDescending(f => f, StringComparer.Ordinal).FirstOrDefault()
+            : null;
     }
 }
 

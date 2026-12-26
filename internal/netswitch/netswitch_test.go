@@ -3,9 +3,12 @@ package netswitch
 import (
 	"context"
 	"errors"
+	"golang.zx2c4.com/wireguard/tun/netstack"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
+	"t2j-stream/internal/tunnel"
 	"testing"
 	"time"
 )
@@ -512,4 +515,72 @@ func TestRebindTunnelPortAndEphemeralSockets(t *testing.T) {
 	if err := s.Rebind(Host{}, np); err != nil || s.Port() != np {
 		t.Fatalf("%v port %d", err, s.Port())
 	}
+}
+
+func TestRebindHostToTunnelNetwork(t *testing.T) {
+	_, tnet, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr("10.2.0.1")}, nil, 1420)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newSet(t)
+	l := s.Listeners()[0]
+	pc, _ := s.PacketConn("udp4")
+	old := s.Port()
+	tn := tunnel.NewNetwork(tnet)
+	np := freePort(t)
+	if err := s.Rebind(tn, np); err != nil {
+		t.Fatal(err)
+	}
+	if s.Network().Name() != "tunnel" || s.Port() != np {
+		t.Fatalf("%s %d", s.Network().Name(), s.Port())
+	}
+	if s.Listeners()[0] != l {
+		t.Fatal("listener identity changed")
+	}
+	if p, _ := s.PacketConn("udp4"); p != pc {
+		t.Fatal("packet conn identity changed")
+	}
+	// Old host sockets are closed.
+	if tcpOK(old) || !udpBindable(old) {
+		t.Error("old host sockets still open")
+	}
+	// The host does not see the new port either: it lives inside the netstack.
+	if tcpOK(np) || !udpBindable(np) {
+		t.Error("the tunnel port leaked to the host network")
+	}
+	// Inside the netstack the listener takes connections.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	done := make(chan net.Conn, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			t.Error(err)
+		}
+		done <- c
+	}()
+	c, err := tnet.DialContext(ctx, "tcp4", net.JoinHostPort("10.2.0.1", strconv.Itoa(np)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if srv := <-done; srv != nil {
+		srv.Close()
+	}
+	// And back to the host.
+	if err := s.Rebind(Host{}, old); err != nil {
+		t.Fatal(err)
+	}
+	if s.Listeners()[0] != l || !tcpOKWithAccept(l, old) {
+		t.Error("not back on the host")
+	}
+}
+
+func tcpOKWithAccept(l *Listener, port int) bool {
+	go func() {
+		if c, err := l.Accept(); err == nil {
+			c.Close()
+		}
+	}()
+	return tcpOK(port)
 }

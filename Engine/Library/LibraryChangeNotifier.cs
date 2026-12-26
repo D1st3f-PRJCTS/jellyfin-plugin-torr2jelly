@@ -66,6 +66,7 @@ internal sealed class LibraryChangeNotifier : IDisposable
     private Timer? _timer;
     private DateTime _firstPendingUtc;
     private bool _directCallMissing;
+    private bool _disposed;
     private bool _queueMissing;
 
     /// <summary>
@@ -127,11 +128,18 @@ internal sealed class LibraryChangeNotifier : IDisposable
             }
 
             _pending.AddRange(targets);
-            var due = _firstPendingUtc + MaxDelay - now;
-            var wait = due < Delay ? (due > TimeSpan.Zero ? due : TimeSpan.Zero) : Delay;
-            _timer ??= new Timer(_ => FlushSafely());
-            _timer.Change(wait, Timeout.InfiniteTimeSpan);
+            if (!_disposed)
+            {
+                var due = _firstPendingUtc + MaxDelay - now;
+                var wait = due < Delay ? (due > TimeSpan.Zero ? due : TimeSpan.Zero) : Delay;
+                _timer ??= new Timer(_ => FlushSafely());
+                _timer.Change(wait, Timeout.InfiniteTimeSpan);
+                return;
+            }
         }
+
+        // Stopped: no timer any more, the changes go out at once.
+        FlushSafely();
     }
 
     /// <summary>
@@ -226,6 +234,7 @@ internal sealed class LibraryChangeNotifier : IDisposable
     {
         lock (_pendingGate)
         {
+            _disposed = true;
             _timer?.Dispose();
             _timer = null;
         }

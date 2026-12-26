@@ -519,6 +519,7 @@ await ParserCorpusTests.RunAsync(Check);
 await LibraryReviewTests.RunAsync(Check);
 await SeriesMergeTests.RunAsync(Check);
 await SeasonMapTests.RunAsync(Check);
+await NfoWriterTests.RunAsync(Check);
 await EngineTests.RunAsync(Check);
 await EngineModeTests.RunAsync(Check);
 await EngineDisabledTests.RunAsync(Check);

@@ -336,7 +336,7 @@ public partial class StrmEngine
                 await tx.WriteTextIfChangedAsync(strmPath, url, ct);
 
                 // Jellyfin fetches poster and metadata from the ids; an NFO that already exists is never replaced.
-                await WriteMovieNfoAsync(tx, canonicalMovieDir, folderName, title, null, year, request.TmdbId, imdb.Length > 0 ? imdb : null, createOnly: true, ct);
+                await WriteMovieNfoAsync(tx, canonicalMovieDir, title, null, year, request.TmdbId, imdb.Length > 0 ? imdb : null, createOnly: true, ct);
                 Complete(tx, roots);
             }
             catch (Exception ex)

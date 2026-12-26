@@ -329,7 +329,7 @@ public static class PlaybackProbeTests
         var files = Nfos();
         var movieNfo = files.FirstOrDefault(p => Path.GetFileName(p) == "movie.nfo");
         var named = files.FirstOrDefault(p => Path.GetFileName(p) != "movie.nfo");
-        check(r1.Success && movieNfo != null && named != null && File.ReadAllText(movieNfo).Contains("<streamdetails>") && File.ReadAllText(named).Contains("<streamdetails>") && File.ReadAllText(movieNfo).Contains("<runtime>90</runtime>"), "cached details are written to movie.nfo and <folder>.nfo");
+        check(r1.Success && movieNfo != null && named == null && File.ReadAllText(movieNfo).Contains("<streamdetails>") && File.ReadAllText(movieNfo).Contains("<runtime>90</runtime>"), "cached details are written to movie.nfo (and no <folder>.nfo is written next to it)");
         var before = files.ToDictionary(p => p, p => File.ReadAllBytes(p));
         var strmBefore = Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories).ToDictionary(p => p, p => File.ReadAllBytes(p));
         var r2 = await Sync(engine);

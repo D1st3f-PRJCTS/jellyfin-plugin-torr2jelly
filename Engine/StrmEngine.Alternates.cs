@@ -532,7 +532,7 @@ public partial class StrmEngine
             var origToUse = !string.IsNullOrWhiteSpace(request.OriginalTitle) ? request.OriginalTitle : origTitle;
             var yearToUse = request.Year ?? year;
 
-            await WriteMovieNfoAsync(tx, dir, baseFolderName, titleToUse, origToUse, yearToUse, request.TmdbId, request.ImdbId, createOnly: !insideCategoryRoots, cancellationToken);
+            await WriteMovieNfoAsync(tx, dir, titleToUse, origToUse, yearToUse, request.TmdbId, request.ImdbId, createOnly: !insideCategoryRoots, cancellationToken);
 
             // Remember it, so syncing never turns this alternate into a standalone item.
             var previous = _manifest.TryGet(hash, out var known) ? known : null;

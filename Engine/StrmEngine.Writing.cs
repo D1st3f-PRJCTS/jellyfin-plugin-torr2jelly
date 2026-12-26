@@ -173,10 +173,16 @@ public partial class StrmEngine
     // NFO
     // ------------------------------------------------------------------------------------------------------------
 
+    /// <summary>
+    /// The movie.nfo of a folder with one movie (and its versions); Jellyfin reads it before any other NFO there. Absent:
+    /// written with what the plugin knows. Present (the plugin's from the add, Jellyfin's NFO saver's, the user's): kept
+    /// as it is, only the ids it lacks go in, and the probed stream details when they are written at all (see
+    /// <see cref="MovieNfoIds"/>, <see cref="StreamDetailsNfo"/>); with <paramref name="createOnly"/> it is not touched.
+    /// No "{folder}.nfo" is written next to it: Jellyfin never reads one where a movie.nfo is.
+    /// </summary>
     private async Task<bool> WriteMovieNfoAsync(
         FileTransaction tx,
         string movieDir,
-        string folderName,
         string title,
         string? originalTitle,
         int? year,
@@ -190,24 +196,26 @@ public partial class StrmEngine
         {
             var tmdb = tmdbId.HasValue && tmdbId.Value > 0 ? tmdbId : null;
             var imdb = NormalizeImdbId(imdbId);
-
-            // Without ids this call must not replace an NFO that may carry them (e.g. from the original add).
-            var preserveExisting = createOnly || (!tmdb.HasValue && imdb == null);
-            var nfoContent = StreamDetailsNfo.Merge(BuildMovieNfoXml(title, originalTitle, year, tmdb, imdb), streamDetails);
-
-            var changed = false;
             var movieNfoPath = Path.Combine(movieDir, "movie.nfo");
-            changed |= await WriteNfoAsync(tx, movieNfoPath, nfoContent, preserveExisting, ct);
-
-            var namedNfoPath = Path.Combine(movieDir, $"{folderName}.nfo");
-            // Without ids nothing is replaced, and a folder that already has its movie.nfo (a folder renamed by hand,
-            // one adopted from disk) does not get a second one under its new name.
-            if (!PathEquals(namedNfoPath, movieNfoPath) && !(preserveExisting && File.Exists(movieNfoPath) && !changed))
+            if (!File.Exists(movieNfoPath))
             {
-                changed |= await WriteNfoAsync(tx, namedNfoPath, nfoContent, preserveExisting, ct);
+                var nfoContent = StreamDetailsNfo.Merge(BuildMovieNfoXml(title, originalTitle, year, tmdb, imdb), streamDetails);
+                return await tx.WriteTextIfChangedAsync(movieNfoPath, nfoContent, ct);
             }
 
-            return changed;
+            if (createOnly)
+            {
+                return false;
+            }
+
+            var current = LibraryIndex.ReadText(movieNfoPath, MaxNfoBytes);
+            if (current == null)
+            {
+                return false;
+            }
+
+            var updated = StreamDetailsNfo.Merge(MovieNfoIds.AddMissing(current, tmdb, imdb) ?? current, streamDetails);
+            return !string.Equals(updated, current, StringComparison.Ordinal) && await tx.WriteTextIfChangedAsync(movieNfoPath, updated, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

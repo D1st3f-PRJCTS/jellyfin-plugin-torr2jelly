@@ -756,7 +756,7 @@ public partial class StrmEngine
                 // Movie NFO (so Jellyfin matches reliably), with the probed stream details when they are written at all:
                 // the probe writes them into this same file, and leaving them out here would rewrite it on every sync.
                 // A collection gets one NFO per movie instead.
-                await WriteMovieNfoAsync(tx, dir, Path.GetFileName(dir), cleanTitle, originalTitle, extractedYear, tmdbId, imdbId, createOnly: false, ct,
+                await WriteMovieNfoAsync(tx, dir, cleanTitle, originalTitle, extractedYear, tmdbId, imdbId, createOnly: false, ct,
                     config.WriteStreamDetailsNfo ? _probeCache?.Get(hash, videoFiles[0].Id) : null);
             }
             else
@@ -1235,7 +1235,7 @@ public partial class StrmEngine
                 // Movie NFO (so Jellyfin matches reliably), with the probed stream details when they are written at all:
                 // the probe writes them into this same file, and leaving them out here would rewrite it on every sync.
                 // A collection gets one NFO per movie instead.
-                await WriteMovieNfoAsync(tx, itemDir, Path.GetFileName(itemDir), cleanTitle, originalTitle, extractedYear, tmdbId, imdbId, createOnly: false, ct,
+                await WriteMovieNfoAsync(tx, itemDir, cleanTitle, originalTitle, extractedYear, tmdbId, imdbId, createOnly: false, ct,
                     config.WriteStreamDetailsNfo ? _probeCache?.Get(hash, videoFiles[0].Id) : null);
             }
             else

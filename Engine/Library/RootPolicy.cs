@@ -49,6 +49,9 @@ internal sealed class RootPolicy
     /// <summary>Answers whether the library manifest knows files below a directory (a root that must not be recreated).</summary>
     public Func<string, bool>? KnowsFilesBelow { get; set; }
 
+    /// <summary>How many item folders below a directory the manifest knows (of torrents TorrServer still lists).</summary>
+    public Func<string, int>? ItemFoldersBelow { get; set; }
+
     public RootPolicy(ILibraryManager libraryManager, IApplicationPaths appPaths, ILogger logger)
     {
         _libraryManager = libraryManager;
@@ -274,8 +277,8 @@ internal sealed class RootPolicy
     }
 
     /// <summary>
-    /// True when the root can be read and written right now: it exists, and if the library knows files below it, it is
-    /// not empty (an empty mount point is a disk that is not mounted). A root that does not exist yet may be created
+    /// True when the root can be read and written right now: it exists, and if the library knows several item folders
+    /// below it, it is not empty (an empty mount point is a disk that is not mounted). A root that does not exist yet may be created
     /// only when nothing is known below it and its parent exists (see <see cref="EnsureWritable"/>).
     /// </summary>
     public bool IsAvailable(string canonicalRoot, out string? reason)
@@ -300,7 +303,9 @@ internal sealed class RootPolicy
         {
             if (Directory.Exists(canonicalRoot))
             {
-                if (KnowsFilesBelow?.Invoke(canonicalRoot) == true && !Directory.EnumerateFileSystemEntries(canonicalRoot).Any())
+                // An empty folder where several items should be is a disk that is not mounted. A single item whose
+                // folder was deleted by hand is not: the category stays usable.
+                if ((ItemFoldersBelow?.Invoke(canonicalRoot) ?? 0) >= 2 && !Directory.EnumerateFileSystemEntries(canonicalRoot).Any())
                 {
                     reason = "the folder is empty although the library has files in it (a disk or share that is not mounted?)";
                     return false;

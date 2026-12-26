@@ -369,6 +369,29 @@ internal sealed class LibraryManifest
         return false;
     }
 
+    /// <summary>
+    /// How many distinct item folders strictly below <paramref name="dir"/> hold recorded files of torrents TorrServer
+    /// still lists.
+    /// </summary>
+    public int ItemFoldersBelow(string dir)
+    {
+        var canonical = RootPolicy.Canonicalize(dir);
+        if (canonical == null)
+        {
+            return 0;
+        }
+
+        lock (_gate)
+        {
+            return Load().Values
+                .Where(e => e.Files.Count > 0 && e.GoneSinceUtc == null)
+                .Select(e => RootPolicy.Canonicalize(e.Dir))
+                .Where(d => d != null && RootPolicy.IsInsideOrEqual(canonical, d) && !RootPolicy.PathEquals(canonical, d))
+                .Distinct(RootPolicy.PathComparer)
+                .Count();
+        }
+    }
+
     /// <summary>True when the entry was in the manifest the last time it was saved successfully.</summary>
     public bool IsPersisted(string hash)
     {

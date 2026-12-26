@@ -274,12 +274,15 @@ public partial class StrmEngine
 
         var snapshot = Index();
         IEnumerable<(string Path, string? Hash, bool Placeholder)> files;
-        if (snapshot.ScanRoots.Any(root => IsInsideOrEqual(root, dir)))
+        var indexed = snapshot.ScanRoots.Any(root => IsInsideOrEqual(root, dir)) ? snapshot.StrmsBelow(dir).ToList() : null;
+        if (indexed is { Count: > 0 })
         {
-            files = snapshot.StrmsBelow(dir).Select(s => (s.Path, s.Hash, s.IsPlaceholder));
+            files = indexed.Select(s => (s.Path, s.Hash, s.IsPlaceholder));
         }
         else
         {
+            // Outside the indexed roots, or a folder the index does not know yet (renamed by hand since the last
+            // read): read it from disk.
             files = Directory.EnumerateFiles(dir, "*.strm", StrmTreeEnumeration)
                 .Select(f => LibraryIndex.ParseStrm(f, TryReadStrmText(f)))
                 .Select(s => (s.Path, s.Hash, s.IsPlaceholder));

@@ -359,8 +359,13 @@ public static class LibraryCoreTests
             check(policy.IsAvailable(shows, out _), "roots: a fresh install may create its category folder");
             check(policy.EnsureWritable(new CategoryRoot("Shows", shows), out _) && Directory.Exists(shows), "roots: ...and does");
             var knows = true;
+            var folders = 2;
             policy.KnowsFilesBelow = _ => knows;
+            policy.ItemFoldersBelow = _ => knows ? folders : 0;
             check(!policy.IsAvailable(shows, out var emptyReason) && emptyReason != null && emptyReason.Contains("empty"), "roots: an empty root the manifest has files below is an unmounted disk");
+            folders = 1;
+            check(policy.IsAvailable(shows, out _), "roots: an empty root with one known item folder (deleted by hand) stays usable");
+            folders = 2;
             File.WriteAllText(Path.Combine(shows, "x"), "x");
             check(policy.IsAvailable(shows, out _), "roots: ...and available once it holds something");
             Directory.Delete(shows, true);

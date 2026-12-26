@@ -325,6 +325,7 @@ public partial class StrmEngine
         _roots = new RootPolicy(libraryManager, appPaths, logger);
         _manifest = new LibraryManifest(appPaths.DataPath, logger);
         _roots.KnowsFilesBelow = _manifest.KnowsFilesBelow;
+        _roots.ItemFoldersBelow = _manifest.ItemFoldersBelow;
         _index = new LibraryIndex(logger);
         _notifier = new LibraryChangeNotifier(libraryMonitor, libraryManager, logger);
         _discoveryMarkers = new DiscoveryMarkerStore(appPaths.DataPath);

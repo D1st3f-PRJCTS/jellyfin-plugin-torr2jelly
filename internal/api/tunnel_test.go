@@ -51,6 +51,12 @@ type gw struct {
 	port int
 	pub  [32]byte
 	conf string // wg-quick text for the engine
+
+	// NAT-PMP responder controls: the public port handed out, silence, and requests seen.
+	pmpPort   atomic.Int32
+	pmpSilent atomic.Bool
+	pmpUDP    atomic.Int64
+	pmpTCP    atomic.Int64
 }
 
 func startGW(t testing.TB) *gw { return startGWAddr(t, "10.2.0.2") }
@@ -76,6 +82,7 @@ func startGWAddr(t testing.TB, clientAddr string) *gw {
 	}
 	t.Cleanup(dev.Close)
 	g := &gw{dev: dev, tnet: tnet, port: port, pub: pub}
+	g.pmpPort.Store(natpmpPublicPort)
 	g.conf = fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = %s/32\nDNS = 10.2.0.1\n\n[Peer]\nPublicKey = %s\nEndpoint = 127.0.0.1:%d\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 1\n",
 		base64.StdEncoding.EncodeToString(cpriv[:]), clientAddr, base64.StdEncoding.EncodeToString(pub[:]), port)
 
@@ -94,6 +101,9 @@ func startGWAddr(t testing.TB, clientAddr string) *gw {
 			if n < 2 {
 				continue
 			}
+			if g.pmpSilent.Load() {
+				continue
+			}
 			switch op := buf[1]; op {
 			case 0:
 				r := make([]byte, 12)
@@ -104,7 +114,12 @@ func startGWAddr(t testing.TB, clientAddr string) *gw {
 				r := make([]byte, 16)
 				r[1] = 128 + op
 				copy(r[8:10], buf[4:6])
-				binary.BigEndian.PutUint16(r[10:12], natpmpPublicPort)
+				if op == 1 {
+					g.pmpUDP.Add(1)
+				} else {
+					g.pmpTCP.Add(1)
+				}
+				binary.BigEndian.PutUint16(r[10:12], uint16(g.pmpPort.Load()))
 				binary.BigEndian.PutUint32(r[12:16], 60)
 				pc.WriteTo(r, addr)
 			}

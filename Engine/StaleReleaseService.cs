@@ -71,8 +71,8 @@ public sealed class StaleEntryDto
 
     /// <summary>
     /// ok | suspect | stale (waiting for its replacement) | replaced | version_added (a lower-quality version was added;
-    /// the old one goes once its tracker confirms it is dead) | no_replacement | worse_only (only releases without the
-    /// Ukrainian audio the old one had) | watched (everyone watched it: no replacement is fetched) | error.
+    /// the old one goes once its tracker confirms it is dead) | no_replacement | watched (everyone watched it: no
+    /// replacement is fetched) | error.
     /// </summary>
     public string State { get; set; } = "ok";
 
@@ -115,13 +115,13 @@ public sealed class StaleRunReport
 /// A stale torrent is replaced the way the other automatic picks work (the release's own new torrent first, then the
 /// quality profile, the grab memory, a grab budget per run):
 /// <list type="bullet">
-/// <item>a replacement at least as good (resolution, Ukrainian audio) takes its place: episodes are overwritten in
+/// <item>a replacement at least as good (resolution, HDR, source) takes its place: episodes are overwritten in
 /// place (<see cref="StrmEngine.ReplaceSeriesTorrentsAsync"/>), a movie's .strm is rewritten in place
 /// (<see cref="StrmEngine.ReplaceMovieStreamAsync"/>), so items keep their watched state; the old torrent is removed
 /// only after the new one is written;</item>
-/// <item>one of lower resolution with the Ukrainian audio is added as one more version; the old version stays until its
+/// <item>a worse picture is added as one more version; the old version stays until its
 /// tracker confirms it is dead, then goes (its watched state carried to the new version);</item>
-/// <item>one without the Ukrainian audio the old one had is never taken: "worse_only", and a message;</item>
+/// <item>the audio language is not weighed: the user's trackers decide it;</item>
 /// <item>nothing found: "no_replacement", a message; nothing is deleted.</item>
 /// </list>
 /// What is being played is left for a later run.
@@ -269,7 +269,6 @@ public sealed class StaleReleaseService
     {
         "stale" => 0,
         "no_replacement" => 1,
-        "worse_only" => 2,
         "version_added" => 3,
         "error" => 4,
         "suspect" => 5,
@@ -403,7 +402,7 @@ public sealed class StaleReleaseService
 
             lock (_stateLock)
             {
-                report.Stale = LoadState().Items.Count(i => i.State is "stale" or "no_replacement" or "worse_only" or "watched" or "version_added");
+                report.Stale = LoadState().Items.Count(i => i.State is "stale" or "no_replacement" or "watched" or "version_added");
                 SaveState();
             }
 
@@ -588,7 +587,7 @@ public sealed class StaleReleaseService
     {
         var every = entry.TrackerVerdict is StaleSignals.Unregistered or StaleSignals.Frozen && entry.TrackerFails < StaleSignals.ConfirmingFails
             ? ProbeConfirm
-            : entry.State is "suspect" or "version_added" or "stale" or "no_replacement" or "worse_only"
+            : entry.State is "suspect" or "version_added" or "stale" or "no_replacement"
                 ? ProbeEvery
                 : entry.Origin == "unknown" && entry.BootstrapTries > 0
                     ? ProbeUnknownEvery
@@ -628,7 +627,7 @@ public sealed class StaleReleaseService
             }
         }
 
-        foreach (var (entry, target) in group.Where(x => x.Entry.State is "stale" or "no_replacement" or "worse_only" or "watched"))
+        foreach (var (entry, target) in group.Where(x => x.Entry.State is "stale" or "no_replacement" or "watched"))
         {
             if (replacementsLeft <= 0)
             {
@@ -816,8 +815,7 @@ public sealed class StaleReleaseService
     {
         None,
         Replaced,
-        VersionAdded,
-        WorseOnly
+        VersionAdded
     }
 
     private sealed class Outcome
@@ -850,9 +848,10 @@ public sealed class StaleReleaseService
         var ownKeys = origin?.Topics.Select(t => t.Key).ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>(StringComparer.Ordinal);
         // What the old release was: its page's name says more than the torrent's (often a file name).
         var oldLabels = ReleaseLabels.Parse(origin?.Topics.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.Title))?.Title ?? target.Torrent.Title, target.Torrent.TorrentSize);
-        var oldUkrainian = oldLabels.Ukrainian || ReleaseLabels.Parse(target.Torrent.Title).Ukrainian;
         var staleHashes = StaleHashes();
-        var profile = QualityProfile.Current;
+
+        // A replacement is weighed by its picture only: the audio language is left to the trackers the user chose.
+        var profile = QualityProfile.Current.WithoutLanguage();
 
         // What every candidate must be, before the quality profile: the right title, not something we hold, not a stale
         // torrent itself (the old listing of the very page, a mirror of the dead torrent).
@@ -879,7 +878,6 @@ public sealed class StaleReleaseService
         }
 
         var candidates = new List<Candidate>();
-        var worse = 0;
         foreach (var release in results)
         {
             var sameTopic = ReleaseOrigins.TopicKeyOf(release) is { } key && ownKeys.Contains(key);
@@ -891,16 +889,10 @@ public sealed class StaleReleaseService
             }
 
             var labels = release.Labels ?? ReleaseLabels.Parse(release);
-            if (oldUkrainian && !labels.Ukrainian)
-            {
-                worse++;
-                outcome.Recorder.Reject(release, "worse_no_ukrainian", "стара роздача мала українську озвучку");
-                continue;
-            }
 
             // The release's own new torrent replaces it whatever the profile says (the user chose that release); any
             // other release has to pass the profile.
-            var verdict = profile.Evaluate(release, episode: target.IsSeries, forceUkrainian: oldUkrainian);
+            var verdict = profile.Evaluate(release, episode: target.IsSeries);
             if (!verdict.Accepted && !sameTopic)
             {
                 outcome.Recorder.Reject(release, verdict.Rejection!, verdict.Detail);
@@ -934,11 +926,6 @@ public sealed class StaleReleaseService
             .ToList();
         if (ranked.Count == 0)
         {
-            if (worse > 0)
-            {
-                outcome.Kind = OutcomeKind.WorseOnly;
-            }
-
             return outcome;
         }
 
@@ -1308,13 +1295,6 @@ public sealed class StaleReleaseService
                     $"♻️ Додано версію нижчої якості, бо стара роздача неактуальна: {what}\nСтара: {entry.ReleaseTitle}\nНова: {outcome.Picked?.Title}");
                 return;
 
-            case OutcomeKind.WorseOnly:
-                entry.State = "worse_only";
-                entry.NextCheckUtc = now + RetryStale;
-                entry.Message = "реліз неактуальний; знайдено лише гіршу заміну (без української озвучки)";
-                NotifyOnce(entry, $"⚠️ Реліз неактуальний, знайдено лише гіршу заміну (без української): {what}\n{entry.ReleaseTitle}");
-                return;
-
             default:
                 entry.State = "no_replacement";
                 entry.NextCheckUtc = now + (outcome.Transient ? RetrySoon : RetryStale);
@@ -1618,6 +1598,12 @@ public sealed class StaleReleaseService
                 foreach (var item in _state.Items)
                 {
                     item.Hash = TorrentHash.Normalize(item.Hash);
+
+                    // A state of an earlier build that weighed the audio language: looked for again like any other.
+                    if (item.State == "worse_only")
+                    {
+                        item.State = "no_replacement";
+                    }
                 }
 
                 return _state;

@@ -6,7 +6,7 @@ using Jellyfin.Plugin.Torr2Jelly.Configuration;
 namespace Jellyfin.Plugin.Torr2Jelly.Api;
 
 /// <summary>
-/// Validation of the settings of the quality profile, the switch to Ukrainian audio, the next-episode prewarm and the
+/// Validation of the settings of the quality profile, the preferred audio language, the next-episode prewarm and the
 /// notifications (see <see cref="SettingsMerger"/>): unknown words fall back to the default, numbers are clamped.
 /// </summary>
 internal static class FeatureSettings
@@ -21,6 +21,10 @@ internal static class FeatureSettings
         var defaults = new PluginConfiguration();
 
         config.QualityUkrainianAudio = OneOf(config.QualityUkrainianAudio, defaults.QualityUkrainianAudio, "required", "preferred", "any");
+
+        // An unknown language means none: the language is then not weighed at all.
+        config.PreferredAudioLanguage = Search.AudioLanguages.Normalize(config.PreferredAudioLanguage);
+        config.PreferredAudioMode = OneOf(config.PreferredAudioMode, defaults.PreferredAudioMode, "preferred", "required");
         config.QualityHdrPreference = OneOf(config.QualityHdrPreference, defaults.QualityHdrPreference, "prefer", "avoid", "any");
 
         // An odd number means "up to this": the nearest known step that does not exceed it.
@@ -37,6 +41,7 @@ internal static class FeatureSettings
         }
 
         config.UkrUpgradeMaxPerRun = Math.Clamp(config.UkrUpgradeMaxPerRun, 1, 50);
+        config.AudioUpgradeMaxPerRun = Math.Clamp(config.AudioUpgradeMaxPerRun, 1, 50);
         config.StaleCheckIntervalHours = Math.Clamp(config.StaleCheckIntervalHours, 6, 24 * 30);
         config.StaleSearchesPerRun = Math.Clamp(config.StaleSearchesPerRun, 1, 200);
         config.StaleReplacementsPerRun = Math.Clamp(config.StaleReplacementsPerRun, 0, 20);

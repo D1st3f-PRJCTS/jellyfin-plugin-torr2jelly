@@ -169,6 +169,12 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                     migrated = true;
                 }
 
+                if (config.AudioSettingsVersion < PluginConfiguration.CurrentAudioSettingsVersion)
+                {
+                    MigrateAudioSettings(config);
+                    migrated = true;
+                }
+
                 config.DeduplicateCategories();
                 config.NormalizeTrackerRules();
 
@@ -247,6 +253,27 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             $"Torr2Jelly configuration migrated to version {PluginConfiguration.CurrentConfigVersion} ({(existingInstall ? "existing" : "new")} installation; manage TorrServer settings: {config.ManageTorrServerSettings})");
     }
 
+    /// <summary>
+    /// One-time move from the Ukrainian-only audio settings of releases up to 1.10 to the preferred audio language. Only a
+    /// deliberate "required" becomes Ukrainian, required; the old default ("preferred") and "any" leave the language unset,
+    /// so nothing is weighed by language from now on. The switch to the preferred language keeps its on/off, its limit
+    /// and its notifications.
+    /// </summary>
+    internal static void MigrateAudioSettings(PluginConfiguration config)
+    {
+        if (string.IsNullOrWhiteSpace(config.PreferredAudioLanguage) &&
+            string.Equals(config.QualityUkrainianAudio?.Trim(), "required", StringComparison.OrdinalIgnoreCase))
+        {
+            config.PreferredAudioLanguage = "uk";
+            config.PreferredAudioMode = "required";
+        }
+
+        config.AudioUpgradeEnabled = config.UkrUpgradeEnabled;
+        config.AudioUpgradeMaxPerRun = config.UkrUpgradeMaxPerRun;
+        config.NotifyAudioUpgrade = config.NotifyUkrUpgrade;
+        config.AudioSettingsVersion = PluginConfiguration.CurrentAudioSettingsVersion;
+    }
+
     public void SaveBackupConfig(PluginConfiguration? config)
     {
         if (config == null) return;
@@ -294,6 +321,11 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             if (pc.ConfigVersion < current)
             {
                 pc.ConfigVersion = current;
+            }
+
+            if (pc.AudioSettingsVersion < Configuration.AudioSettingsVersion)
+            {
+                pc.AudioSettingsVersion = Configuration.AudioSettingsVersion;
             }
 
             // The engine settings and the backend mode only change through the Engine API: switching the mode rewrites

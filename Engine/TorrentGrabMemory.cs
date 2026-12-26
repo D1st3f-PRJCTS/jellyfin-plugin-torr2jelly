@@ -66,8 +66,27 @@ public sealed class TorrentGrabMemory
         public string? RejectionFor(string? subject) =>
             Rejection == "file_title_mismatch" && !string.Equals(Subject, subject, StringComparison.OrdinalIgnoreCase) ? null : Rejection;
 
-        /// <summary>A separate audio file that names Ukrainian (see <see cref="ExternalAudio"/>), or null.</summary>
+        /// <summary>Separate audio files whose path names a language (see <see cref="ExternalAudio"/>): language → path.</summary>
+        public Dictionary<string, string>? ExternalAudioFiles { get; set; }
+
+        /// <summary>Records of releases up to 1.10: a separate audio file that names Ukrainian. Read as "uk".</summary>
         public string? ExternalUkrainianFile { get; set; }
+
+        /// <summary>The separate audio file in <paramref name="language"/>, or null.</summary>
+        public string? ExternalFileFor(string? language)
+        {
+            if (string.IsNullOrEmpty(language))
+            {
+                return null;
+            }
+
+            if (ExternalAudioFiles != null && ExternalAudioFiles.TryGetValue(language, out var path))
+            {
+                return path;
+            }
+
+            return language == "uk" && ExternalAudioFiles == null ? ExternalUkrainianFile : null;
+        }
 
         /// <summary>The size of the movie file, for a movie.</summary>
         public long? MainBytes { get; set; }
@@ -192,7 +211,7 @@ public sealed class TorrentGrabMemory
                 AtUtc = Clock(),
                 Rejection = rejection != null && LastingRejections.Contains(rejection) ? rejection : null,
                 Subject = subject,
-                ExternalUkrainianFile = ExternalAudio.UkrainianTrackFile(metadata),
+                ExternalAudioFiles = ExternalAudio.TrackFiles(metadata),
                 MainBytes = mainBytes,
                 Episodes = episodes ? EpisodeSizes(metadata) : null
             };
@@ -358,14 +377,23 @@ internal static class ExternalAudio
         ".mka", ".ac3", ".eac3", ".dts", ".aac", ".flac", ".mp3", ".m4a", ".opus", ".wav", ".thd", ".mlp", ".ogg"
     };
 
-    private static readonly System.Text.RegularExpressions.Regex Ukrainian = new(
-        @"(?<![\p{L}])(?:ukr|ua|ukrainian|укр|українськ\w*)(?![\p{L}])",
-        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(100));
+    // A language's words in a file path ("Ukr", "Українська озвучка.mka").
+    private static readonly Dictionary<string, System.Text.RegularExpressions.Regex> PathPatterns = Search.AudioLanguages.All.ToDictionary(
+        l => l.Code,
+        l => new System.Text.RegularExpressions.Regex(
+            @"(?<![\p{L}])(?:" + string.Join("|", l.NameTokens.Select(System.Text.RegularExpressions.Regex.Escape)) + (l.Code == "uk" ? @"|українськ\w*" : string.Empty) + @")(?![\p{L}])",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+            TimeSpan.FromMilliseconds(100)),
+        StringComparer.Ordinal);
 
-    /// <summary>The first separate audio file of <paramref name="metadata"/> whose path names Ukrainian audio, or null.</summary>
-    public static string? UkrainianTrackFile(TorrentMetadata metadata)
+    /// <summary>The first separate audio file of <paramref name="metadata"/> whose path names <paramref name="language"/>, or null.</summary>
+    public static string? TrackFile(TorrentMetadata metadata, string? language)
     {
+        if (string.IsNullOrEmpty(language) || !PathPatterns.TryGetValue(language, out var pattern))
+        {
+            return null;
+        }
+
         foreach (var file in metadata.Files)
         {
             if (!AudioExtensions.Contains(Path.GetExtension(file.Path)))
@@ -375,7 +403,7 @@ internal static class ExternalAudio
 
             try
             {
-                if (Ukrainian.IsMatch(file.Path))
+                if (pattern.IsMatch(file.Path))
                 {
                     return file.Path;
                 }
@@ -389,5 +417,21 @@ internal static class ExternalAudio
         return null;
     }
 
-    public static string Detail(string path) => $"UKR лише окремим аудіофайлом ({Path.GetExtension(path).ToLowerInvariant()})";
+    /// <summary>For each language some separate audio file names, the first such file (null when there is none).</summary>
+    public static Dictionary<string, string>? TrackFiles(TorrentMetadata metadata)
+    {
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var code in PathPatterns.Keys)
+        {
+            if (TrackFile(metadata, code) is { } path)
+            {
+                found[code] = path;
+            }
+        }
+
+        return found.Count > 0 ? found : null;
+    }
+
+    public static string Detail(string path, string? language) =>
+        $"{Search.AudioLanguages.LabelOf(language)} лише окремим аудіофайлом ({Path.GetExtension(path).ToLowerInvariant()})";
 }

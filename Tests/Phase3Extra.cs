@@ -42,31 +42,31 @@ public static partial class Phase3Tests
 
             var eng = Item(Audio("eng"));
             check(AudioEvidence.StreamAudio(eng).Single() == ("eng", null), "streams: the audio tracks of the item are read through Jellyfin's media source manager");
-            var j = AudioEvidence.Judge(strm, eng, "Show 1080p", false);
-            check(j.Verdict == AudioEvidence.Verdict.NotUkrainian && j.Source == "streams", "streams: only eng is NotUkrainian from 'streams'");
-            j = AudioEvidence.Judge(strm, eng, "Show 1080p UKR", false);
-            check(j.Verdict == AudioEvidence.Verdict.NotUkrainian && j.Source == "streams", "streams: a probed eng track outranks a UKR release name");
-            j = AudioEvidence.Judge(strm, Item(Audio("eng"), Audio("ukr")), null, true);
-            check(j.Verdict == AudioEvidence.Verdict.Ukrainian && j.Source == "streams", "streams: a ukr track is Ukrainian, the mark notwithstanding");
-            j = AudioEvidence.Judge(strm, Item(Audio("und")), "Show 1080p 2xUkr/Eng", false);
-            check(j.Verdict == AudioEvidence.Verdict.Ukrainian && j.Source == "release_name", "streams: only und passes on to the release name");
-            j = AudioEvidence.Judge(strm, Item(Audio("und")), null, false);
+            var j = AudioEvidence.Judge(strm, eng, "Show 1080p", false, "uk");
+            check(j.Verdict == AudioEvidence.Verdict.Lacks && j.Source == "streams", "streams: only eng is NotUkrainian from 'streams'");
+            j = AudioEvidence.Judge(strm, eng, "Show 1080p UKR", false, "uk");
+            check(j.Verdict == AudioEvidence.Verdict.Lacks && j.Source == "streams", "streams: a probed eng track outranks a UKR release name");
+            j = AudioEvidence.Judge(strm, Item(Audio("eng"), Audio("ukr")), null, true, "uk");
+            check(j.Verdict == AudioEvidence.Verdict.Has && j.Source == "streams", "streams: a ukr track is Ukrainian, the mark notwithstanding");
+            j = AudioEvidence.Judge(strm, Item(Audio("und")), "Show 1080p 2xUkr/Eng", false, "uk");
+            check(j.Verdict == AudioEvidence.Verdict.Has && j.Source == "release_name", "streams: only und passes on to the release name");
+            j = AudioEvidence.Judge(strm, Item(Audio("und")), null, false, "uk");
             check(j.Verdict == AudioEvidence.Verdict.Unknown, "streams: only und and no name is Unknown");
-            j = AudioEvidence.Judge(strm, Item(Audio("und")), "Show 1080p", true);
-            check(j.Verdict == AudioEvidence.Verdict.NotUkrainian && j.Source == "release_name", "streams: und, a plain name and the mark is NotUkrainian");
-            j = AudioEvidence.Judge(strm, Item(Audio("und", "Українська")), null, false);
-            check(j.Verdict == AudioEvidence.Verdict.Ukrainian && j.Source == "streams", "streams: the title 'Українська' on an und track is Ukrainian");
-            j = AudioEvidence.Judge(strm, Item(new MediaStream { Type = MediaStreamType.Video, Language = "eng" }, new MediaStream { Type = MediaStreamType.Subtitle, Language = "eng" }), null, false);
+            j = AudioEvidence.Judge(strm, Item(Audio("und")), "Show 1080p", true, "uk");
+            check(j.Verdict == AudioEvidence.Verdict.Lacks && j.Source == "release_name", "streams: und, a plain name and the mark is NotUkrainian");
+            j = AudioEvidence.Judge(strm, Item(Audio("und", "Українська")), null, false, "uk");
+            check(j.Verdict == AudioEvidence.Verdict.Has && j.Source == "streams", "streams: the title 'Українська' on an und track is Ukrainian");
+            j = AudioEvidence.Judge(strm, Item(new MediaStream { Type = MediaStreamType.Video, Language = "eng" }, new MediaStream { Type = MediaStreamType.Subtitle, Language = "eng" }), null, false, "uk");
             check(j.Verdict == AudioEvidence.Verdict.Unknown, "streams: video and subtitle streams say nothing about audio");
-            check(AudioEvidence.Judge(strm, Item(), null, false).Verdict == AudioEvidence.Verdict.Unknown, "streams: an item with no streams is Unknown");
+            check(AudioEvidence.Judge(strm, Item(), null, false, "uk").Verdict == AudioEvidence.Verdict.Unknown, "streams: an item with no streams is Unknown");
 
             var dir = Directory.CreateDirectory(Path.Combine(scratch.Path, "n")).FullName;
             File.WriteAllText(Path.Combine(dir, "E.nfo"), "<episodedetails><fileinfo><streamdetails><audio><language>ukr</language></audio></streamdetails></fileinfo></episodedetails>");
-            j = AudioEvidence.Judge(Path.Combine(dir, "E.strm"), eng, "Show 1080p", true);
-            check(j.Verdict == AudioEvidence.Verdict.Ukrainian && j.Source == "nfo", "streams: the .nfo outranks the streams");
+            j = AudioEvidence.Judge(Path.Combine(dir, "E.strm"), eng, "Show 1080p", true, "uk");
+            check(j.Verdict == AudioEvidence.Verdict.Has && j.Source == "nfo", "streams: the .nfo outranks the streams");
             File.WriteAllText(Path.Combine(dir, "F.nfo"), "<episodedetails><fileinfo><streamdetails><audio><language>eng</language></audio></streamdetails></fileinfo></episodedetails>");
-            j = AudioEvidence.Judge(Path.Combine(dir, "F.strm"), Item(Audio("ukr")), null, false);
-            check(j.Verdict == AudioEvidence.Verdict.NotUkrainian && j.Source == "nfo", "streams: an eng .nfo outranks a ukr stream");
+            j = AudioEvidence.Judge(Path.Combine(dir, "F.strm"), Item(Audio("ukr")), null, false, "uk");
+            check(j.Verdict == AudioEvidence.Verdict.Lacks && j.Source == "nfo", "streams: an eng .nfo outranks a ukr stream");
 
             // Scan: a movie whose probed audio is eng only, with no mark, is a target with evidence 'streams'
             using var f = new SeriesFixture();
@@ -76,14 +76,14 @@ public static partial class Phase3Tests
             var file = Path.Combine(folder, "Probed (2020).strm");
             File.WriteAllText(file, "http://torrserver.test/stream?link=" + Hex('a') + "&index=1&play\n");
             var probed = Item(Audio("eng"));
-            svc.ListLibrary = () => new[] { new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), false, "Probed", "Probed", 2020, file, null, 1, null) };
+            svc.ListLibrary = () => new[] { new AudioUpgradeService.LibraryEntry(Guid.NewGuid(), false, "Probed", "Probed", 2020, file, null, 1, null) };
             svc.FindItem = p => p == file ? probed : null;
-            var targets = svc.Scan(new Dictionary<string, string>());
+            var targets = svc.Scan(new Dictionary<string, string>(), "uk");
             check(targets.Count == 1 && targets[0].Evidence == "streams" && targets[0].Season == null, "upgrade scan: a probed eng-only item with no mark is a target, evidence 'streams'");
             streams[probed.Id] = new List<MediaStream> { Audio("eng"), Audio("ukr") };
-            check(svc.Scan(new Dictionary<string, string>()).Count == 0, "upgrade scan: once a ukr track is probed it is no target");
+            check(svc.Scan(new Dictionary<string, string>(), "uk").Count == 0, "upgrade scan: once a ukr track is probed it is no target");
             streams[probed.Id] = new List<MediaStream>();
-            check(svc.Scan(new Dictionary<string, string>()).Count == 0, "upgrade scan: an unprobed item with no mark is never assumed to lack it");
+            check(svc.Scan(new Dictionary<string, string>(), "uk").Count == 0, "upgrade scan: an unprobed item with no mark is never assumed to lack it");
         }
         finally { BaseItem.MediaSourceManager = previous; }
     }
@@ -95,7 +95,7 @@ public static partial class Phase3Tests
         const string Ukr = "The Quiver 1999 1080p WEB-DL UKR";
 
         // the first version: a release with no Ukrainian audio in its name
-        async Task<(Fixture F, string Folder, string Old, UkrUpgradeService Svc, RecordingChannel Rec, Notifier Notifier)> Stage()
+        async Task<(Fixture F, string Folder, string Old, AudioUpgradeService Svc, RecordingChannel Rec, Notifier Notifier)> Stage()
         {
             var f = new Fixture();
             f.ReleaseTitle = Plain;
@@ -107,8 +107,8 @@ public static partial class Phase3Tests
             await notifier.StartAsync(default);
             var guard = new WatchedStateGuard(DispatchProxy.Create<ILibraryManager, Proxy>(), DispatchProxy.Create<IUserDataManager, Proxy>(), DispatchProxy.Create<MediaBrowser.Controller.Library.IUserManager, Proxy>(), NullLogger<WatchedStateGuard>.Instance);
             var svc = f.NewUpgrade(guard, notifier);
-            svc.ListLibrary = () => new[] { new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Quiver", "The Quiver", 1999, old, "tt0700603", 603, null) };
-            svc.NoteAddedWithoutUkrainian(new[] { old }, Plain);
+            svc.ListLibrary = () => new[] { new AudioUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Quiver", "The Quiver", 1999, old, "tt0700603", 603, null) };
+            svc.NoteAddedWithoutPreferredAudio(new[] { old }, Plain);
             f.UseTorrent(Fixture.Variant()); // what the Ukrainian release will be: another torrent, same single file
             f.ReleaseTitle = Ukr;
             return (f, Path.GetDirectoryName(old)!, old, svc, rec, notifier);
@@ -121,7 +121,7 @@ public static partial class Phase3Tests
             var (f, folder, old, svc, rec, notifier) = await Stage();
             using (f)
             {
-                var guardFresh = (System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>)FreshField().GetValue(typeof(UkrUpgradeService).GetField("_guard", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(svc))!;
+                var guardFresh = (System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>)FreshField().GetValue(typeof(AudioUpgradeService).GetField("_guard", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(svc))!;
                 var report = await svc.RunAsync(true, default);
                 var entry = svc.Status().Single();
                 var strms = Directory.GetFiles(folder, "*.strm");
@@ -129,8 +129,8 @@ public static partial class Phase3Tests
                 check(strms.Length == 2 && File.Exists(old) && strms.Any(p => p != old && Path.GetFileName(p).Contains("UKR")), "movie upgrade: a second .strm named UKR appears, the old one stays");
                 check(entry.Candidates.Count(c => c.Picked) == 1 && entry.Candidates.Single(c => c.Picked).Title == Ukr && entry.LastCandidatesUtc != null, "movie upgrade: the candidates are recorded, the taken one is Picked");
                 check(guardFresh.IsEmpty, "movie upgrade: MarkFresh is not called for a version of a movie that is there");
-                for (var i = 0; i < 200 && !rec.Got.ToArray().Any(g => g.Kind == NotificationKind.UkrVersionAdded); i++) await Task.Delay(10);
-                var note = rec.Got.ToArray().SingleOrDefault(g => g.Kind == NotificationKind.UkrVersionAdded);
+                for (var i = 0; i < 200 && !rec.Got.ToArray().Any(g => g.Kind == NotificationKind.AudioVersionAdded); i++) await Task.Delay(10);
+                var note = rec.Got.ToArray().SingleOrDefault(g => g.Kind == NotificationKind.AudioVersionAdded);
                 check(note != null && note.Text.Contains("The Quiver") && note.Text.Contains(Ukr) && note.Text.Contains("UKR"), "movie upgrade: a UkrVersionAdded notification arrives");
                 await notifier.StopAsync(default);
             }
@@ -144,9 +144,9 @@ public static partial class Phase3Tests
                 f.ReleaseTitle = Plain + " Sub Ukr";
                 await svc.RunAsync(true, default);
                 var entry = svc.Status().Single();
-                check(entry.State == "waiting" && entry.Candidates.Any(c => c.Rejection == "no_ukrainian" && !c.Picked) && entry.Message!.Contains("жодна з українською"), "movie upgrade: a release without UKR audio leaves the movie waiting");
+                check(entry.State == "waiting" && entry.Candidates.Any(c => c.Rejection == "no_preferred_audio" && !c.Picked) && entry.Message!.Contains("жодна з озвучкою бажаною мовою"), "movie upgrade: a release without UKR audio leaves the movie waiting");
                 check(f.Uploads == 1 && Directory.GetFiles(folder, "*.strm").Length == 1, "movie upgrade: nothing is uploaded or written");
-                check(!rec.Got.ToArray().Any(g => g.Kind == NotificationKind.UkrVersionAdded), "movie upgrade: no notification when nothing was added");
+                check(!rec.Got.ToArray().Any(g => g.Kind == NotificationKind.AudioVersionAdded), "movie upgrade: no notification when nothing was added");
                 await notifier.StopAsync(default);
             }
         }

@@ -24,6 +24,7 @@ internal static class SettingsMerger
     private static readonly HashSet<string> ReadOnlyProperties = new(StringComparer.OrdinalIgnoreCase)
     {
         nameof(PluginConfiguration.ConfigVersion),
+        nameof(PluginConfiguration.AudioSettingsVersion),
 
         // The engine and its mode change only through the Engine API: switching the mode rewrites the .strm files.
         nameof(PluginConfiguration.Engine)

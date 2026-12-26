@@ -49,14 +49,14 @@ public static partial class Phase3Tests
         // required UKR
         using (var f = new SeriesFixture())
         {
-            f.Config.QualityUkrainianAudio = "required";
+            f.Config.PreferredAudioLanguage = "uk"; f.Config.PreferredAudioMode = "required";
             await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
             f.Air(2, 3);
             f.Offer("B", "Show S02E01-03 1080p", 2, 1, 3);
             await f.Service.RunAsync(false, null, default);
             var state = f.Service.Status().Single();
-            check(state.Message != null && state.Message.Contains("без української озвучки") && f.Downloads == 0, "series: required UKR with only non-UKR releases says so, and downloads nothing");
-            check(state.Candidates.Any(c => c.Rejection == "no_ukrainian"), "series: the release is a no_ukrainian candidate");
+            check(state.Message != null && state.Message.Contains("без озвучки бажаною мовою") && f.Downloads == 0, "series: required UKR with only non-UKR releases says so, and downloads nothing");
+            check(state.Candidates.Any(c => c.Rejection == "no_preferred_audio"), "series: the release is a no_ukrainian candidate");
         }
 
         // episode size limit from the files
@@ -80,7 +80,7 @@ public static partial class Phase3Tests
 
         // ExplainNoCandidate
         PickRecorder Rec(params string[] codes) { var r = new PickRecorder(); var i = 0; foreach (var c in codes) r.Reject(Rel("r" + i, 0, 1, "u" + i++), c); return r; }
-        check(NewEpisodesService.ExplainNoCandidate(Rec("title_mismatch", "no_ukrainian"))!.Contains("без української озвучки"), "explain: no_ukrainian wins");
+        check(NewEpisodesService.ExplainNoCandidate(Rec("title_mismatch", "no_preferred_audio"))!.Contains("без озвучки бажаною мовою"), "explain: no_ukrainian wins");
         check(NewEpisodesService.ExplainNoCandidate(Rec("too_large", "not_freeleech"))!.Contains("профіль якості"), "explain: profile refusals come before not_freeleech");
         check(NewEpisodesService.ExplainNoCandidate(Rec("not_freeleech"))!.Contains("не freeleech"), "explain: not freeleech");
         check(NewEpisodesService.ExplainNoCandidate(Rec("title_mismatch")) == null && NewEpisodesService.ExplainNoCandidate(new PickRecorder()) == null, "explain: nothing to say for other reasons");
@@ -90,14 +90,14 @@ public static partial class Phase3Tests
     private static void AudioEvidenceTests(Action<bool, string> check)
     {
         using var scratch = new TempDir();
-        var V = AudioEvidence.Verdict.Ukrainian;
-        AudioEvidence.Verdict D(params (string?, string?)[] t) => AudioEvidence.Decide(t);
+        var V = AudioEvidence.Verdict.Has;
+        AudioEvidence.Verdict D(params (string?, string?)[] t) => AudioEvidence.Decide(t, "uk");
         check(D(("ukr", null)) == V && D(("uk", null)) == V && D(("UKR", "x")) == V, "audio: ukr / uk is Ukrainian");
-        check(D(("eng", null)) == AudioEvidence.Verdict.NotUkrainian && D(("eng", null), ("rus", null)) == AudioEvidence.Verdict.NotUkrainian, "audio: only foreign languages is NotUkrainian");
+        check(D(("eng", null)) == AudioEvidence.Verdict.Lacks && D(("eng", null), ("rus", null)) == AudioEvidence.Verdict.Lacks, "audio: only foreign languages is NotUkrainian");
         check(D(("und", null)) == AudioEvidence.Verdict.Unknown && D((null, null)) == AudioEvidence.Verdict.Unknown && D() == AudioEvidence.Verdict.Unknown && D(("", "")) == AudioEvidence.Verdict.Unknown, "audio: only und, or no tracks, is Unknown");
         check(D(("und", "Укр. дубляж")) == V, "audio: a Ukrainian track title wins over language und");
         check(D(("eng", null), ("und", "Дубляж UKR")) == V, "audio: one Ukrainian track among others");
-        check(D(("und", null), ("eng", null)) == AudioEvidence.Verdict.NotUkrainian, "audio: und next to eng is NotUkrainian");
+        check(D(("und", null), ("eng", null)) == AudioEvidence.Verdict.Lacks, "audio: und next to eng is NotUkrainian");
 
         var kodi = "<episodedetails><title>x</title><fileinfo><streamdetails><video><codec>h264</codec></video><audio><language>ukr</language><title>Дубляж</title></audio><audio><language>eng</language></audio></streamdetails></fileinfo></episodedetails>";
         var dir = Directory.CreateDirectory(Path.Combine(scratch.Path, "show")).FullName;
@@ -124,17 +124,17 @@ public static partial class Phase3Tests
         // Judge: nfo > streams > release name; the mark only when nothing else is known
         var strm = Path.Combine(dir, "S01E01.strm");
         var noNfo = Path.Combine(dir, "S01E05.strm");
-        var j = AudioEvidence.Judge(strm, null, "Show 1080p", addedWithoutUkrainian: true);
+        var j = AudioEvidence.Judge(strm, null, "Show 1080p", addedWithoutLanguage: true, "uk");
         check(j.Verdict == V && j.Source == "nfo", "judge: the nfo outranks the release name and the mark");
-        j = AudioEvidence.Judge(Path.Combine(dir, "S01E02.strm"), null, "Show 1080p UKR", false);
-        check(j.Verdict == AudioEvidence.Verdict.NotUkrainian && j.Source == "nfo", "judge: an nfo saying eng outranks a UKR release name");
-        j = AudioEvidence.Judge(noNfo, null, "Show 1080p 2xUkr/Eng", false);
+        j = AudioEvidence.Judge(Path.Combine(dir, "S01E02.strm"), null, "Show 1080p UKR", false, "uk");
+        check(j.Verdict == AudioEvidence.Verdict.Lacks && j.Source == "nfo", "judge: an nfo saying eng outranks a UKR release name");
+        j = AudioEvidence.Judge(noNfo, null, "Show 1080p 2xUkr/Eng", false, "uk");
         check(j.Verdict == V && j.Source == "release_name", "judge: the release name is the last resort");
-        j = AudioEvidence.Judge(noNfo, null, "Show 1080p", true);
-        check(j.Verdict == AudioEvidence.Verdict.NotUkrainian, "judge: the added-without-Ukrainian mark gives NotUkrainian when nothing else is known");
-        j = AudioEvidence.Judge(noNfo, null, "Show 1080p UKR", true);
+        j = AudioEvidence.Judge(noNfo, null, "Show 1080p", true, "uk");
+        check(j.Verdict == AudioEvidence.Verdict.Lacks, "judge: the added-without-Ukrainian mark gives NotUkrainian when nothing else is known");
+        j = AudioEvidence.Judge(noNfo, null, "Show 1080p UKR", true, "uk");
         check(j.Verdict == V, "judge: the mark does not beat a release name saying UKR");
-        j = AudioEvidence.Judge(noNfo, null, null, false);
+        j = AudioEvidence.Judge(noNfo, null, null, false, "uk");
         check(j.Verdict == AudioEvidence.Verdict.Unknown && j.Source == "", "judge: nothing known is Unknown, never 'no Ukrainian'");
         check(AudioEvidence.StreamAudio(null).Count() == 0, "audio: no item, no streams");
     }
@@ -157,7 +157,7 @@ public static partial class Phase3Tests
             var svc = f.NewUpgrade();
             string MovieDir(string name) => Directory.CreateDirectory(Path.Combine(f.Config.MediaRootPath, "movies", name)).FullName;
             string Strm(string dir, string file, char hash) { var p = Path.Combine(dir, file); File.WriteAllText(p, "http://torrserver.test/stream?link=" + Hex(hash) + "&index=1&play\n"); return p; }
-            UkrUpgradeService.LibraryEntry Entry(string dir, string name) => new(Guid.NewGuid(), false, name, name, 2020, Path.Combine(dir, Path.GetFileName(dir) + ".strm"), null, 1, null);
+            AudioUpgradeService.LibraryEntry Entry(string dir, string name) => new(Guid.NewGuid(), false, name, name, 2020, Path.Combine(dir, Path.GetFileName(dir) + ".strm"), null, 1, null);
 
             var single = MovieDir("Single (2020)"); var s1 = Strm(single, "Single (2020).strm", 'a');
             var withUkr = MovieDir("WithUkr (2020)"); var w1 = Strm(withUkr, "WithUkr (2020).strm", 'b'); Strm(withUkr, "WithUkr (2020) - UKR.strm", 'c');
@@ -165,15 +165,15 @@ public static partial class Phase3Tests
             var bothNoted = MovieDir("Both (2020)"); var b1 = Strm(bothNoted, "Both (2020).strm", 'f'); var b2 = Strm(bothNoted, "Both (2020) - B.strm", '1');
             var unprobed = MovieDir("Unprobed (2020)"); Strm(unprobed, "Unprobed (2020).strm", '2');
             svc.ListLibrary = () => new[] { Entry(single, "Single"), Entry(withUkr, "WithUkr"), Entry(withUnknown, "WithUnknown"), Entry(bothNoted, "Both"), Entry(unprobed, "Unprobed") };
-            svc.NoteAddedWithoutUkrainian(new[] { s1, w1, u1, b1, b2 }, "Film 1080p");
+            svc.NoteAddedWithoutPreferredAudio(new[] { s1, w1, u1, b1, b2 }, "Film 1080p");
             var titles = new Dictionary<string, string> { [Hex('c')] = "Film 2xUkr/Eng 1080p" };
-            var targets = svc.Scan(titles);
+            var targets = svc.Scan(titles, "uk");
             var keys = targets.Select(t => Path.GetFileName(t.Key)).OrderBy(k => k).ToList();
             check(keys.SequenceEqual(new[] { "Both (2020)", "Single (2020)" }), "upgrade scan: a movie whose only version is marked is a target; a UKR second version, an unknown one, an unprobed file all exclude it");
             check(targets.All(t => t.Season == null && t.Evidence == "release_name"), "upgrade scan: movie targets carry the evidence");
             titles[Hex('c')] = "Film 1080p";
             titles[Hex('e')] = "Film 1080p UKR";
-            check(!svc.Scan(titles).Any(t => t.Key.EndsWith("WithUnknown (2020)")), "upgrade scan: a UKR torrent title on the other version keeps it out");
+            check(!svc.Scan(titles, "uk").Any(t => t.Key.EndsWith("WithUnknown (2020)")), "upgrade scan: a UKR torrent title on the other version keeps it out");
         }
 
         // ---- Scan: series seasons
@@ -182,11 +182,11 @@ public static partial class Phase3Tests
             var svc = f.NewUpgrade();
             await f.Have("A", "Show S02E01-02 1080p", 2, 1, 2);
             await f.Have("B", "Show S01E01-02 1080p UKR", 1, 1, 2);
-            svc.ListLibrary = () => new[] { new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), true, "Show", "Show", 2024, f.SeriesDir, null, 4242, 77) };
+            svc.ListLibrary = () => new[] { new AudioUpgradeService.LibraryEntry(Guid.NewGuid(), true, "Show", "Show", 2024, f.SeriesDir, null, 4242, 77) };
             var all = f.Strm();
-            svc.NoteAddedWithoutUkrainian(all.Where(kv => kv.Key.Contains("S02")).Select(kv => Path.Combine(f.SeriesDir, kv.Key)), "Show S02E01-02 1080p");
+            svc.NoteAddedWithoutPreferredAudio(all.Where(kv => kv.Key.Contains("S02")).Select(kv => Path.Combine(f.SeriesDir, kv.Key)), "Show S02E01-02 1080p");
             var titles = f.Server.ToDictionary(kv => kv.Key, kv => kv.Value.Title);
-            var targets = svc.Scan(titles);
+            var targets = svc.Scan(titles, "uk");
             check(targets.Count == 1 && targets[0].Key == f.SeriesDir + "|S02" && targets[0].Season == 2 && targets[0].Episodes.SequenceEqual(new[] { (2, 1), (2, 2) }), "upgrade scan: the season's episodes without UKR are one target 'dir|S02'");
         }
 
@@ -216,8 +216,8 @@ public static partial class Phase3Tests
             var oldFiles = f.Strm().Keys.OrderBy(k => k).ToList();
             f.Air(2, withNew ? 3 : 2);
             var ukrHash = f.Offer("U", withNew ? "Show S02E01-03 1080p UKR" : "Show S02E01-02 1080p UKR", 2, 1, withNew ? 3 : 2);
-            svc.ListLibrary = () => new[] { new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), true, "Show", "Show", 2024, f.SeriesDir, null, 4242, 77) };
-            svc.NoteAddedWithoutUkrainian(oldFiles.Select(k => Path.Combine(f.SeriesDir, k)), "Show S02E01-02 1080p");
+            svc.ListLibrary = () => new[] { new AudioUpgradeService.LibraryEntry(Guid.NewGuid(), true, "Show", "Show", 2024, f.SeriesDir, null, 4242, 77) };
+            svc.NoteAddedWithoutPreferredAudio(oldFiles.Select(k => Path.Combine(f.SeriesDir, k)), "Show S02E01-02 1080p");
 
             var report = await svc.RunAsync(true, default);
             var tag = withNew ? "(pack brings a new episode)" : "(pack covers existing episodes)";
@@ -268,11 +268,11 @@ public static partial class Phase3Tests
             var svc = f.NewUpgrade();
             await f.Have("A", "Show S02E01-02 1080p", 2, 1, 2);
             f.Offer("N", "Show S02E01-02 720p", 2, 1, 2);
-            svc.ListLibrary = () => new[] { new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), true, "Show", "Show", 2024, f.SeriesDir, null, 4242, 77) };
-            svc.NoteAddedWithoutUkrainian(f.Strm().Keys.Select(k => Path.Combine(f.SeriesDir, k)), null);
+            svc.ListLibrary = () => new[] { new AudioUpgradeService.LibraryEntry(Guid.NewGuid(), true, "Show", "Show", 2024, f.SeriesDir, null, 4242, 77) };
+            svc.NoteAddedWithoutPreferredAudio(f.Strm().Keys.Select(k => Path.Combine(f.SeriesDir, k)), null);
             await svc.RunAsync(true, default);
             var e = svc.Status().Single();
-            check(e.State == "waiting" && e.NextCheckUtc == f.Now.AddHours(24) && e.Candidates.Any(c => c.Rejection == "no_ukrainian") && e.Message!.Contains("жодна з українською"), "upgrade run: without a UKR release the item waits a day and says why");
+            check(e.State == "waiting" && e.NextCheckUtc == f.Now.AddHours(24) && e.Candidates.Any(c => c.Rejection == "no_preferred_audio") && e.Message!.Contains("жодна з озвучкою бажаною мовою"), "upgrade run: without a UKR release the item waits a day and says why");
         }
     }
 
@@ -333,7 +333,7 @@ public static partial class Phase3Tests
         check(Wanted(N) && Wanted(Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.NotificationKind.Test), "notify: configured, defaults want everything");
         c.NotifyNewEpisodes = false; check(!Wanted(N) && Wanted(Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.NotificationKind.PlaceholderFilled), "notify: the new-episodes switch");
         c.NotifyPlaceholderFilled = false; check(!Wanted(Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.NotificationKind.PlaceholderFilled), "notify: the placeholder switch");
-        c.NotifyUkrUpgrade = false; check(!Wanted(Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.NotificationKind.UkrVersionAdded), "notify: the UKR upgrade switch");
+        c.NotifyAudioUpgrade = false; check(!Wanted(Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.NotificationKind.AudioVersionAdded), "notify: the UKR upgrade switch");
         c.NotifyRequests = false;
         check(new[] { Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.NotificationKind.RequestReady, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.NotificationKind.RequestNotFound, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.NotificationKind.NewRequest }.All(k => !Wanted(k)), "notify: the requests switch covers all three request kinds");
         c.NotifyFailures = false;

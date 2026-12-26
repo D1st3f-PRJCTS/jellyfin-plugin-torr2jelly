@@ -36,6 +36,15 @@ public class PluginConfiguration : BasePluginConfiguration
     // Configuration layout version (0 = written by a release that had no migrations). Managed by the plugin only.
     public int ConfigVersion { get; set; } = 0;
 
+    /// <summary>
+    /// Version of the audio-language settings: 0 = the Ukrainian-only ones of releases up to 1.10
+    /// (<see cref="QualityUkrainianAudio"/>, <c>UkrUpgrade*</c>), migrated once to <see cref="PreferredAudioLanguage"/>
+    /// and <c>AudioUpgrade*</c>. Managed by the plugin only.
+    /// </summary>
+    public const int CurrentAudioSettingsVersion = 1;
+
+    public int AudioSettingsVersion { get; set; } = 0;
+
     // TorrServer Settings
     public string ExternalTorrServerUrl { get; set; } = "http://torrserver:8090";
     public string TorrServerStreamUrl { get; set; } = "http://torrserver:8090"; // URL written into .strm files for playback
@@ -156,9 +165,18 @@ public class PluginConfiguration : BasePluginConfiguration
     public List<string> AutoEpisodesDisabledSeries { get; set; } = new();
 
     // Quality profile (Engine/QualityProfile.cs): how the automatic picks (new episodes, placeholder movies, "Trending
-    // now" Add, the switch to Ukrainian audio) choose between releases. Manual adds are never filtered by it.
+    // now" Add, the switch to the preferred audio language) choose between releases. Manual adds are never filtered by it.
 
-    /// <summary>Ukrainian audio: "required" (other releases are refused), "preferred" (ranked first) or "any".</summary>
+    /// <summary>
+    /// The audio language the automatic picks look for (ISO 639-1: "uk", "en", "pl"...), or empty (the default): the
+    /// language is not weighed at all, which suits trackers that carry one language anyway.
+    /// </summary>
+    public string PreferredAudioLanguage { get; set; } = string.Empty;
+
+    /// <summary>"preferred" (releases with the language are ranked first) or "required" (others are refused).</summary>
+    public string PreferredAudioMode { get; set; } = "preferred";
+
+    /// <summary>Releases up to 1.10: Ukrainian audio "required", "preferred" or "any". Read once by the migration, then unused.</summary>
     public string QualityUkrainianAudio { get; set; } = "preferred";
 
     /// <summary>Highest resolution taken (720, 1080, 2160...); 0 = no limit. A release that does not say is allowed.</summary>
@@ -177,10 +195,17 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public int QualityMaxEpisodeSizeMb { get; set; } = 0;
 
-    // Ukrainian audio (Engine/UkrUpgradeService.cs): items known to lack it get a Ukrainian version once one appears.
+    // The preferred audio language (Engine/AudioUpgradeService.cs): items known to lack it get a version in it once
+    // one appears. Works only while PreferredAudioLanguage is set.
+    public bool AudioUpgradeEnabled { get; set; } = true;
+
+    /// <summary>Movies and seasons searched per run of the preferred-audio task.</summary>
+    public int AudioUpgradeMaxPerRun { get; set; } = 5;
+
+    /// <summary>Releases up to 1.10 (read once by the migration, then unused).</summary>
     public bool UkrUpgradeEnabled { get; set; } = true;
 
-    /// <summary>Movies and seasons searched per run of the Ukrainian-audio task.</summary>
+    /// <summary>Releases up to 1.10 (read once by the migration, then unused).</summary>
     public int UkrUpgradeMaxPerRun { get; set; } = 5;
 
     // Stale releases (Engine/StaleReleaseService.cs): a torrent the tracker replaced (a new .torrent in the same topic,
@@ -211,6 +236,9 @@ public class PluginConfiguration : BasePluginConfiguration
     public string TelegramChatId { get; set; } = string.Empty;
     public bool NotifyNewEpisodes { get; set; } = true;
     public bool NotifyPlaceholderFilled { get; set; } = true;
+    public bool NotifyAudioUpgrade { get; set; } = true;
+
+    /// <summary>Releases up to 1.10 (read once by the migration, then unused).</summary>
     public bool NotifyUkrUpgrade { get; set; } = true;
     public bool NotifyStaleReleases { get; set; } = true;
     public bool NotifyRequests { get; set; } = true;

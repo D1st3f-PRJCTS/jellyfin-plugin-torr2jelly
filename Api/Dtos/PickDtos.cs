@@ -9,11 +9,25 @@ namespace Jellyfin.Plugin.Torr2Jelly.Api.Dtos;
 /// </summary>
 public sealed class ReleaseLabelsDto
 {
-    /// <summary>The name lists Ukrainian among the audio tracks (not only among the subtitles).</summary>
-    public bool Ukrainian { get; set; }
+    /// <summary>The audio languages the name lists (ISO 639-1, in the name's order; see <c>Search.AudioLanguages</c>).</summary>
+    public List<string> AudioLanguages { get; set; } = new();
 
-    /// <summary>The name lists Ukrainian subtitles.</summary>
-    public bool UkrainianSubtitles { get; set; }
+    /// <summary>The subtitle languages the name lists (ISO 639-1, in the name's order).</summary>
+    public List<string> SubtitleLanguages { get; set; } = new();
+
+    /// <summary>Whether the name lists <paramref name="code"/> among the audio languages.</summary>
+    public bool HasAudio(string? code) => !string.IsNullOrEmpty(code) && AudioLanguages.Contains(code, StringComparer.Ordinal);
+
+    /// <summary>Whether the name lists <paramref name="code"/> among the subtitle languages.</summary>
+    public bool HasSubtitles(string? code) => !string.IsNullOrEmpty(code) && SubtitleLanguages.Contains(code, StringComparer.Ordinal);
+
+    /// <summary>Kept for clients of an earlier release: Ukrainian among <see cref="AudioLanguages"/>. To be removed.</summary>
+    [Obsolete("Use AudioLanguages.")]
+    public bool Ukrainian => HasAudio("uk");
+
+    /// <summary>Kept for clients of an earlier release: Ukrainian among <see cref="SubtitleLanguages"/>. To be removed.</summary>
+    [Obsolete("Use SubtitleLanguages.")]
+    public bool UkrainianSubtitles => HasSubtitles("uk");
 
     /// <summary>"2160p", "1440p", "1080p", "720p", "576p", "480p", or null when the name does not say.</summary>
     public string? Resolution { get; set; }

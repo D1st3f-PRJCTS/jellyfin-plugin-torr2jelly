@@ -103,7 +103,10 @@ public class Torr2JellyUserApiController : ControllerBase
         {
             IsAdmin = isAdmin,
             CanSearch = isAdmin || config.AllowNonAdminSearch,
-            CanAdd = isAdmin || config.AllowNonAdminAdd
+            CanAdd = isAdmin || config.AllowNonAdminAdd,
+
+            // The preferred audio language (ISO 639-1), or empty: the search page labels that language only. Not secret.
+            PreferredAudioLanguage = Jellyfin.Plugin.Torr2Jelly.Search.AudioLanguages.Normalize(config.PreferredAudioLanguage)
         });
     }
 

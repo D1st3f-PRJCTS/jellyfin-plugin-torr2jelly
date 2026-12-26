@@ -14,8 +14,8 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 
-/// <summary>A movie, or the episodes of one season, known to have no Ukrainian audio, and the search for a version that has.</summary>
-public sealed class UkrWaitDto
+/// <summary>A movie, or the episodes of one season, known to lack the preferred audio language, and the search for a version that has it.</summary>
+public sealed class AudioWaitDto
 {
     /// <summary>Server path (the movie folder, or "series folder|S02"); blanked by the API.</summary>
     public string Key { get; set; } = string.Empty;
@@ -29,23 +29,26 @@ public sealed class UkrWaitDto
     public string Name { get; set; } = string.Empty;
     public int? Season { get; set; }
 
-    /// <summary>The episodes without Ukrainian audio ("S02E03"), for a season.</summary>
+    /// <summary>The episodes without the preferred audio language ("S02E03"), for a season.</summary>
     public List<string> Episodes { get; set; } = new();
 
-    /// <summary>How the missing Ukrainian audio is known: "nfo", "streams" or "release_name".</summary>
+    /// <summary>How the missing language is known: "nfo", "streams" or "release_name".</summary>
     public string Evidence { get; set; } = string.Empty;
 
     /// <summary>
-    /// waiting | added | attention | error. "attention": a Ukrainian version was added, but the item still has no
-    /// Ukrainian audio (e.g. it came as a separate audio file); it is not searched again on its own.
+    /// waiting | added | attention | error. "attention": a version in the language was added, but the item still lacks
+    /// it (e.g. it came as a separate audio file); it is not searched again on its own.
     /// </summary>
     public string State { get; set; } = "waiting";
 
-    /// <summary>The info-hash of the Ukrainian version added last.</summary>
+    /// <summary>The info-hash of the version in the language added last.</summary>
     public string? AddedHash { get; set; }
 
-    /// <summary>Torrents that were added as Ukrainian versions and brought no Ukrainian audio: never taken again.</summary>
+    /// <summary>Torrents that were added for the language and did not bring it: never taken again.</summary>
     public List<string> FailedHashes { get; set; } = new();
+
+    /// <summary>The preferred audio language this entry is about (ISO 639-1).</summary>
+    public string Language { get; set; } = string.Empty;
 
     public string? Message { get; set; }
     public string? ReleaseTitle { get; set; }
@@ -58,7 +61,7 @@ public sealed class UkrWaitDto
     public DateTime? LastCandidatesUtc { get; set; }
 }
 
-public sealed class UkrRunReport
+public sealed class AudioRunReport
 {
     public int Waiting { get; set; }
     public int Searched { get; set; }
@@ -67,19 +70,21 @@ public sealed class UkrRunReport
 }
 
 /// <summary>
-/// Gives movies and episodes that are known to lack Ukrainian audio a Ukrainian version as soon as a release with one
-/// appears. "Known" means: their .nfo or Jellyfin's streams list audio tracks and none is Ukrainian, or the plugin
-/// itself took them from a release whose name named no Ukrainian audio (see <see cref="NoteAddedWithoutUkrainian"/>).
+/// Gives movies and episodes that are known to lack the preferred audio language
+/// (<see cref="PluginConfiguration.PreferredAudioLanguage"/>) a version in it as soon as a release with it appears; does
+/// nothing while no language is preferred. "Known" means: their .nfo or Jellyfin's streams list audio tracks and none
+/// is in the language, or the plugin itself took them from a release whose name did not name it (see
+/// <see cref="NoteAddedWithoutPreferredAudio"/>).
 /// A file nobody probed is never assumed to lack it.
 ///
-/// The Ukrainian release is added next to what is there, as one more version (Jellyfin groups versions under the
+/// The release in the language is added next to what is there, as one more version (Jellyfin groups versions under the
 /// item); the old version is never removed. Identity is checked exactly like every automatic pick (ids, or the exact
 /// title; the movie's single file; the season's episodes in the torrent's files), then the quality profile with
-/// Ukrainian audio required. Files of items that were not in the library before (episodes a season pack brings along)
+/// the language required. Files of items that were not in the library before (episodes a season pack brings along)
 /// are registered with <see cref="WatchedStateGuard.MarkFresh"/>; a version of an item that is there keeps its
 /// watched state, which is the user's own.
 /// </summary>
-public sealed class UkrUpgradeService
+public sealed class AudioUpgradeService
 {
     private const int MaxCandidates = 5;
     private const int MaxNotes = 5000;
@@ -96,17 +101,20 @@ public sealed class UkrUpgradeService
     private readonly TorrentLinkResolver _links;
     private readonly IHttpClientFactory _factory;
     private readonly ILibraryManager _library;
-    private readonly ILogger<UkrUpgradeService> _logger;
+    private readonly ILogger<AudioUpgradeService> _logger;
     private readonly WatchedStateGuard? _guard;
     private readonly Notifier? _notifier;
     private readonly TorrentGrabMemory? _grabs;
     private readonly UserPlayState? _plays;
     private readonly string _statePath;
+
+    // The state of releases up to 1.10, which only knew Ukrainian: read when there is no state of its own yet.
+    private readonly string _legacyStatePath;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _stateLock = new();
     private StateFile? _state;
 
-    public UkrUpgradeService(
+    public AudioUpgradeService(
         StrmEngine engine,
         TorrentSearchService search,
         TorrClientService torr,
@@ -114,7 +122,7 @@ public sealed class UkrUpgradeService
         IHttpClientFactory factory,
         ILibraryManager library,
         IApplicationPaths paths,
-        ILogger<UkrUpgradeService> logger,
+        ILogger<AudioUpgradeService> logger,
         WatchedStateGuard? guard = null,
         Notifier? notifier = null,
         TorrentGrabMemory? grabs = null,
@@ -132,7 +140,8 @@ public sealed class UkrUpgradeService
         _notifier = notifier;
         _grabs = grabs;
         _plays = users != null && userData != null ? new UserPlayState(users, userData) : null;
-        _statePath = Path.Combine(paths.DataPath, "torr2jelly-ukr.json");
+        _statePath = Path.Combine(paths.DataPath, "torr2jelly-audio.json");
+        _legacyStatePath = Path.Combine(paths.DataPath, "torr2jelly-ukr.json");
     }
 
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
@@ -159,13 +168,30 @@ public sealed class UkrUpgradeService
 
     internal sealed record LibraryEntry(Guid ItemId, bool IsSeries, string Name, string? OriginalTitle, int? Year, string Path, string? Imdb, int? Tmdb, int? Tvdb);
 
+    /// <summary>
+    /// What was found for each language (ISO 639-1): a file lacking Ukrainian may well have English, so a language's
+    /// items and notes are its own, and kept when another language is preferred for a while.
+    /// </summary>
     private sealed class StateFile
     {
-        public List<UkrWaitDto> Items { get; set; } = new();
+        public Dictionary<string, LanguageState> Languages { get; set; } = new(StringComparer.Ordinal);
+
+        // The single list of releases up to 1.10 (Ukrainian), read once into Languages: under Language when the file names
+        // one (a build that kept one language at a time), otherwise under "uk".
+        public string? Language { get; set; }
+
+        public List<AudioWaitDto>? Items { get; set; }
+
+        public List<Note>? Notes { get; set; }
+    }
+
+    private sealed class LanguageState
+    {
+        public List<AudioWaitDto> Items { get; set; } = new();
         public List<Note> Notes { get; set; } = new();
     }
 
-    /// <summary>A file the plugin took from a release whose name named no Ukrainian audio.</summary>
+    /// <summary>A file the plugin took from a release whose name did not name the preferred audio language.</summary>
     private sealed class Note
     {
         public string Path { get; set; } = string.Empty;
@@ -178,16 +204,22 @@ public sealed class UkrUpgradeService
     // ------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Remembers that the plugin took <paramref name="strmPaths"/> from a release without Ukrainian audio in its name,
+    /// Remembers that the plugin took <paramref name="strmPaths"/> from a release whose name did not name the preferred audio language,
     /// so they count as lacking it until a probe tells otherwise. Called by the automatic picks.
     /// </summary>
-    public void NoteAddedWithoutUkrainian(IEnumerable<string> strmPaths, string? releaseTitle)
+    public void NoteAddedWithoutPreferredAudio(IEnumerable<string> strmPaths, string? releaseTitle)
     {
+        var language = Language();
+        if (language.Length == 0)
+        {
+            return;
+        }
+
         try
         {
             lock (_stateLock)
             {
-                var state = LoadState();
+                var state = StateFor(language);
                 var now = Clock();
                 foreach (var path in strmPaths.Where(p => !string.IsNullOrWhiteSpace(p)).Select(System.IO.Path.GetFullPath))
                 {
@@ -205,13 +237,13 @@ public sealed class UkrUpgradeService
         }
         catch (Exception ex)
         {
-            _logger.LogDebug(ex, "Could not note files added without Ukrainian audio");
+            _logger.LogDebug(ex, "Could not note files added without the preferred audio language");
         }
     }
 
     /// <summary>
     /// Sends a movie (or the season <paramref name="season"/> of a series) that needs attention back to the search: it
-    /// is due at the next run. The torrents that brought no Ukrainian audio stay refused. Returns how many entries
+    /// is due at the next run. The torrents that did not bring the language stay refused. Returns how many entries
     /// were reset (0: nothing of the kind for this item).
     /// </summary>
     public int Reset(Guid itemId, int? season)
@@ -219,7 +251,13 @@ public sealed class UkrUpgradeService
         lock (_stateLock)
         {
             var reset = 0;
-            foreach (var entry in LoadState().Items.Where(i => i.ItemId == itemId && (season == null || i.Season == season) && i.State is "attention" or "error"))
+            var language = Language();
+            if (language.Length == 0)
+            {
+                return 0;
+            }
+
+            foreach (var entry in StateFor(language).Items.Where(i => i.ItemId == itemId && (season == null || i.Season == season) && i.State is "attention" or "error"))
             {
                 entry.State = "waiting";
                 entry.AddedHash = null;
@@ -237,15 +275,24 @@ public sealed class UkrUpgradeService
         }
     }
 
-    /// <summary>What is waiting for a Ukrainian version (and what got one lately), the ones still waiting first.</summary>
-    public List<UkrWaitDto> Status()
+    /// <summary>
+    /// What is waiting for a version in the preferred language (and what got one lately), the ones still waiting first.
+    /// Empty while no language is preferred.
+    /// </summary>
+    public List<AudioWaitDto> Status()
     {
         lock (_stateLock)
         {
             var now = Clock();
-            return LoadState().Items
+            var language = Language();
+            if (language.Length == 0)
+            {
+                return new List<AudioWaitDto>();
+            }
+
+            return StateFor(language).Items
                 .Where(i => i.State != "added" || now - (i.AddedUtc ?? now) < KeepAdded)
-                .Select(i => JsonSerializer.Deserialize<UkrWaitDto>(JsonSerializer.Serialize(i))!)
+                .Select(i => JsonSerializer.Deserialize<AudioWaitDto>(JsonSerializer.Serialize(i))!)
                 .OrderByDescending(i => i.State == "waiting")
                 .ThenByDescending(i => i.AddedUtc ?? DateTime.MinValue)
                 .ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
@@ -254,55 +301,63 @@ public sealed class UkrUpgradeService
     }
 
     /// <summary>
-    /// Finds what lacks Ukrainian audio, then searches for the items that are due (at most
-    /// <see cref="PluginConfiguration.UkrUpgradeMaxPerRun"/>); <paramref name="force"/> ignores the schedule.
+    /// Finds what lacks the preferred audio language, then searches for the items that are due (at most
+    /// <see cref="PluginConfiguration.AudioUpgradeMaxPerRun"/>); <paramref name="force"/> ignores the schedule. Nothing at all
+    /// while no language is preferred.
     /// </summary>
-    public async Task<UkrRunReport> RunAsync(bool force, CancellationToken ct, IProgress<double>? progress = null)
+    public async Task<AudioRunReport> RunAsync(bool force, CancellationToken ct, IProgress<double>? progress = null)
     {
-        var report = new UkrRunReport();
+        var report = new AudioRunReport();
         await _gate.WaitAsync(ct);
         try
         {
             var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+            var language = Language(config);
+            if (language.Length == 0)
+            {
+                _logger.LogDebug("Preferred-audio check skipped: no audio language is preferred");
+                return report;
+            }
+
             using var budget = GrabBudget.Begin(MaxGrabsPerRun);
             var torrents = await _torr.ListTorrentsAsync(ct);
             if (torrents == null)
             {
-                _logger.LogInformation("Ukrainian-audio check skipped: TorrServer is not reachable");
+                _logger.LogInformation("Preferred-audio check skipped: TorrServer is not reachable");
                 return report;
             }
 
             var titles = torrents.Where(t => TorrentHash.IsValid(t.Hash))
                 .GroupBy(t => TorrentHash.Normalize(t.Hash))
                 .ToDictionary(g => g.Key, g => g.First().Title, StringComparer.OrdinalIgnoreCase);
-            var found = Scan(titles);
+            var found = Scan(titles, language);
             var now = Clock();
-            List<(UkrWaitDto Entry, Target Target)> due;
+            List<(AudioWaitDto Entry, Target Target)> due;
             lock (_stateLock)
             {
-                var state = LoadState();
+                var state = StateFor(language);
                 var byKey = found.GroupBy(t => t.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-                // Gone (got Ukrainian audio, deleted): forgotten. An item a version was added to is kept: should it lack
-                // Ukrainian audio again later (the version turned out to have none), it must not get yet another one.
+                // Gone (got the language, deleted): forgotten. An item a version was added to is kept: should it lack the
+                // language again later (the version turned out not to have it), it must not get yet another one.
                 state.Items.RemoveAll(i => !byKey.ContainsKey(i.Key) && (i.State is not ("added" or "attention") || !Directory.Exists(i.Key.Split('|')[0])));
                 foreach (var target in found)
                 {
                     var entry = state.Items.FirstOrDefault(i => i.Key == target.Key);
                     if (entry == null)
                     {
-                        entry = new UkrWaitDto { Key = target.Key, SinceUtc = now };
+                        entry = new AudioWaitDto { Key = target.Key, SinceUtc = now };
                         state.Items.Add(entry);
                     }
 
                     if (entry.State == "added")
                     {
-                        if (entry.AddedHash != null && target.NotUkrainianHashes.Contains(entry.AddedHash))
+                        if (entry.AddedHash != null && target.LackingHashes.Contains(entry.AddedHash))
                         {
-                            // The version added for its Ukrainian audio turned out to have none (a separate audio file, a
+                            // The version added for the language turned out not to have it (a separate audio file, a
                             // name that promised more): adding yet another one on its own is not worth the guess.
                             entry.State = "attention";
-                            entry.Message = "додана версія не має української доріжки (можливо, озвучка окремим файлом); потрібна ручна перевірка";
+                            entry.Message = $"додана версія не має доріжки мовою «{AudioLanguages.NameOf(language)}» (можливо, озвучка окремим файлом); потрібна ручна перевірка";
                             entry.NextCheckUtc = null;
                             if (!entry.FailedHashes.Contains(entry.AddedHash, StringComparer.OrdinalIgnoreCase))
                             {
@@ -311,7 +366,7 @@ public sealed class UkrUpgradeService
                         }
                         else
                         {
-                            // Still without Ukrainian audio for episodes the added pack did not have.
+                            // Still without the language for episodes the added pack did not have.
                             entry.State = "waiting";
                         }
                     }
@@ -322,6 +377,7 @@ public sealed class UkrUpgradeService
                     entry.Season = target.Season;
                     entry.Episodes = target.Episodes.Select(e => $"S{e.Season:D2}E{e.Episode:D2}").ToList();
                     entry.Evidence = target.Evidence;
+                    entry.Language = language;
                 }
 
                 // Old notes of files that are gone are dropped.
@@ -329,7 +385,7 @@ public sealed class UkrUpgradeService
                 due = state.Items
                     .Where(i => i.State is not ("added" or "attention") && byKey.ContainsKey(i.Key) && (force || i.NextCheckUtc == null || i.NextCheckUtc <= now))
                     .OrderBy(i => i.NextCheckUtc ?? DateTime.MinValue)
-                    .Take(Math.Max(1, config.UkrUpgradeMaxPerRun))
+                    .Take(Math.Max(1, config.AudioUpgradeMaxPerRun))
                     .Select(i => (i, byKey[i.Key]))
                     .ToList();
                 report.Waiting = state.Items.Count(i => i.State == "waiting");
@@ -351,7 +407,7 @@ public sealed class UkrUpgradeService
                 catch (Exception ex)
                 {
                     // Type names only: tracker links carry keys.
-                    _logger.LogWarning("Ukrainian-audio search for '{Name}' failed ({Type})", entry.Name, ex.GetType().Name);
+                    _logger.LogWarning("Preferred-audio search for '{Name}' failed ({Type})", entry.Name, ex.GetType().Name);
                     entry.State = "error";
                     entry.Message = "помилка пошуку, див. журнал Jellyfin";
                     entry.NextCheckUtc = Clock() + RetryError;
@@ -381,23 +437,23 @@ public sealed class UkrUpgradeService
     }
 
     // ------------------------------------------------------------------------------------------------------------
-    // Finding what lacks Ukrainian audio
+    // Finding what lacks the preferred audio language
     // ------------------------------------------------------------------------------------------------------------
 
-    /// <param name="NotUkrainianHashes">The torrents of the versions known to have no Ukrainian audio.</param>
-    internal sealed record Target(string Key, LibraryEntry Library, string Folder, int? Season, IReadOnlyList<(int Season, int Episode)> Episodes, string Evidence, IReadOnlySet<string> NotUkrainianHashes);
+    /// <param name="LackingHashes">The torrents of the versions known to lack the language.</param>
+    internal sealed record Target(string Key, LibraryEntry Library, string Folder, int? Season, IReadOnlyList<(int Season, int Episode)> Episodes, string Evidence, IReadOnlySet<string> LackingHashes);
 
     /// <summary>
-    /// The movies (by folder) and seasons whose every version is known to lack Ukrainian audio. A version that is
-    /// unknown (never probed, name says nothing) keeps its movie or episode out: it may well be Ukrainian.
+    /// The movies (by folder) and seasons whose every version is known to lack <paramref name="language"/>. A version that
+    /// is unknown (never probed, name says nothing) keeps its movie or episode out: it may well have it.
     /// </summary>
-    internal List<Target> Scan(IReadOnlyDictionary<string, string> torrentTitles)
+    internal List<Target> Scan(IReadOnlyDictionary<string, string> torrentTitles, string language)
     {
         var targets = new List<Target>();
         HashSet<string> noted;
         lock (_stateLock)
         {
-            noted = LoadState().Notes.Select(n => n.Path).ToHashSet(StringComparer.Ordinal);
+            noted = StateFor(language).Notes.Select(n => n.Path).ToHashSet(StringComparer.Ordinal);
         }
 
         BaseItem? Item(string path)
@@ -427,13 +483,13 @@ public sealed class UkrUpgradeService
         (AudioEvidence.Result Result, string Hash) Judge(string path, string hash)
         {
             var title = torrentTitles.TryGetValue(hash, out var t) ? t : null;
-            return (AudioEvidence.Judge(path, Item(path), title, noted.Contains(System.IO.Path.GetFullPath(path))), hash);
+            return (AudioEvidence.Judge(path, Item(path), title, noted.Contains(System.IO.Path.GetFullPath(path)), language), hash);
         }
 
         // Every version of one item lacks it, and at least one is known to: (lacks, evidence).
         static (bool Lacks, string Evidence) Combine(IReadOnlyList<(AudioEvidence.Result Result, string Hash)> versions)
         {
-            if (versions.Count == 0 || versions.Any(v => v.Result.Verdict != AudioEvidence.Verdict.NotUkrainian))
+            if (versions.Count == 0 || versions.Any(v => v.Result.Verdict != AudioEvidence.Verdict.Lacks))
             {
                 return (false, string.Empty);
             }
@@ -462,7 +518,7 @@ public sealed class UkrUpgradeService
                         continue;
                     }
 
-                    // Watched by everyone: a Ukrainian version would only be another grab.
+                    // Watched by everyone: a version in the language would only be another grab.
                     if (Watched(Item(entry.Path)))
                     {
                         continue;
@@ -513,7 +569,7 @@ public sealed class UkrUpgradeService
                     foreach (var (episode, versions) in season)
                     {
                         var (lacks, evidence) = Combine(versions);
-                        // Only the episodes somebody has yet to watch are worth a Ukrainian version.
+                        // Only the episodes somebody has yet to watch are worth a version in the language.
                         if (lacks && !Watched(Item(firstFile[episode])))
                         {
                             lacking.Add(episode);
@@ -547,7 +603,7 @@ public sealed class UkrUpgradeService
     }
 
     private static HashSet<string> Hashes(IEnumerable<(AudioEvidence.Result Result, string Hash)> versions) =>
-        versions.Where(v => v.Result.Verdict == AudioEvidence.Verdict.NotUkrainian).Select(v => v.Hash).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        versions.Where(v => v.Result.Verdict == AudioEvidence.Verdict.Lacks).Select(v => v.Hash).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     private IReadOnlyList<LibraryEntry> Library() => ListLibrary != null ? ListLibrary() : QueryLibrary();
 
@@ -585,12 +641,12 @@ public sealed class UkrUpgradeService
     }
 
     // ------------------------------------------------------------------------------------------------------------
-    // Searching for a Ukrainian version
+    // Searching for a version in the preferred language
     // ------------------------------------------------------------------------------------------------------------
 
     private const string GrabLimitReason = "вичерпано ліміт завантажень .torrent за прогін; продовжимо наступного разу";
 
-    private async Task CheckAsync(UkrWaitDto entry, Target target, PluginConfiguration config, UkrRunReport report, CancellationToken ct)
+    private async Task CheckAsync(AudioWaitDto entry, Target target, PluginConfiguration config, AudioRunReport report, CancellationToken ct)
     {
         var now = Clock();
         var recorder = new PickRecorder();
@@ -618,18 +674,18 @@ public sealed class UkrUpgradeService
             entry.AddedUtc = Clock();
             entry.AddedHash = outcome.Hash;
             entry.ReleaseTitle = outcome.ReleaseTitle;
-            entry.Message = "додано українську версію: " + outcome.ReleaseTitle;
+            entry.Message = $"додано версію мовою «{AudioLanguages.NameOf(entry.Language)}»: " + outcome.ReleaseTitle;
             entry.NextCheckUtc = null;
             report.Added++;
             report.Changes.Add(entry.Name + (entry.Season is { } s ? $" S{s:D2}" : string.Empty));
-            _logger.LogInformation("Ukrainian version of '{Name}' added: {Release}", entry.Name, outcome.ReleaseTitle);
+            _logger.LogInformation("Version in the preferred language of '{Name}' added: {Release}", entry.Name, outcome.ReleaseTitle);
             var what = entry.Season is { } season ? $"{entry.Name}, сезон {season}" : entry.Name;
-            _notifier?.Publish(NotificationKind.UkrVersionAdded, $"🇺🇦 Додано українську версію: {what}\n{ReleaseLabels.Summary(outcome.Picked?.Labels)}\n{outcome.ReleaseTitle}".Replace("\n\n", "\n"));
+            _notifier?.Publish(NotificationKind.AudioVersionAdded, $"🔊 Додано версію мовою «{AudioLanguages.NameOf(entry.Language)}»: {what}\n{ReleaseLabels.Summary(outcome.Picked?.Labels, entry.Language)}\n{outcome.ReleaseTitle}".Replace("\n\n", "\n"));
             return;
         }
 
         entry.State = "waiting";
-        entry.Message = outcome.Reason ?? (recorder.Count == 0 ? "на трекерах не знайдено роздач" : "роздачі з українською озвучкою ще немає");
+        entry.Message = outcome.Reason ?? (recorder.Count == 0 ? "на трекерах не знайдено роздач" : $"роздачі з озвучкою мовою «{AudioLanguages.NameOf(entry.Language)}» ще немає");
         var waited = now - (entry.SinceUtc ?? now);
         entry.NextCheckUtc = now + (outcome.Transient ? TimeSpan.FromHours(1) : waited >= StaleAfter ? RetryStale : RetryWaiting);
     }
@@ -649,7 +705,7 @@ public sealed class UkrUpgradeService
     /// without downloading it again, or null when it is still worth a look. <paramref name="checkSize"/> judges the
     /// remembered size with the current profile.
     /// </summary>
-    private string? FromMemory(TorrentSearchResult release, UkrWaitDto entry, string? subject, Func<string, bool> held, Func<TorrentGrabMemory.GrabRecord, QualityProfile.Verdict?> checkSize, out string? detail)
+    private string? FromMemory(TorrentSearchResult release, AudioWaitDto entry, string? subject, Func<string, bool> held, Func<TorrentGrabMemory.GrabRecord, QualityProfile.Verdict?> checkSize, out string? detail)
     {
         detail = null;
         if (_grabs?.Recall(release) is not { } known)
@@ -664,12 +720,12 @@ public sealed class UkrUpgradeService
             return "already_held";
         }
 
-        if (entry.FailedHashes.Contains(known.Hash, StringComparer.OrdinalIgnoreCase)) return "ukr_not_delivered";
+        if (entry.FailedHashes.Contains(known.Hash, StringComparer.OrdinalIgnoreCase)) return "preferred_audio_not_delivered";
         if (known.RejectionFor(subject) is { } rejection) return rejection;
-        if (known.ExternalUkrainianFile != null)
+        if (known.ExternalFileFor(entry.Language) is { } externalFile)
         {
-            detail = ExternalAudio.Detail(known.ExternalUkrainianFile);
-            return "ukr_external_only";
+            detail = ExternalAudio.Detail(externalFile, entry.Language);
+            return "preferred_audio_external_only";
         }
 
         if (checkSize(known) is { } size)
@@ -682,7 +738,7 @@ public sealed class UkrUpgradeService
         return null;
     }
 
-    private async Task<Outcome> TryMovieAsync(UkrWaitDto entry, Target target, List<TorrentSearchResult> results, IReadOnlyList<TorrentSearchResult> notFree, PluginConfiguration config, PickRecorder recorder, CancellationToken ct)
+    private async Task<Outcome> TryMovieAsync(AudioWaitDto entry, Target target, List<TorrentSearchResult> results, IReadOnlyList<TorrentSearchResult> notFree, PluginConfiguration config, PickRecorder recorder, CancellationToken ct)
     {
         var outcome = new Outcome();
         var lib = target.Library;
@@ -717,11 +773,11 @@ public sealed class UkrUpgradeService
 
             if (!string.IsNullOrWhiteSpace(release.InfoHash) && (held(release.InfoHash) || Failed(release.InfoHash)))
             {
-                recorder.Reject(release, held(release.InfoHash) ? "already_held" : "ukr_not_delivered");
+                recorder.Reject(release, held(release.InfoHash) ? "already_held" : "preferred_audio_not_delivered");
                 continue;
             }
 
-            var verdict = profile.Evaluate(release, episode: false, forceUkrainian: true);
+            var verdict = profile.Evaluate(release, episode: false, forceLanguage: true);
             if (!verdict.Accepted)
             {
                 recorder.Reject(release, verdict.Rejection!, verdict.Detail);
@@ -734,7 +790,7 @@ public sealed class UkrUpgradeService
 
         NoteNotFreeleech(notFree, recorder, release =>
             MovieReleaseVerifier.CheckResult(movie, new TorrentSearchResult { Title = release.Title, ImdbId = release.ImdbId, TmdbId = release.TmdbId, Seeders = release.Seeders, IsFreeleech = true }, config.AutoPickAllowTitleMatch)
-            ?? (release.Labels?.Ukrainian == true ? null : "no_ukrainian"));
+            ?? (release.Labels?.HasAudio(entry.Language) == true ? null : "no_preferred_audio"));
 
         var ranked = candidates.OrderByDescending(c => c.Score).ThenByDescending(c => c.Release.Seeders)
             .Select(c => c.Release).DistinctBy(r => TorrentGrabMemory.KeyOf(r) ?? r.DownloadUrl).Take(MaxCandidates).ToList();
@@ -772,7 +828,7 @@ public sealed class UkrUpgradeService
             _grabs?.Remember(release, metadata, fileError, main?.Length, subject: subject);
             if (held(metadata.Hash) || Failed(metadata.Hash))
             {
-                recorder.Reject(release, held(metadata.Hash) ? "already_held" : "ukr_not_delivered");
+                recorder.Reject(release, held(metadata.Hash) ? "already_held" : "preferred_audio_not_delivered");
                 continue;
             }
 
@@ -782,10 +838,10 @@ public sealed class UkrUpgradeService
                 continue;
             }
 
-            // Ukrainian audio only as a separate file: the .strm would play the video without it.
-            if (ExternalAudio.UkrainianTrackFile(metadata) is { } external)
+            // The language only as a separate audio file: the .strm would play the video without it.
+            if (ExternalAudio.TrackFile(metadata, entry.Language) is { } external)
             {
-                recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(external));
+                recorder.Reject(release, "preferred_audio_external_only", ExternalAudio.Detail(external, entry.Language));
                 continue;
             }
 
@@ -821,7 +877,7 @@ public sealed class UkrUpgradeService
                 TargetItemId = lib.ItemId,
                 TargetFolderPath = target.Folder,
                 // The version's name says what it is for: "UKR 1080p WEB-DL (9.8 GB)".
-                QualityTag = string.IsNullOrWhiteSpace(quality) ? "UKR" : "UKR " + quality,
+                QualityTag = string.IsNullOrWhiteSpace(quality) ? AudioLanguages.LabelOf(entry.Language) : AudioLanguages.LabelOf(entry.Language) + " " + quality,
                 LocalizedTitle = lib.Name,
                 OriginalTitle = lib.OriginalTitle,
                 Year = lib.Year,
@@ -830,7 +886,7 @@ public sealed class UkrUpgradeService
                 TorrentTitle = release.Title,
                 Seeders = release.Seeders,
                 Tracker = release.Indexer
-            }, ct, StrmEngine.AddedByUkrUpgrade);
+            }, ct, StrmEngine.AddedByAudioUpgrade);
             if (!added.Success)
             {
                 recorder.Reject(release, "write_failed");
@@ -852,7 +908,7 @@ public sealed class UkrUpgradeService
         return outcome;
     }
 
-    private async Task<Outcome> TrySeasonAsync(UkrWaitDto entry, Target target, List<TorrentSearchResult> results, IReadOnlyList<TorrentSearchResult> notFree, PluginConfiguration config, PickRecorder recorder, CancellationToken ct)
+    private async Task<Outcome> TrySeasonAsync(AudioWaitDto entry, Target target, List<TorrentSearchResult> results, IReadOnlyList<TorrentSearchResult> notFree, PluginConfiguration config, PickRecorder recorder, CancellationToken ct)
     {
         var outcome = new Outcome();
         var season = target.Season!.Value;
@@ -878,7 +934,7 @@ public sealed class UkrUpgradeService
             var tag = SeasonTag.Parse(release.Title);
             if (tag.Seasons.Count > 0 && !tag.Seasons.Contains(season)) return "wrong_season";
             if (!string.IsNullOrWhiteSpace(release.InfoHash) && held(release.InfoHash)) return "already_held";
-            if (Failed(release.InfoHash)) return "ukr_not_delivered";
+            if (Failed(release.InfoHash)) return "preferred_audio_not_delivered";
             return null;
         }
 
@@ -892,7 +948,7 @@ public sealed class UkrUpgradeService
                 continue;
             }
 
-            var verdict = profile.Evaluate(release, episode: true, forceUkrainian: true);
+            var verdict = profile.Evaluate(release, episode: true, forceLanguage: true);
             if (!verdict.Accepted)
             {
                 recorder.Reject(release, verdict.Rejection!, verdict.Detail);
@@ -903,7 +959,7 @@ public sealed class UkrUpgradeService
             candidates.Add((release, verdict.Score));
         }
 
-        NoteNotFreeleech(notFree, recorder, release => Screen(release) ?? (release.Labels?.Ukrainian == true ? null : "no_ukrainian"));
+        NoteNotFreeleech(notFree, recorder, release => Screen(release) ?? (release.Labels?.HasAudio(entry.Language) == true ? null : "no_preferred_audio"));
 
         var ranked = candidates.OrderByDescending(c => c.Score).ThenByDescending(c => c.Release.Seeders)
             .Select(c => c.Release).DistinctBy(r => TorrentGrabMemory.KeyOf(r) ?? r.DownloadUrl).Take(MaxCandidates).ToList();
@@ -913,7 +969,7 @@ public sealed class UkrUpgradeService
             return outcome;
         }
 
-        // The torrent that brings Ukrainian audio to most of the season's episodes; at equal gain, one that holds only
+        // The torrent that brings the language to most of the season's episodes; at equal gain, one that holds only
         // this season (a multi-season pack would put other seasons' episodes into this folder as well).
         (TorrentSearchResult Release, byte[] Bytes, TorrentMetadata Metadata, HashSet<(int Season, int Episode)> Inside, int Gain, bool Single)? best = null;
         foreach (var release in ranked)
@@ -949,13 +1005,13 @@ public sealed class UkrUpgradeService
             _grabs?.Remember(release, metadata, null, episodes: true);
             if (held(metadata.Hash) || Failed(metadata.Hash))
             {
-                recorder.Reject(release, held(metadata.Hash) ? "already_held" : "ukr_not_delivered");
+                recorder.Reject(release, held(metadata.Hash) ? "already_held" : "preferred_audio_not_delivered");
                 continue;
             }
 
-            if (ExternalAudio.UkrainianTrackFile(metadata) is { } external)
+            if (ExternalAudio.TrackFile(metadata, entry.Language) is { } external)
             {
-                recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(external));
+                recorder.Reject(release, "preferred_audio_external_only", ExternalAudio.Detail(external, entry.Language));
                 continue;
             }
 
@@ -1019,7 +1075,7 @@ public sealed class UkrUpgradeService
             return new Outcome { Transient = true, Reason = "TorrServer ще не прочитав список файлів торента" };
         }
 
-        var added = await _engine.AddTorrentToSeriesAsync(target.Folder, torrent, ct, StrmEngine.AddedByUkrUpgrade);
+        var added = await _engine.AddTorrentToSeriesAsync(target.Folder, torrent, ct, StrmEngine.AddedByAudioUpgrade);
         if (!added.Success || added.Pending)
         {
             recorder.Reject(picked, added.Pending ? "metadata_pending" : "write_failed");
@@ -1076,19 +1132,19 @@ public sealed class UkrUpgradeService
             return null;
         }
 
-        if (counts.ContainsKey("no_ukrainian") && counts.Keys.All(k => k is "no_ukrainian" or "id_conflict" or "title_mismatch" or "title_or_year_mismatch" or "wrong_season" or "no_torrent_file" or "already_held" or "id_missing" or "not_single_movie"))
+        if (counts.ContainsKey("no_preferred_audio") && counts.Keys.All(k => k is "no_preferred_audio" or "id_conflict" or "title_mismatch" or "title_or_year_mismatch" or "wrong_season" or "no_torrent_file" or "already_held" or "id_missing" or "not_single_movie"))
         {
-            return "роздачі є, але жодна з українською озвучкою";
+            return "роздачі є, але жодна з озвучкою бажаною мовою";
         }
 
         if (counts.Keys.Any(k => k is "resolution_too_high" or "too_large" or "too_small" or "dv_without_hdr"))
         {
-            return "є роздачі з українською озвучкою, але не під профіль якості";
+            return "є роздачі з озвучкою бажаною мовою, але не під профіль якості";
         }
 
         if (counts.ContainsKey("not_freeleech"))
         {
-            return "є роздача з українською озвучкою, але не freeleech";
+            return "є роздача з озвучкою бажаною мовою, але не freeleech";
         }
 
         return null;
@@ -1214,6 +1270,23 @@ public sealed class UkrUpgradeService
     // State (small JSON file in the plugin data folder)
     // ------------------------------------------------------------------------------------------------------------
 
+    /// <summary>The preferred audio language (ISO 639-1), or empty when none is.</summary>
+    private static string Language(PluginConfiguration? config = null) =>
+        AudioLanguages.Normalize((config ?? Plugin.Instance?.Configuration ?? new PluginConfiguration()).PreferredAudioLanguage);
+
+    // Callers hold _stateLock. The state of one language (created when it has none yet).
+    private LanguageState StateFor(string language)
+    {
+        var file = LoadState();
+        if (!file.Languages.TryGetValue(language, out var state))
+        {
+            state = new LanguageState();
+            file.Languages[language] = state;
+        }
+
+        return state;
+    }
+
     private StateFile LoadState()
     {
         if (_state != null)
@@ -1223,17 +1296,41 @@ public sealed class UkrUpgradeService
 
         try
         {
-            if (File.Exists(_statePath))
+            var legacy = !File.Exists(_statePath) && File.Exists(_legacyStatePath);
+            if (legacy || File.Exists(_statePath))
             {
-                _state = JsonSerializer.Deserialize<StateFile>(File.ReadAllText(_statePath)) ?? new StateFile();
-                _state.Items.RemoveAll(i => string.IsNullOrWhiteSpace(i.Key));
-                _state.Notes.RemoveAll(n => string.IsNullOrWhiteSpace(n.Path));
+                _state = JsonSerializer.Deserialize<StateFile>(File.ReadAllText(legacy ? _legacyStatePath : _statePath)) ?? new StateFile();
+                _state.Languages ??= new Dictionary<string, LanguageState>(StringComparer.Ordinal);
+                if (_state.Items != null || _state.Notes != null)
+                {
+                    // Written by a release that kept one list: of Ukrainian (up to 1.10), or of the language it names.
+                    var single = AudioLanguages.Normalize(_state.Language) is { Length: > 0 } named ? named : "uk";
+                    var target = _state.Languages.TryGetValue(single, out var known) ? known : _state.Languages[single] = new LanguageState();
+                    target.Items.AddRange(_state.Items ?? new List<AudioWaitDto>());
+                    target.Notes.AddRange(_state.Notes ?? new List<Note>());
+                    _state.Items = null;
+                    _state.Notes = null;
+                    _state.Language = null;
+                }
+
+                foreach (var (language, state) in _state.Languages.ToList())
+                {
+                    state.Items ??= new List<AudioWaitDto>();
+                    state.Notes ??= new List<Note>();
+                    state.Items.RemoveAll(i => i == null || string.IsNullOrWhiteSpace(i.Key));
+                    state.Notes.RemoveAll(n => n == null || string.IsNullOrWhiteSpace(n.Path));
+                    foreach (var item in state.Items.Where(i => string.IsNullOrEmpty(i.Language)))
+                    {
+                        item.Language = language;
+                    }
+                }
+
                 return _state;
             }
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
         {
-            _logger.LogWarning("The Ukrainian-audio state file could not be read ({Type}); starting empty", ex.GetType().Name);
+            _logger.LogWarning("The preferred-audio state file could not be read ({Type}); starting empty", ex.GetType().Name);
         }
 
         _state = new StateFile();
@@ -1251,7 +1348,7 @@ public sealed class UkrUpgradeService
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning("The Ukrainian-audio state file could not be written ({Type})", ex.GetType().Name);
+            _logger.LogWarning("The preferred-audio state file could not be written ({Type})", ex.GetType().Name);
         }
     }
 }

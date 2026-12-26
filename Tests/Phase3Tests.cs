@@ -78,20 +78,21 @@ public static partial class Phase3Tests
         check(pack.EpisodeCount == 4 && pack.SizePerEpisode == 1000, "labels: SizePerEpisode = size / count");
         check(L("Show S02E01-04 1080p", 0).SizePerEpisode == null, "labels: no size, no per-episode size");
 
-        check(ReleaseLabels.Summary(L("M 2160p HDR10 WEB-DL UKR")) == "UKR · 2160p · HDR10 · WEB-DL", "labels: Summary");
-        check(ReleaseLabels.Summary(sub).StartsWith("суб. UKR"), "labels: Summary of subtitles-only");
-        check(ReleaseLabels.Summary(null) == "" && ReleaseLabels.Summary(none) == "1080p", "labels: Summary of null / bare");
+        check(ReleaseLabels.Summary(L("M 2160p HDR10 WEB-DL UKR"), "uk") == "UKR · 2160p · HDR10 · WEB-DL", "labels: Summary");
+        check(ReleaseLabels.Summary(sub, "en").StartsWith("ENG · ") && ReleaseLabels.Summary(sub, "uk").StartsWith("суб. UKR"), "labels: Summary of subtitles-only");
+        check(ReleaseLabels.Summary(null, "uk") == "" && ReleaseLabels.Summary(none, "en") == "ENG · 1080p" && ReleaseLabels.Summary(none, "") == "1080p" && ReleaseLabels.Summary(L("The Quiver 1999 1080p"), "uk") == "1080p", "labels: Summary of null / bare");
 
         // ---- QualityProfile
         QualityProfile P(Action<PluginConfiguration> set) { var c = new PluginConfiguration(); set(c); return QualityProfile.FromConfig(c); }
-        var req = P(c => c.QualityUkrainianAudio = "required");
+        var req = P(c => { c.PreferredAudioLanguage = "uk"; c.PreferredAudioMode = "required"; });
         var v = req.Evaluate(Rel("The Quiver 1999 1080p"), false);
-        check(!v.Accepted && v.Rejection == "no_ukrainian" && v.Detail == null, "profile: required rejects a release without UKR");
+        check(!v.Accepted && v.Rejection == "no_preferred_audio" && v.Detail == null, "profile: required rejects a release without UKR");
         v = req.Evaluate(Rel("The Quiver 1999 1080p Eng Sub Ukr"), false);
-        check(v.Rejection == "no_ukrainian" && v.Detail != null, "profile: required with only UKR subtitles says so");
+        check(v.Rejection == "no_preferred_audio" && v.Detail != null, "profile: required with only UKR subtitles says so");
         check(req.Evaluate(Rel("The Quiver 1999 1080p UKR"), false).Accepted, "profile: required accepts UKR");
-        check(P(c => { }).Evaluate(Rel("The Quiver 1080p"), false).Accepted && P(c => { }).Evaluate(Rel("The Quiver 1080p"), false, forceUkrainian: true).Rejection == "no_ukrainian", "profile: forceUkrainian demands UKR whatever the profile says");
-        check(QualityProfile.FromConfig(null).UkrainianAudio == "preferred", "profile: null config is the defaults");
+        check(P(c => c.PreferredAudioLanguage = "uk").Evaluate(Rel("The Quiver 1080p"), false).Accepted && P(c => c.PreferredAudioLanguage = "uk").Evaluate(Rel("The Quiver 1080p"), false, forceLanguage: true).Rejection == "no_preferred_audio", "profile: forceLanguage demands the language whatever the mode says");
+        check(P(c => { }).Evaluate(Rel("The Quiver 1080p"), false, forceLanguage: true).Accepted, "profile: with no language set, forceLanguage demands nothing");
+        check(QualityProfile.FromConfig(null).AudioMode == "preferred" && QualityProfile.FromConfig(null).AudioLanguage == "", "profile: null config is the defaults");
 
         var cap = P(c => c.QualityMaxResolution = 1080);
         check(cap.Evaluate(Rel("M 2160p UKR"), false).Rejection == "resolution_too_high", "profile: 1080 cap rejects 2160p");
@@ -116,9 +117,9 @@ public static partial class Phase3Tests
         check(sizes.CheckSize(600 * Mb, true)?.Rejection == "too_large" && sizes.CheckSize(10 * Mb, true) == null, "profile: CheckSize for episodes");
 
         double Sc(QualityProfile p, string title, int seeders = 5) { var r = Rel(title, 0, seeders); return p.Score(r, ReleaseLabels.Parse(r)); }
-        var preferred = P(c => c.QualityUkrainianAudio = "preferred");
+        var preferred = P(c => { c.PreferredAudioLanguage = "uk"; c.PreferredAudioMode = "preferred"; });
         check(Sc(preferred, "M 1080p UKR") > Sc(preferred, "M 2160p Remux", 100) + 50, "score: preferred UKR beats a better non-UKR release");
-        var any = P(c => c.QualityUkrainianAudio = "any");
+        var any = P(c => { c.PreferredAudioLanguage = ""; c.PreferredAudioMode = "preferred"; });
         check(Sc(any, "M 1080p UKR") == Sc(any, "M 1080p"), "score: 'any' gives UKR no bonus");
         check(Sc(P(c => c.QualityHdrPreference = "prefer"), "M 2160p HDR10") > Sc(P(c => c.QualityHdrPreference = "prefer"), "M 2160p"), "score: HDR preferred ranks HDR first");
         check(Sc(P(c => c.QualityHdrPreference = "avoid"), "M 2160p HDR10") < Sc(P(c => c.QualityHdrPreference = "avoid"), "M 2160p"), "score: HDR avoided ranks SDR first");
@@ -144,7 +145,7 @@ public static partial class Phase3Tests
 
         var r = new PickRecorder();
         var rejectedFar = Rel("far", 0, 9, "u:far"); r.Reject(rejectedFar, "title_mismatch");
-        var rejectedNear = Rel("near", 0, 1, "u:near"); r.Reject(rejectedNear, "no_ukrainian");
+        var rejectedNear = Rel("near", 0, 1, "u:near"); r.Reject(rejectedNear, "no_preferred_audio");
         var rejectedFiles = Rel("files", 0, 1, "u:files"); r.Reject(rejectedFiles, "hash_mismatch");
         var okLow = Rel("okLow", 0, 1, "u:okLow"); r.Accept(okLow, 10);
         var okHigh = Rel("okHigh", 0, 1, "u:okHigh"); r.Accept(okHigh, 90);
@@ -154,11 +155,11 @@ public static partial class Phase3Tests
         check(counts.Count == 3 && counts["title_mismatch"] == 1, "recorder: rejection counts");
 
         var many = new PickRecorder();
-        for (var i = 0; i < 30; i++) many.Reject(Rel("r" + i, 0, 1, "u:" + i), i < 25 ? "title_mismatch" : "no_ukrainian");
+        for (var i = 0; i < 30; i++) many.Reject(Rel("r" + i, 0, 1, "u:" + i), i < 25 ? "title_mismatch" : "no_preferred_audio");
         var (shown, manyCounts) = many.Build();
         check(shown.Count == PickRecorder.MaxKept && PickRecorder.MaxKept == 20, "recorder: at most 20 are shown");
-        check(manyCounts["title_mismatch"] == 25 && manyCounts["no_ukrainian"] == 5, "recorder: counts include every release, not only the shown");
-        check(shown.Take(5).All(c => c.Rejection == "no_ukrainian"), "recorder: closest refusals are the ones kept");
+        check(manyCounts["title_mismatch"] == 25 && manyCounts["no_preferred_audio"] == 5, "recorder: counts include every release, not only the shown");
+        check(shown.Take(5).All(c => c.Rejection == "no_preferred_audio"), "recorder: closest refusals are the ones kept");
 
         var dedup = new PickRecorder();
         dedup.Accept(Rel("same", 0, 2, "http://x/1"), 1);
@@ -218,13 +219,13 @@ public static partial class Phase3Tests
         using (var f = new Fixture())
         {
             var cfg = cfgOf();
-            cfg.QualityUkrainianAudio = "required";
+            cfg.PreferredAudioLanguage = "uk"; cfg.PreferredAudioMode = "required";
             try
             {
                 f.ReleaseTitle = "The Quiver 1999 2160p Remux";
                 var result = await f.Service.AddAsync(603, default);
-                check(result.Status == "placeholder" && result.Rejections.Contains("no_ukrainian") && f.Uploads == 0, "movie: required UKR refuses a release without it");
-                check(result.RejectionCounts.GetValueOrDefault("no_ukrainian") >= 1 && result.Candidates.Any(c => c.Rejection == "no_ukrainian" && !c.Picked), "movie: no_ukrainian is in candidates and counts");
+                check(result.Status == "placeholder" && result.Rejections.Contains("no_preferred_audio") && f.Uploads == 0, "movie: required UKR refuses a release without it");
+                check(result.RejectionCounts.GetValueOrDefault("no_preferred_audio") >= 1 && result.Candidates.Any(c => c.Rejection == "no_preferred_audio" && !c.Picked), "movie: no_ukrainian is in candidates and counts");
 
                 var tmdb = new TmdbClient(NullLogger<TmdbClient>.Instance, f);
                 var paths = (MediaBrowser.Common.Configuration.IApplicationPaths)typeof(StrmEngine).GetField("_appPaths", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(f.Engine)!;
@@ -232,9 +233,9 @@ public static partial class Phase3Tests
                 f.FindReturnsQuiver = true;
                 await service.RunAsync(false, default);
                 var state = service.Status().Single();
-                check(state.State == "waiting" && state.Message!.Contains("без української озвучки"), "movie: the placeholder service says the release lacks Ukrainian audio");
+                check(state.State == "waiting" && state.Message!.Contains("без озвучки бажаною мовою"), "movie: the placeholder service says the release lacks Ukrainian audio");
             }
-            finally { cfg.QualityUkrainianAudio = "preferred"; }
+            finally { cfg.PreferredAudioLanguage = ""; cfg.PreferredAudioMode = "preferred"; }
         }
 
         using (var f = new Fixture())
@@ -283,10 +284,10 @@ public static partial class Phase3Tests
         }
 
         var cur = new PluginConfiguration();
-        var m = Merge(cur, "{\"QualityUkrainianAudio\":\"bogus\",\"QualityHdrPreference\":\"WHATEVER\"}", out _)!;
-        check(m.QualityUkrainianAudio == "preferred" && m.QualityHdrPreference == "any", "settings: unknown words fall back to defaults");
-        m = Merge(cur, "{\"QualityUkrainianAudio\":\" REQUIRED \",\"QualityHdrPreference\":\"Prefer\"}", out _)!;
-        check(m.QualityUkrainianAudio == "required" && m.QualityHdrPreference == "prefer", "settings: known words are trimmed and lowercased");
+        var m = Merge(cur, "{\"PreferredAudioMode\":\"bogus\",\"PreferredAudioLanguage\":\"xx\",\"QualityHdrPreference\":\"WHATEVER\"}", out _)!;
+        check(m.PreferredAudioMode == "preferred" && m.PreferredAudioLanguage == "" && m.QualityHdrPreference == "any", "settings: unknown words fall back to defaults");
+        m = Merge(cur, "{\"PreferredAudioMode\":\" REQUIRED \",\"PreferredAudioLanguage\":\" UK \",\"QualityHdrPreference\":\"Prefer\"}", out _)!;
+        check(m.PreferredAudioMode == "required" && m.PreferredAudioLanguage == "uk" && m.QualityHdrPreference == "prefer", "settings: known words are trimmed and lowercased");
         check(Merge(cur, "{\"QualityMaxResolution\":1000}", out _)!.QualityMaxResolution == 720, "settings: max resolution 1000 becomes 720");
         check(Merge(cur, "{\"QualityMaxResolution\":2160}", out _)!.QualityMaxResolution == 2160 && Merge(cur, "{\"QualityMaxResolution\":-5}", out _)!.QualityMaxResolution == 0 && Merge(cur, "{\"QualityMaxResolution\":100}", out _)!.QualityMaxResolution == 480, "settings: resolution steps");
         check(Merge(cur, "{\"QualityMinMovieSizeMb\":5000,\"QualityMaxMovieSizeMb\":1000}", out var err) == null && err != null, "settings: min above max is an error");
@@ -301,9 +302,9 @@ public static partial class Phase3Tests
         check(Merge(stored, "{\"NotifyFailures\":false}", out _) is { } kept && !kept.NotifyFailures, "settings: an unchanged stored odd token/chat id does not block saving");
         check(Merge(stored, "{\"TelegramBotToken\":\"legacy2\"}", out _) == null, "settings: a changed odd token is refused");
 
-        var p = Merge(cur, "{\"PrewarmMegabytes\":1,\"PrewarmAfterSeconds\":99999,\"UkrUpgradeMaxPerRun\":0,\"NotifyLowDiskSpaceGb\":-3}", out _)!;
-        check(p.PrewarmMegabytes == 8 && p.PrewarmAfterSeconds == 3600 && p.UkrUpgradeMaxPerRun == 1 && p.NotifyLowDiskSpaceGb == 0, "settings: prewarm, upgrade and disk limits are clamped (low)");
-        p = Merge(cur, "{\"PrewarmMegabytes\":999999,\"PrewarmAfterSeconds\":-1,\"UkrUpgradeMaxPerRun\":999}", out _)!;
-        check(p.PrewarmMegabytes == 1024 && p.PrewarmAfterSeconds == 0 && p.UkrUpgradeMaxPerRun == 50, "settings: prewarm and upgrade limits are clamped (high)");
+        var p = Merge(cur, "{\"PrewarmMegabytes\":1,\"PrewarmAfterSeconds\":99999,\"AudioUpgradeMaxPerRun\":0,\"NotifyLowDiskSpaceGb\":-3}", out _)!;
+        check(p.PrewarmMegabytes == 8 && p.PrewarmAfterSeconds == 3600 && p.AudioUpgradeMaxPerRun == 1 && p.NotifyLowDiskSpaceGb == 0, "settings: prewarm, upgrade and disk limits are clamped (low)");
+        p = Merge(cur, "{\"PrewarmMegabytes\":999999,\"PrewarmAfterSeconds\":-1,\"AudioUpgradeMaxPerRun\":999}", out _)!;
+        check(p.PrewarmMegabytes == 1024 && p.PrewarmAfterSeconds == 0 && p.AudioUpgradeMaxPerRun == 50, "settings: prewarm and upgrade limits are clamped (high)");
     }
 }

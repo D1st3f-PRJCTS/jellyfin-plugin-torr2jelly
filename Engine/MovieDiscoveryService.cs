@@ -13,7 +13,7 @@ namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, StrmEngine engine,
     TorrentSearchService search, TorrClientService torr, TorrentLinkResolver links,
     ILibraryManager library, ILogger<MovieDiscoveryService> logger,
-    Notifier? notifier = null, UkrUpgradeService? ukr = null, TorrentGrabMemory? grabs = null)
+    Notifier? notifier = null, AudioUpgradeService? audio = null, TorrentGrabMemory? grabs = null)
 {
     private readonly SemaphoreSlim _addLock = new(1, 1);
     private int _lookupWarningLogged;
@@ -149,8 +149,8 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
                     { grabs.Refresh(release); Reject(result, "torrent_already_present"); recorder.Reject(release, "torrent_already_present"); continue; }
                     if (known.RejectionFor(TorrentGrabMemory.SubjectOf(movie.ImdbId, movie.TmdbId)) is { } knownRejection)
                     { Reject(result, knownRejection); recorder.Reject(release, knownRejection, "перевірено раніше"); continue; }
-                    if (known.ExternalUkrainianFile != null && profile.RequiresUkrainian)
-                    { Reject(result, "ukr_external_only"); recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(known.ExternalUkrainianFile)); continue; }
+                    if (profile.RequiresLanguage && known.ExternalFileFor(profile.AudioLanguage) is { } knownExternal)
+                    { Reject(result, "preferred_audio_external_only"); recorder.Reject(release, "preferred_audio_external_only", ExternalAudio.Detail(knownExternal, profile.AudioLanguage)); continue; }
                     if (known.MainBytes is { } knownBytes && profile.CheckSize(knownBytes, episode: false) is { } knownSize)
                     { Reject(result, knownSize.Rejection!); recorder.Reject(release, knownSize.Rejection!, knownSize.Detail); continue; }
                 }
@@ -171,9 +171,9 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
                 var fileError = MovieReleaseVerifier.CheckFiles(movie, metadata, out var main);
                 grabs?.Remember(release, metadata, fileError, main?.Length, subject: TorrentGrabMemory.SubjectOf(movie.ImdbId, movie.TmdbId));
                 if (fileError != null) { Reject(result, fileError); recorder.Reject(release, fileError, FileDetail(metadata, fileError)); continue; }
-                // Ukrainian audio only as a separate file: a .strm plays the video alone.
-                if (profile.RequiresUkrainian && ExternalAudio.UkrainianTrackFile(metadata) is { } externalUkr)
-                { Reject(result, "ukr_external_only"); recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(externalUkr)); continue; }
+                // The required language only as a separate audio file: a .strm plays the video alone.
+                if (profile.RequiresLanguage && ExternalAudio.TrackFile(metadata, profile.AudioLanguage) is { } externalAudio)
+                { Reject(result, "preferred_audio_external_only"); recorder.Reject(release, "preferred_audio_external_only", ExternalAudio.Detail(externalAudio, profile.AudioLanguage)); continue; }
                 // The name may not say the size of the movie itself: the file does.
                 if (profile.CheckSize(main!.Length, episode: false) is { } sizeVerdict)
                 { Reject(result, sizeVerdict.Rejection!); recorder.Reject(release, sizeVerdict.Rejection!, sizeVerdict.Detail); continue; }
@@ -352,22 +352,23 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
         (imdbId != null && item.GetProviderId(MetadataProvider.Imdb) == imdbId))?.Id;
 
     /// <summary>
-    /// After a movie got its release (a placeholder filled, or "Trending now" Add): a release without Ukrainian audio in
-    /// its name is noted for the switch to a Ukrainian version, and the user is told.
+    /// After a movie got its release (a placeholder filled, or "Trending now" Add): a release whose name does not name the
+    /// preferred audio language is noted for the switch to a version in it, and the user is told.
     /// </summary>
     private void Announce(DiscoveryMovieDto movie, TorrentSearchResult release, string folder)
     {
         try
         {
             var labels = release.Labels ??= ReleaseLabels.Parse(release);
-            if (!labels.Ukrainian && ukr != null)
+            var profile = QualityProfile.Current;
+            if (profile.AudioLanguage.Length > 0 && !profile.HasPreferredAudio(labels) && audio != null)
             {
-                ukr.NoteAddedWithoutUkrainian(Directory.EnumerateFiles(folder, "*.strm")
+                audio.NoteAddedWithoutPreferredAudio(Directory.EnumerateFiles(folder, "*.strm")
                     .Where(path => TorrentHash.TryExtractFromStrm(File.ReadAllText(path), out _)).ToList(), release.Title);
             }
 
             var year = movie.Year is { } y ? $" ({y})" : string.Empty;
-            notifier?.Publish(NotificationKind.PlaceholderFilled, $"🎬 Фільм додано: {movie.Title}{year}\n{ReleaseLabels.Summary(labels)}\n{release.Title}".Replace("\n\n", "\n"));
+            notifier?.Publish(NotificationKind.PlaceholderFilled, $"🎬 Фільм додано: {movie.Title}{year}\n{ReleaseLabels.Summary(labels, profile.AudioLanguage)}\n{release.Title}".Replace("\n\n", "\n"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

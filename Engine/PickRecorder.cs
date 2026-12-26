@@ -87,11 +87,11 @@ public sealed class PickRecorder
     private static int Closeness(string? code) => code switch
     {
         null => 0,
-        "metadata_unavailable" or "hash_mismatch" or "ambiguous_files" or "file_title_mismatch" or "unsafe_files" or "no_wanted_episodes" or "ukr_external_only"
+        "metadata_unavailable" or "hash_mismatch" or "ambiguous_files" or "file_title_mismatch" or "unsafe_files" or "no_wanted_episodes" or "preferred_audio_external_only"
             or "torrent_already_present" or "file_metadata_mismatch" or "torrserver_rejected" or "torrserver_unavailable"
             or "metadata_pending" or "write_failed" or "intake_superseded" or "recovery_pending" or "rollback_pending" => 1,
-        "no_ukrainian" or "resolution_too_high" or "too_large" or "too_small" or "dv_without_hdr" or "not_freeleech" or "no_seeders" or "season_numbering" => 2,
-        "id_missing" or "nothing_new" or "already_held" or "other_release" or "no_torrent_file" or "wrong_season" or "ukr_not_delivered" => 3,
+        "no_preferred_audio" or "resolution_too_high" or "too_large" or "too_small" or "dv_without_hdr" or "not_freeleech" or "no_seeders" or "season_numbering" => 2,
+        "id_missing" or "nothing_new" or "already_held" or "other_release" or "no_torrent_file" or "wrong_season" or "preferred_audio_not_delivered" => 3,
         _ => 4
     };
 

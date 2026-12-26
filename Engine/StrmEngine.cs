@@ -208,7 +208,7 @@ public partial class StrmEngine
     public const string AddedBySync = "sync";
     public const string AddedByAutoEpisodes = "auto-episodes";
     public const string AddedByDiscovery = "discovery";
-    public const string AddedByUkrUpgrade = "auto-ukrainian";
+    public const string AddedByAudioUpgrade = "auto-audio";
     public const string AddedByStaleReplace = "auto-stale";
 
     /// <summary><see cref="StrmSyncResult.ErrorMessage"/> for a torrent a service is placing itself right now (see <see cref="ReservePlacement"/>).</summary>

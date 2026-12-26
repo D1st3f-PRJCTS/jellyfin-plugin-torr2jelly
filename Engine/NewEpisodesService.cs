@@ -85,7 +85,7 @@ public sealed class NewEpisodesService
 
     private readonly WatchedStateGuard? _guard;
     private readonly Notifier? _notifier;
-    private readonly UkrUpgradeService? _ukr;
+    private readonly AudioUpgradeService? _audio;
     private readonly TorrentGrabMemory? _grabs;
     private readonly ItemRefresher? _refresher;
     private readonly RequestStore? _requests;
@@ -125,7 +125,7 @@ public sealed class NewEpisodesService
         ILogger<NewEpisodesService> logger,
         WatchedStateGuard? guard = null,
         Notifier? notifier = null,
-        UkrUpgradeService? ukr = null,
+        AudioUpgradeService? audio = null,
         TorrentGrabMemory? grabs = null,
         RequestStore? requests = null,
         ItemRefresher? refresher = null)
@@ -133,7 +133,7 @@ public sealed class NewEpisodesService
         _refresher = refresher;
         _guard = guard;
         _notifier = notifier;
-        _ukr = ukr;
+        _audio = audio;
         _grabs = grabs;
         _requests = requests;
         _tmdb = tmdb;
@@ -400,7 +400,7 @@ public sealed class NewEpisodesService
             report.Changes.Add($"{item.Name}: {added}");
             _logger.LogInformation("New episodes of '{Name}': {Episodes} ({Release})", item.Name, added, outcome.ReleaseTitle);
             var labels = outcome.Picked?.Labels;
-            _notifier?.Publish(NotificationKind.EpisodeAdded, $"📺 {item.Name}: додано {added}\n{ReleaseLabels.Summary(labels)}\n{outcome.ReleaseTitle}".Replace("\n\n", "\n"));
+            _notifier?.Publish(NotificationKind.EpisodeAdded, $"📺 {item.Name}: додано {added}\n{ReleaseLabels.Summary(labels, QualityProfile.Current.AudioLanguage)}\n{outcome.ReleaseTitle}".Replace("\n\n", "\n"));
             return true;
         }
 
@@ -622,7 +622,7 @@ public sealed class NewEpisodesService
                 continue;
             }
 
-            // The right series and season: now the quality profile (Ukrainian audio, resolution, size per episode).
+            // The right series and season: now the quality profile (audio language, resolution, size per episode).
             // The tracker's updated copy of the release the season comes from is the release the user already has: it
             // keeps replacing it in place whatever the profile says, which only ranks it.
             var verdict = profile.Evaluate(release, episode: true);
@@ -699,9 +699,9 @@ public sealed class NewEpisodesService
                     continue;
                 }
 
-                if (known.ExternalUkrainianFile != null && profile.RequiresUkrainian && !candidate.SameRelease)
+                if (profile.RequiresLanguage && known.ExternalFileFor(profile.AudioLanguage) is { } knownExternal && !candidate.SameRelease)
                 {
-                    recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(known.ExternalUkrainianFile));
+                    recorder.Reject(release, "preferred_audio_external_only", ExternalAudio.Detail(knownExternal, profile.AudioLanguage));
                     continue;
                 }
 
@@ -780,8 +780,8 @@ public sealed class NewEpisodesService
                 continue;
             }
 
-            // Ukrainian audio only as a separate file: a .strm plays the video alone, so it does not count as Ukrainian.
-            var externalUkr = ExternalAudio.UkrainianTrackFile(metadata);
+            // The language only as a separate audio file: a .strm plays the video alone, so it does not count.
+            var externalAudio = ExternalAudio.TrackFile(metadata, profile.AudioLanguage);
             _grabs?.Remember(release, metadata, null, episodes: true);
             if (Held(metadata.Hash))
             {
@@ -789,9 +789,9 @@ public sealed class NewEpisodesService
                 continue;
             }
 
-            if (externalUkr != null && profile.RequiresUkrainian && !candidate.SameRelease)
+            if (externalAudio != null && profile.RequiresLanguage && !candidate.SameRelease)
             {
-                recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(externalUkr));
+                recorder.Reject(release, "preferred_audio_external_only", ExternalAudio.Detail(externalAudio, profile.AudioLanguage));
                 continue;
             }
 
@@ -896,10 +896,10 @@ public sealed class NewEpisodesService
                 .ToList();
             _guard?.MarkFresh(freshFiles);
 
-            // Taken without Ukrainian audio: the switch to a Ukrainian version looks for one later.
-            if (release.Labels?.Ukrainian != true)
+            // Taken without the preferred audio language: the switch to a version in it looks for one later.
+            if (profile.AudioLanguage.Length > 0 && !profile.HasPreferredAudio(release.Labels))
             {
-                _ukr?.NoteAddedWithoutUkrainian(_engine.ListSeriesEpisodes(item.Dir).Where(f => TorrentHash.Equal(f.Hash, metadata.Hash)).Select(f => f.Path), release.Title);
+                _audio?.NoteAddedWithoutPreferredAudio(_engine.ListSeriesEpisodes(item.Dir).Where(f => TorrentHash.Equal(f.Hash, metadata.Hash)).Select(f => f.Path), release.Title);
             }
 
             recorder.Pick(release);
@@ -940,14 +940,14 @@ public sealed class NewEpisodesService
 
     /// <summary>
     /// The message for a search whose releases were all refused, when the reason is one the user can act on: the
-    /// releases exist, but without Ukrainian audio, outside the quality profile, or not freeleech.
+    /// releases exist, but without the preferred audio language, outside the quality profile, or not freeleech.
     /// </summary>
     internal static string? ExplainNoCandidate(PickRecorder recorder)
     {
         var (_, counts) = recorder.Build(0);
-        if (counts.ContainsKey("no_ukrainian"))
+        if (counts.ContainsKey("no_preferred_audio"))
         {
-            return "роздачі з цими серіями вже є, але без української озвучки; чекаємо на реліз з UKR";
+            return "роздачі з цими серіями вже є, але без озвучки бажаною мовою; чекаємо на такий реліз";
         }
 
         if (counts.Keys.Any(k => k is "resolution_too_high" or "too_large" or "too_small" or "dv_without_hdr"))

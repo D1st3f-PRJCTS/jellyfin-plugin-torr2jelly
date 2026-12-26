@@ -77,7 +77,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<PlaceholderMoviesService>();
         serviceCollection.AddSingleton<WatchedStateGuard>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<WatchedStateGuard>());
-        // Phase 3 features: notifications, next-episode prewarm, the switch to Ukrainian audio.
+        // Phase 3 features: notifications, next-episode prewarm, the switch to the preferred audio language.
         // The bot token is part of the request path: the client's request logging (URI at Information) stays off.
         serviceCollection.AddHttpClient(Engine.Notifications.TelegramChannel.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
             .RemoveAllLoggers();
@@ -90,7 +90,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<Engine.Notifications.Notifier>());
         serviceCollection.AddSingleton<Engine.Notifications.HealthMonitor>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<Engine.Notifications.HealthMonitor>());
-        serviceCollection.AddSingleton<UkrUpgradeService>();
+        serviceCollection.AddSingleton<AudioUpgradeService>();
         serviceCollection.AddHttpClient(NextEpisodePrewarmer.HttpClientName, client => client.Timeout = Timeout.InfiniteTimeSpan);
         serviceCollection.AddSingleton<NextEpisodePrewarmer>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<NextEpisodePrewarmer>());

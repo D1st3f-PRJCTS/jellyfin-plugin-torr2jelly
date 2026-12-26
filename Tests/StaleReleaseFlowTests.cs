@@ -456,7 +456,7 @@ public static class StaleReleaseFlowTests
         // whatever the profile's language setting says.
         using (var f = new StaleFixture())
         {
-            f.Config.QualityUkrainianAudio = "required";
+            f.Config.PreferredAudioLanguage = "uk"; f.Config.PreferredAudioMode = "required";
             var (oldHash, strm) = await f.AddMovie("Sample.Movie.2020.1080p.WEB-DL.UKR.mkv", 4 * Gb, OldMovie + " UKR");
             f.PreFail(oldHash);
             f.Server[oldHash].Trackers = new() { f.Tracker(2) };
@@ -465,7 +465,7 @@ public static class StaleReleaseFlowTests
             await f.Run();
             var entry = f.Entry(oldHash);
             check(entry.State == "replaced" && entry.NewHash == other && StaleFixture.HashOf(strm) == other, "stale/language: a replacement without Ukrainian audio takes the place of one with it (even with 'required' in the settings)");
-            check(!f.Server.ContainsKey(oldHash) && f.Server.ContainsKey(other) && !entry.Candidates.Any(c => c.Rejection is "worse_no_ukrainian" or "no_ukrainian"), "stale/language: the language is no reason to refuse a candidate");
+            check(!f.Server.ContainsKey(oldHash) && f.Server.ContainsKey(other) && !entry.Candidates.Any(c => c.Rejection is "worse_no_ukrainian" or "no_preferred_audio"), "stale/language: the language is no reason to refuse a candidate");
         }
 
         // A worse picture is a version next to it, language or not.
@@ -505,17 +505,17 @@ public static class StaleReleaseFlowTests
         }
 
         // The profile without the language keeps the rest.
-        var cfg = new PluginConfiguration { QualityUkrainianAudio = "required", QualityMaxResolution = 1080, QualityHdrPreference = "prefer", QualityRejectDolbyVisionWithoutHdr = true, QualityMinMovieSizeMb = 100, QualityMaxMovieSizeMb = 5000, QualityMaxEpisodeSizeMb = 800 };
+        var cfg = new PluginConfiguration { PreferredAudioLanguage = "uk", PreferredAudioMode = "required", QualityMaxResolution = 1080, QualityHdrPreference = "prefer", QualityRejectDolbyVisionWithoutHdr = true, QualityMinMovieSizeMb = 100, QualityMaxMovieSizeMb = 5000, QualityMaxEpisodeSizeMb = 800 };
         var profile = QualityProfile.FromConfig(cfg);
         var bare = profile.WithoutLanguage();
-        check(bare.UkrainianAudio == "any" && bare.MaxResolution == profile.MaxResolution && bare.Hdr == profile.Hdr && bare.RejectDolbyVisionWithoutHdr == profile.RejectDolbyVisionWithoutHdr
-              && bare.MinMovieBytes == profile.MinMovieBytes && bare.MaxMovieBytes == profile.MaxMovieBytes && bare.MaxEpisodeBytes == profile.MaxEpisodeBytes && profile.UkrainianAudio == "required",
+        check(bare.AudioLanguage == "" && bare.MaxResolution == profile.MaxResolution && bare.Hdr == profile.Hdr && bare.RejectDolbyVisionWithoutHdr == profile.RejectDolbyVisionWithoutHdr
+              && bare.MinMovieBytes == profile.MinMovieBytes && bare.MaxMovieBytes == profile.MaxMovieBytes && bare.MaxEpisodeBytes == profile.MaxEpisodeBytes && profile.AudioMode == "required" && profile.AudioLanguage == "uk",
             "WithoutLanguage: only the language is dropped, every other field is copied, the original is untouched");
         TorrentSearchResult R(string title, long size = 0) => new() { Title = title, Size = size, Seeders = 5, DownloadUrl = "http://x/y", IsFreeleech = true };
         check(!profile.Evaluate(R("Sample Movie 1080p"), false).Accepted && bare.Evaluate(R("Sample Movie 1080p"), false).Accepted, "WithoutLanguage: 'required' no longer refuses a release without Ukrainian audio");
         check(bare.Evaluate(R("Sample Movie 2160p UKR"), false).Rejection == "resolution_too_high" && bare.Evaluate(R("Sample Movie 1080p DV"), false).Rejection == "dv_without_hdr" && bare.Evaluate(R("Sample Movie 1080p", 9000L * 1024 * 1024), false).Rejection == "too_large", "WithoutLanguage: the picture rules still apply");
         double Score(QualityProfile p, string title) { var r = R(title); return p.Score(r, ReleaseLabels.Parse(r)); }
-        check(Score(bare, "Sample Movie 1080p UKR") == Score(bare, "Sample Movie 1080p") && Score(QualityProfile.FromConfig(new PluginConfiguration()), "Sample Movie 1080p UKR") > Score(QualityProfile.FromConfig(new PluginConfiguration()), "Sample Movie 1080p") + 50,
+        check(Score(bare, "Sample Movie 1080p UKR") == Score(bare, "Sample Movie 1080p") && Score(QualityProfile.FromConfig(new PluginConfiguration { PreferredAudioLanguage = "uk" }), "Sample Movie 1080p UKR") > Score(QualityProfile.FromConfig(new PluginConfiguration { PreferredAudioLanguage = "uk" }), "Sample Movie 1080p") + 50,
             "WithoutLanguage: Ukrainian audio adds nothing to the score (the normal profile gives it a large bonus)");
     }
 

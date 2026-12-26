@@ -128,11 +128,11 @@ public static partial class Phase3Tests
         }
 
         // the Ukrainian-audio upgrade
-        UkrUpgradeService Stage(SeriesFixture f)
+        AudioUpgradeService Stage(SeriesFixture f)
         {
             var svc = f.NewUpgrade(grabs: Memory(f));
             svc.ListLibrary = () => new[] { SeriesEntry(f.SeriesDir) };
-            svc.NoteAddedWithoutUkrainian(StrmPaths(f), "Show S02E01-02 1080p");
+            svc.NoteAddedWithoutPreferredAudio(StrmPaths(f), "Show S02E01-02 1080p");
             return svc;
         }
 
@@ -242,14 +242,14 @@ public static partial class Phase3Tests
         }
 
         // upgrade
-        async Task<(SeriesFixture F, UkrUpgradeService Svc, string Hash, Action<DateTime> Set)> Upgrade()
+        async Task<(SeriesFixture F, AudioUpgradeService Svc, string Hash, Action<DateTime> Set)> Upgrade()
         {
             var f = new SeriesFixture();
             var now = t0;
             await f.Have("A", "Show S02E01-02 1080p", 2, 1, 2);
             var svc = f.NewUpgrade(grabs: Memory(f, () => now));
             svc.ListLibrary = () => new[] { SeriesEntry(f.SeriesDir) };
-            svc.NoteAddedWithoutUkrainian(StrmPaths(f), "Show S02E01-02 1080p");
+            svc.NoteAddedWithoutPreferredAudio(StrmPaths(f), "Show S02E01-02 1080p");
             var hash = f.Offer("N", "Show S02E01-02 1080p UKR", 2, 5, 6, withHash: false);
             await svc.RunAsync(true, default);
             return (f, svc, hash, d => now = d);
@@ -419,14 +419,14 @@ public static partial class Phase3Tests
     // ---------------------------------------------------------------- Reset
     private static async Task ResetTests(Action<bool, string> check)
     {
-        async Task<(SeriesFixture F, UkrUpgradeService Svc, string Hash, UkrUpgradeService.LibraryEntry Entry)> Attention()
+        async Task<(SeriesFixture F, AudioUpgradeService Svc, string Hash, AudioUpgradeService.LibraryEntry Entry)> Attention()
         {
             var f = new SeriesFixture();
             await f.Have("A", "Show S02E01-02 1080p", 2, 1, 2);
             var svc = f.NewUpgrade();
             var entry = SeriesEntry(f.SeriesDir);
             svc.ListLibrary = () => new[] { entry };
-            svc.NoteAddedWithoutUkrainian(StrmPaths(f), "Show S02E01-02 1080p");
+            svc.NoteAddedWithoutPreferredAudio(StrmPaths(f), "Show S02E01-02 1080p");
             var hash = TorrentHash.Normalize(f.Offer("U", "Show S02E01-02 1080p UKR", 2, 1, 2));
             await svc.RunAsync(true, default);
             foreach (var kv in f.Strm().Where(kv => TorrentHash.Equal(kv.Value, hash))) File.WriteAllText(Path.ChangeExtension(Path.Combine(f.SeriesDir, kv.Key), ".nfo"), NfoEnglish);
@@ -452,10 +452,10 @@ public static partial class Phase3Tests
             // the next run searches again, and the same torrent is still refused
             foreach (var kv in f1.Strm().Where(kv => TorrentHash.Equal(kv.Value, hash1)).ToList()) { File.Delete(Path.Combine(f1.SeriesDir, kv.Key)); File.Delete(Path.ChangeExtension(Path.Combine(f1.SeriesDir, kv.Key), ".nfo")); }
             f1.Server.Remove(hash1);
-            svc1.NoteAddedWithoutUkrainian(StrmPaths(f1), null);
+            svc1.NoteAddedWithoutPreferredAudio(StrmPaths(f1), null);
             var downloads = f1.Downloads;
             var report = await svc1.RunAsync(true, default);
-            check(report.Searched >= 1 && f1.Downloads == downloads && svc1.Status().Single().Candidates.Any(c => c.Rejection == "ukr_not_delivered"), "reset: the next run searches again and refuses the failed torrent without a download");
+            check(report.Searched >= 1 && f1.Downloads == downloads && svc1.Status().Single().Candidates.Any(c => c.Rejection == "preferred_audio_not_delivered"), "reset: the next run searches again and refuses the failed torrent without a download");
 
             // the new release is taken
             f1.Offer("V", "Show S02E01-02 2160p UKR", 2, 1, 2);
@@ -468,8 +468,8 @@ public static partial class Phase3Tests
         using (f2)
         {
             var json = JsonNode.Parse(File.ReadAllText(Stat(f2.Root)))!;
-            json["Items"]![0]!["State"] = "error";
-            json["Items"]![0]!["Message"] = "помилка";
+            json["Languages"]!["uk"]!["Items"]![0]!["State"] = "error";
+            json["Languages"]!["uk"]!["Items"]![0]!["Message"] = "помилка";
             File.WriteAllText(Stat(f2.Root), json.ToJsonString());
             var fresh = f2.NewUpgrade();
             fresh.ListLibrary = () => new[] { entry2 };
@@ -483,7 +483,7 @@ public static partial class Phase3Tests
             var svc = f.NewUpgrade();
             var entry = SeriesEntry(f.SeriesDir);
             svc.ListLibrary = () => new[] { entry };
-            svc.NoteAddedWithoutUkrainian(StrmPaths(f), "Show S02E01-02 1080p");
+            svc.NoteAddedWithoutPreferredAudio(StrmPaths(f), "Show S02E01-02 1080p");
             await svc.RunAsync(true, default);
             check(svc.Status().Single().State == "waiting" && svc.Reset(entry.ItemId, null) == 0, "reset: a waiting item has nothing to reset");
             f.Offer("U", "Show S02E01-02 1080p UKR", 2, 1, 2);
@@ -495,15 +495,15 @@ public static partial class Phase3Tests
         var (f3, svc3, _, entry3) = await Attention();
         using (f3)
         {
-            var controller = new UkrUpgradeController(svc3, NullLogger<UkrUpgradeController>.Instance);
+            var controller = new AudioUpgradeController(svc3, NullLogger<AudioUpgradeController>.Instance);
             var missing = controller.Reset(Guid.NewGuid(), null);
             check(missing is NotFoundObjectResult, "reset/api: an item with nothing to reset is a 404");
             var ok = controller.Reset(entry3.ItemId, 2) as OkObjectResult;
             check(ok != null && (int)ok.Value!.GetType().GetProperty("reset")!.GetValue(ok.Value)! == 1, "reset/api: 200 with the number reset");
             check(controller.Reset(entry3.ItemId, 2) is NotFoundObjectResult, "reset/api: the second time it is a 404");
-            var method = typeof(UkrUpgradeController).GetMethod("Reset")!;
+            var method = typeof(AudioUpgradeController).GetMethod("Reset")!;
             var post = method.GetCustomAttribute<HttpPostAttribute>();
-            check(post != null && post.Template == "Reset" && typeof(UkrUpgradeController).GetCustomAttribute<AuthorizeAttribute>()?.Policy == "RequiresElevation" && method.GetCustomAttribute<AllowAnonymousAttribute>() == null, "reset/api: POST UkrUpgrade/Reset, under the administrators' policy");
+            check(post != null && post.Template == "Reset" && typeof(AudioUpgradeController).GetCustomAttribute<AuthorizeAttribute>()?.Policy == "RequiresElevation" && method.GetCustomAttribute<AllowAnonymousAttribute>() == null, "reset/api: POST UkrUpgrade/Reset, under the administrators' policy");
         }
     }
 
@@ -517,7 +517,7 @@ public static partial class Phase3Tests
             var grabs = Memory(f);
             var svc = f.NewUpgrade(grabs: grabs);
             svc.ListLibrary = () => new[] { SeriesEntry(f.SeriesDir) };
-            svc.NoteAddedWithoutUkrainian(StrmPaths(f), "Show S02E01-02 1080p");
+            svc.NoteAddedWithoutPreferredAudio(StrmPaths(f), "Show S02E01-02 1080p");
             f.Offer("N", "Show S02E01-02 1080p UKR", 2, 1, 2, withHash: false);
             f.DownloadFails = true;
             var uploads = f.Uploads;
@@ -588,7 +588,7 @@ public static partial class Phase3Tests
             await f.Have("A", "Show S02E01-02 1080p", 2, 1, 2);
             var svc = f.NewUpgrade(grabs: Memory(f));
             svc.ListLibrary = () => new[] { SeriesEntry(f.SeriesDir) };
-            svc.NoteAddedWithoutUkrainian(StrmPaths(f), "Show S02E01-02 1080p");
+            svc.NoteAddedWithoutPreferredAudio(StrmPaths(f), "Show S02E01-02 1080p");
             f.Offer("N", "Show S02E01-02 1080p UKR", 2, 5, 6, withHash: false); // a partial pack of the season: none of the wanted episodes
             await svc.RunAsync(true, default);
             check(f.Downloads == 1 && svc.Status().Single().Candidates.Single().Rejection == "no_wanted_episodes", "first run/upgrade: copies from the several queries of one run are one candidate: one download");

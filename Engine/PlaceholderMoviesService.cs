@@ -67,7 +67,7 @@ public sealed class PlaceholderMoviesService
     private readonly WatchedStateGuard? _guard;
     private readonly ItemRefresher? _refresher;
     private readonly Notifier? _notifier;
-    private readonly UkrUpgradeService? _ukr;
+    private readonly AudioUpgradeService? _audio;
     private readonly TmdbClient _tmdb;
     private readonly StrmEngine _engine;
     private readonly MovieDiscoveryService _discovery;
@@ -85,12 +85,12 @@ public sealed class PlaceholderMoviesService
     /// <summary>.torrent files downloaded per run at most: every download is a grab on a private tracker.</summary>
     internal int MaxGrabsPerRun { get; set; } = 20;
 
-    public PlaceholderMoviesService(TmdbClient tmdb, StrmEngine engine, MovieDiscoveryService discovery, IApplicationPaths paths, ILogger<PlaceholderMoviesService> logger, WatchedStateGuard? guard = null, Notifier? notifier = null, UkrUpgradeService? ukr = null, ItemRefresher? refresher = null)
+    public PlaceholderMoviesService(TmdbClient tmdb, StrmEngine engine, MovieDiscoveryService discovery, IApplicationPaths paths, ILogger<PlaceholderMoviesService> logger, WatchedStateGuard? guard = null, Notifier? notifier = null, AudioUpgradeService? audio = null, ItemRefresher? refresher = null)
     {
         _guard = guard;
         _refresher = refresher;
         _notifier = notifier;
-        _ukr = ukr;
+        _audio = audio;
         _tmdb = tmdb;
         _engine = engine;
         _discovery = discovery;
@@ -216,7 +216,7 @@ public sealed class PlaceholderMoviesService
             var streams = Directory.EnumerateFiles(placeholder.Folder, "*.strm")
                 .Where(path => TorrentHash.TryExtractFromStrm(File.ReadAllText(path), out _))
                 .ToList();
-            // The note for the switch to Ukrainian audio and the message come from the add itself (MovieDiscoveryService),
+            // The note for the switch to the preferred audio language and the message come from the add itself (MovieDiscoveryService),
             // which "Trending now" Add shares.
             _guard?.MarkFresh(streams);
             state.State = "added";
@@ -302,8 +302,8 @@ public sealed class PlaceholderMoviesService
     private static string Explain(string reason, IReadOnlyCollection<string> rejections) => reason switch
     {
         // The closest refusals first: a release of this movie that only the quality profile turned down.
-        "no_verified_release" or "no_verified_files" when rejections.Contains("no_ukrainian") =>
-            "роздачі цього фільму є, але без української озвучки; чекаємо на реліз з UKR",
+        "no_verified_release" or "no_verified_files" when rejections.Contains("no_preferred_audio") =>
+            "роздачі цього фільму є, але без озвучки бажаною мовою; чекаємо на такий реліз",
         "no_verified_release" or "no_verified_files" when rejections.Any(r => r is "resolution_too_high" or "too_large" or "too_small" or "dv_without_hdr") =>
             "роздачі цього фільму є, але жодна не підходить під профіль якості",
         "no_verified_release" when rejections.Contains("id_missing") && rejections.Contains("not_freeleech") =>

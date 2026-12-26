@@ -8,7 +8,7 @@ namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 
 /// <summary>
 /// The user's quality and audio profile, as the automatic picks apply it. A rule the user set as a limit
-/// ("Ukrainian required", maximum resolution, size limits, no Dolby Vision without HDR10) refuses a release; a
+/// (an audio language required, maximum resolution, size limits, no Dolby Vision without HDR10) refuses a release; a
 /// preference only ranks it. The score is used after a release has proven to be the right title: identity is
 /// checked before the profile, never weighed against it.
 /// </summary>
@@ -19,7 +19,11 @@ public sealed class QualityProfile
     /// <summary>How far a release's own size may exceed a size limit before the files are read.</summary>
     internal const double LargeMargin = 1.25;
 
-    public string UkrainianAudio { get; init; } = "preferred";
+    /// <summary>The preferred audio language (ISO 639-1), or empty: the language is not weighed at all.</summary>
+    public string AudioLanguage { get; init; } = string.Empty;
+
+    /// <summary>"required" (a release without the language is refused) or "preferred" (it is ranked first).</summary>
+    public string AudioMode { get; init; } = "preferred";
     public int MaxResolution { get; init; }
     public string Hdr { get; init; } = "any";
     public bool RejectDolbyVisionWithoutHdr { get; init; }
@@ -27,14 +31,16 @@ public sealed class QualityProfile
     public long MaxMovieBytes { get; init; }
     public long MaxEpisodeBytes { get; init; }
 
-    public bool RequiresUkrainian => UkrainianAudio == "required";
+    /// <summary>Whether a release has to carry the preferred audio language.</summary>
+    public bool RequiresLanguage => AudioLanguage.Length > 0 && AudioMode == "required";
 
     public static QualityProfile FromConfig(PluginConfiguration? config)
     {
         config ??= new PluginConfiguration();
         return new QualityProfile
         {
-            UkrainianAudio = (config.QualityUkrainianAudio ?? "preferred").Trim().ToLowerInvariant(),
+            AudioLanguage = AudioLanguages.Normalize(config.PreferredAudioLanguage),
+            AudioMode = string.Equals(config.PreferredAudioMode?.Trim(), "required", StringComparison.OrdinalIgnoreCase) ? "required" : "preferred",
             MaxResolution = Math.Max(0, config.QualityMaxResolution),
             Hdr = (config.QualityHdrPreference ?? "any").Trim().ToLowerInvariant(),
             RejectDolbyVisionWithoutHdr = config.QualityRejectDolbyVisionWithoutHdr,
@@ -49,7 +55,8 @@ public sealed class QualityProfile
     /// <summary>The same profile with the audio language left out: neither required nor ranked (the picture rules stay).</summary>
     public QualityProfile WithoutLanguage() => new()
     {
-        UkrainianAudio = "any",
+        AudioLanguage = string.Empty,
+        AudioMode = AudioMode,
         MaxResolution = MaxResolution,
         Hdr = Hdr,
         RejectDolbyVisionWithoutHdr = RejectDolbyVisionWithoutHdr,
@@ -67,15 +74,15 @@ public sealed class QualityProfile
     /// <summary>
     /// Judges <paramref name="release"/> by its name. <paramref name="episode"/> selects the episode size limit, applied
     /// to <see cref="ReleaseLabelsDto.SizePerEpisode"/>; the exact size check comes once the files are known
-    /// (<see cref="CheckSize"/>). <paramref name="forceUkrainian"/>: the release must carry Ukrainian
-    /// audio whatever the profile says (the switch to a Ukrainian version).
+    /// (<see cref="CheckSize"/>). <paramref name="forceLanguage"/>: the release must carry the preferred audio
+    /// language whatever the mode says (the switch to a version in that language).
     /// </summary>
-    public Verdict Evaluate(TorrentSearchResult release, bool episode, bool forceUkrainian = false)
+    public Verdict Evaluate(TorrentSearchResult release, bool episode, bool forceLanguage = false)
     {
         var labels = release.Labels ??= ReleaseLabels.Parse(release);
-        if ((RequiresUkrainian || forceUkrainian) && !labels.Ukrainian)
+        if (AudioLanguage.Length > 0 && (RequiresLanguage || forceLanguage) && !labels.HasAudio(AudioLanguage))
         {
-            return new Verdict("no_ukrainian", labels.UkrainianSubtitles ? "лише українські субтитри" : null, 0);
+            return new Verdict("no_preferred_audio", labels.HasSubtitles(AudioLanguage) ? "лише субтитри мовою «" + AudioLanguages.NameOf(AudioLanguage) + "»" : null, 0);
         }
 
         var height = ReleaseLabels.Height(labels);
@@ -110,6 +117,9 @@ public sealed class QualityProfile
         return new Verdict(null, null, Score(release, labels));
     }
 
+    /// <summary>Whether the labels list the preferred audio language (false when none is preferred).</summary>
+    public bool HasPreferredAudio(ReleaseLabelsDto? labels) => AudioLanguage.Length > 0 && labels?.HasAudio(AudioLanguage) == true;
+
     /// <summary>The size limits alone, for a size learnt from the torrent's files; null when <paramref name="bytes"/> fits.</summary>
     public Verdict? CheckSize(long? bytes, bool episode)
     {
@@ -133,13 +143,13 @@ public sealed class QualityProfile
     }
 
     /// <summary>
-    /// Higher is better. Ukrainian audio (when preferred) outweighs everything else; then the picture (resolution,
+    /// Higher is better. The preferred audio language (when set) outweighs everything else; then the picture (resolution,
     /// HDR as the profile asks, source) and the swarm (seeders start the stream sooner) weigh about the same.
     /// </summary>
     public double Score(TorrentSearchResult release, ReleaseLabelsDto labels)
     {
         double score = 0;
-        if (UkrainianAudio != "any" && labels.Ukrainian)
+        if (HasPreferredAudio(labels))
         {
             score += 100;
         }

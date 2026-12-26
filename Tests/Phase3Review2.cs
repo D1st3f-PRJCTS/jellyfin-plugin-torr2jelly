@@ -26,10 +26,10 @@ public static partial class Phase3Tests
         MovieFolderTests(check);
     }
 
-    private static string Stat(string root) => Path.Combine(root, "data", "torr2jelly-ukr.json");
+    private static string Stat(string root) => Path.Combine(root, "data", "torr2jelly-audio.json");
 
     private static List<JsonNode> StateItems(SeriesFixture f) => File.Exists(Stat(f.Root))
-        ? (JsonNode.Parse(File.ReadAllText(Stat(f.Root)))!["Items"]!.AsArray().Select(n => n!).ToList()) : new();
+        ? (JsonNode.Parse(File.ReadAllText(Stat(f.Root)))!["Languages"]!["uk"]!["Items"]!.AsArray().Select(n => n!).ToList()) : new();
 
     // ---------------------------------------------------------------- other folders of a series, single-season preference
     private static async Task SiblingFolders(Action<bool, string> check)
@@ -42,7 +42,7 @@ public static partial class Phase3Tests
             var sibling = await f.AddTwinFolder("S1", 1, 1, 2);
             await f.AddTwinFolder("S2", 2, 3, 3); // the same series folder also holds S02E03
             svc.ListLibrary = () => new[] { SeriesEntry(f.SeriesDir), SeriesEntry(sibling) };
-            svc.NoteAddedWithoutUkrainian(StrmPaths(f), "Show S02E01-02 1080p");
+            svc.NoteAddedWithoutPreferredAudio(StrmPaths(f), "Show S02E01-02 1080p");
             f.OfferPack("P", "Show S01-S03 1080p UKR", (1, 1, 2), (2, 1, 4), (3, 1, 2));
             var report = await svc.RunAsync(true, default);
             var fresh = ((System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>)typeof(WatchedStateGuard)
@@ -58,7 +58,7 @@ public static partial class Phase3Tests
             var svc = f.NewUpgrade();
             await f.Have("A", "Show S02E01-02 1080p", 2, 1, 2);
             svc.ListLibrary = () => new[] { SeriesEntry(f.SeriesDir) };
-            svc.NoteAddedWithoutUkrainian(StrmPaths(f), null);
+            svc.NoteAddedWithoutPreferredAudio(StrmPaths(f), null);
             f.OfferPack("P", "Show S01-S03 1080p UKR", (1, 1, 2), (2, 1, 2), (3, 1, 2)); // seeded higher, so ranked first
             f.Offer("S", "Show S02E01-02 1080p UKR", 2, 1, 2, seeders: 1);
             await svc.RunAsync(true, default);
@@ -78,21 +78,21 @@ public static partial class Phase3Tests
             await f.Have("A", "Show S02E01-02 1080p", 2, 1, 2);
             var svc = f.NewUpgrade(grabs: Memory(f));
             svc.ListLibrary = () => new[] { SeriesEntry(f.SeriesDir) };
-            svc.NoteAddedWithoutUkrainian(StrmPaths(f), null);
+            svc.NoteAddedWithoutPreferredAudio(StrmPaths(f), null);
             f.OfferFiles("X", "Show S02E01-02 1080p UKR", files);
             await svc.RunAsync(true, default);
             var entry = svc.Status().Single();
             var c = entry.Candidates.Single();
-            check(entry.State == "waiting" && c.Rejection == "ukr_external_only" && c.RejectionDetail!.Contains(".mka") && f.Uploads == 0 && !c.Picked, "external audio: the Ukrainian switch refuses a release whose Ukrainian is a separate audio file");
+            check(entry.State == "waiting" && c.Rejection == "preferred_audio_external_only" && c.RejectionDetail!.Contains(".mka") && f.Uploads == 0 && !c.Picked, "external audio: the Ukrainian switch refuses a release whose Ukrainian is a separate audio file");
             await svc.RunAsync(true, default);
-            check(f.Downloads == 1 && svc.Status().Single().Candidates.Single().Rejection == "ukr_external_only", "external audio: the refusal is answered from memory the next time");
+            check(f.Downloads == 1 && svc.Status().Single().Candidates.Single().Rejection == "preferred_audio_external_only", "external audio: the refusal is answered from memory the next time");
         }
 
         // new episodes: only when Ukrainian is required
         foreach (var required in new[] { true, false })
         {
             using var f = new SeriesFixture();
-            if (required) f.Config.QualityUkrainianAudio = "required";
+if (required) { f.Config.PreferredAudioLanguage = "uk"; f.Config.PreferredAudioMode = "required"; }
             await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
             f.Air(2, 3);
             f.OfferFiles("X", "Show S02E01-03 720p UKR", new[] { ("Show.S02E01.mkv", 1001L), ("Show.S02E02.mkv", 1002L), ("Show.S02E03.mkv", 1003L), ("Show.S02E03.UKR.mka", 50L) });
@@ -100,7 +100,7 @@ public static partial class Phase3Tests
             await svc.RunAsync(true, null, default);
             var state = svc.Status().Single();
             if (required)
-                check(state.Candidates.Single().Rejection == "ukr_external_only" && !state.Candidates.Any(c => c.Picked), "external audio: new episodes with Ukrainian required refuse a release with only a separate Ukrainian file");
+                check(state.Candidates.Single().Rejection == "preferred_audio_external_only" && !state.Candidates.Any(c => c.Picked), "external audio: new episodes with Ukrainian required refuse a release with only a separate Ukrainian file");
             else
                 check(state.Candidates.Single().Picked, "external audio: with Ukrainian merely preferred the release is taken");
         }
@@ -110,30 +110,30 @@ public static partial class Phase3Tests
         using (var f = new Fixture())
         {
             var cfg = Plugin.Instance!.Configuration;
-            cfg.QualityUkrainianAudio = "required";
+            cfg.PreferredAudioLanguage = "uk"; cfg.PreferredAudioMode = "required";
             f.UseTorrent(movieFiles);
             var result = await f.Service.AddAsync(603, default);
-            check(result.Status == "placeholder" && result.Rejections.Contains("ukr_external_only") && f.Uploads == 0, "external audio: a movie add with Ukrainian required refuses a separate Ukrainian audio file");
+            check(result.Status == "placeholder" && result.Rejections.Contains("preferred_audio_external_only") && f.Uploads == 0, "external audio: a movie add with Ukrainian required refuses a separate Ukrainian audio file");
         }
 
         using (var f = new Fixture())
         {
             f.UseTorrent(movieFiles);
             var result = await f.Service.AddAsync(603, default);
-            check(!result.Rejections.Contains("ukr_external_only"), "external audio: without 'required' a separate audio file is no reason to refuse a movie");
+            check(!result.Rejections.Contains("preferred_audio_external_only"), "external audio: without 'required' a separate audio file is no reason to refuse a movie");
         }
     }
 
     // ---------------------------------------------------------------- states: attention, remembered items
     private static async Task AttentionTests(Action<bool, string> check)
     {
-        async Task<(SeriesFixture F, UkrUpgradeService Svc, string Hash)> Added(Func<SeriesFixture, UkrUpgradeService>? make = null)
+        async Task<(SeriesFixture F, AudioUpgradeService Svc, string Hash)> Added(Func<SeriesFixture, AudioUpgradeService>? make = null)
         {
             var f = new SeriesFixture();
             await f.Have("A", "Show S02E01-02 1080p", 2, 1, 2);
             var svc = make?.Invoke(f) ?? f.NewUpgrade();
             svc.ListLibrary = () => new[] { SeriesEntry(f.SeriesDir) };
-            svc.NoteAddedWithoutUkrainian(StrmPaths(f), "Show S02E01-02 1080p");
+            svc.NoteAddedWithoutPreferredAudio(StrmPaths(f), "Show S02E01-02 1080p");
             var hash = f.Offer("U", "Show S02E01-02 1080p UKR", 2, 1, 2);
             await svc.RunAsync(true, default);
             return (f, svc, TorrentHash.Normalize(hash));
@@ -160,14 +160,14 @@ public static partial class Phase3Tests
             foreach (var kv in f1.Strm().Where(kv => TorrentHash.Equal(kv.Value, hash1)).ToList()) { File.Delete(Path.Combine(f1.SeriesDir, kv.Key)); File.Delete(Path.ChangeExtension(Path.Combine(f1.SeriesDir, kv.Key), ".nfo")); }
             f1.Server.Remove(hash1);
             var json = JsonNode.Parse(File.ReadAllText(Stat(f1.Root)))!;
-            json["Items"]![0]!["State"] = "waiting";
+            json["Languages"]!["uk"]!["Items"]![0]!["State"] = "waiting";
             File.WriteAllText(Stat(f1.Root), json.ToJsonString());
             var fresh = f1.NewUpgrade();
             fresh.ListLibrary = () => new[] { SeriesEntry(f1.SeriesDir) };
-            fresh.NoteAddedWithoutUkrainian(StrmPaths(f1), null);
+            fresh.NoteAddedWithoutPreferredAudio(StrmPaths(f1), null);
             var before = f1.Downloads;
             await fresh.RunAsync(true, default);
-            check(f1.Downloads == before && fresh.Status().Single().Candidates.Any(c => c.Rejection == "ukr_not_delivered"), "attention: a release with a failed hash is refused as ukr_not_delivered, without a download");
+            check(f1.Downloads == before && fresh.Status().Single().Candidates.Any(c => c.Rejection == "preferred_audio_not_delivered"), "attention: a release with a failed hash is refused as preferred_audio_not_delivered, without a download");
         }
 
         // part of the season is still without Ukrainian: back to waiting, not attention
@@ -176,7 +176,7 @@ public static partial class Phase3Tests
             await f.Have("A", "Show S02E01-03 1080p", 2, 1, 3);
             var svc = f.NewUpgrade();
             svc.ListLibrary = () => new[] { SeriesEntry(f.SeriesDir) };
-            svc.NoteAddedWithoutUkrainian(StrmPaths(f), null);
+            svc.NoteAddedWithoutPreferredAudio(StrmPaths(f), null);
             f.Offer("U", "Show S02E01-02 1080p UKR", 2, 1, 2);
             await svc.RunAsync(true, default);
             check(svc.Status().Single().State == "added" && svc.Status().Single().Episodes.SequenceEqual(new[] { "S02E01", "S02E02", "S02E03" }), "attention: a partial Ukrainian version is added");
@@ -219,7 +219,7 @@ public static partial class Phase3Tests
         // the tracker's updated copy of the release in use is taken whatever the profile says
         using (var f = new SeriesFixture())
         {
-            f.Config.QualityUkrainianAudio = "required";
+            f.Config.PreferredAudioLanguage = "uk"; f.Config.PreferredAudioMode = "required";
             f.Config.QualityMaxResolution = 720;
             await f.Have("A", "Show S02E01-02 1080p", 2, 1, 2);
             f.Air(2, 3);
@@ -236,7 +236,7 @@ public static partial class Phase3Tests
         // the same profile refuses another release
         using (var f = new SeriesFixture())
         {
-            f.Config.QualityUkrainianAudio = "required";
+            f.Config.PreferredAudioLanguage = "uk"; f.Config.PreferredAudioMode = "required";
             f.Config.QualityMaxResolution = 720;
             await f.Have("A", "Show S02E01-02 1080p", 2, 1, 2);
             f.Air(2, 3);
@@ -244,7 +244,7 @@ public static partial class Phase3Tests
             var svc = f.NewService();
             await svc.RunAsync(true, null, default);
             var state = svc.Status().Single();
-            check(!state.Candidates.Any(c => c.Picked) && state.Candidates.Single().Rejection == "no_ukrainian" && f.Downloads == 0, "same release: another release with the same parameters is refused by the profile");
+            check(!state.Candidates.Any(c => c.Picked) && state.Candidates.Single().Rejection == "no_preferred_audio" && f.Downloads == 0, "same release: another release with the same parameters is refused by the profile");
         }
 
         // size by file
@@ -267,14 +267,14 @@ public static partial class Phase3Tests
         foreach (var other in new[] { false, true })
         {
             using var f = new SeriesFixture();
-            f.Config.QualityUkrainianAudio = "required";
+            f.Config.PreferredAudioLanguage = "uk"; f.Config.PreferredAudioMode = "required";
             await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
             f.Air(2, 3);
             f.OfferFiles("B", other ? "Show S02E01-03 720p UKR" : "Show S02E01-03 1080p UKR", new[] { ("Show.S02E01.mkv", 1001L), ("Show.S02E02.mkv", 1002L), ("Show.S02E03.mkv", 1003L), ("Show.S02E03.UKR.mka", 50L) });
             var svc = f.NewService();
             await svc.RunAsync(true, null, default);
             var c = svc.Status().Single().Candidates.Single();
-            if (other) check(c.Rejection == "ukr_external_only" && !c.Picked, "same release: another release with a separate Ukrainian file is refused when required (control)");
+            if (other) check(c.Rejection == "preferred_audio_external_only" && !c.Picked, "same release: another release with a separate Ukrainian file is refused when required (control)");
             else check(c.Picked, "same release: the season's own release is not refused for a separate audio file");
         }
     }
@@ -292,13 +292,13 @@ public static partial class Phase3Tests
             File.WriteAllText(main, "http://torrserver.test/stream?link=" + Hex('a') + "&index=1&play\n");
             var movie = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Path = main };
             var played = false;
-            svc.ListLibrary = () => new[] { new UkrUpgradeService.LibraryEntry(movie.Id, false, "Film", "Film", 2020, main, null, 1, null) };
+            svc.ListLibrary = () => new[] { new AudioUpgradeService.LibraryEntry(movie.Id, false, "Film", "Film", 2020, main, null, 1, null) };
             svc.FindItem = p => p == main ? movie : null;
             svc.IsPlayedByAll = item => played && item.Id == movie.Id;
-            svc.NoteAddedWithoutUkrainian(new[] { main }, null);
-            check(svc.Scan(new Dictionary<string, string>()).Count == 1, "played: an unwatched movie without Ukrainian audio is a target");
+            svc.NoteAddedWithoutPreferredAudio(new[] { main }, null);
+            check(svc.Scan(new Dictionary<string, string>(), "uk").Count == 1, "played: an unwatched movie without Ukrainian audio is a target");
             played = true;
-            check(svc.Scan(new Dictionary<string, string>()).Count == 0, "played: a movie everyone has watched is not a target");
+            check(svc.Scan(new Dictionary<string, string>(), "uk").Count == 0, "played: a movie everyone has watched is not a target");
         }
 
         // seasons
@@ -312,13 +312,13 @@ public static partial class Phase3Tests
             svc.ListLibrary = () => new[] { SeriesEntry(f.SeriesDir) };
             svc.FindItem = p => items.GetValueOrDefault(p);
             svc.IsPlayedByAll = item => watched.Contains(item.Id);
-            svc.NoteAddedWithoutUkrainian(items.Keys, null);
+            svc.NoteAddedWithoutPreferredAudio(items.Keys, null);
             Episode Of(string tag) => items.Single(kv => kv.Key.Contains(tag)).Value;
             watched.Add(Of("S02E01").Id);
-            var targets = svc.Scan(new Dictionary<string, string>());
+            var targets = svc.Scan(new Dictionary<string, string>(), "uk");
             check(targets.Count == 1 && targets[0].Episodes.SequenceEqual(new[] { (2, 2), (2, 3) }), "played: watched episodes fall out of the season's target, the rest stay");
             watched.Add(Of("S02E02").Id); watched.Add(Of("S02E03").Id);
-            check(svc.Scan(new Dictionary<string, string>()).Count == 0, "played: a season everyone has watched is not a target");
+            check(svc.Scan(new Dictionary<string, string>(), "uk").Count == 0, "played: a season everyone has watched is not a target");
         }
 
         // the real play state
@@ -352,14 +352,14 @@ public static partial class Phase3Tests
             await notifier.StartAsync(default);
             var ukr = f.NewUpgrade();
             ukr.ListLibrary = () => Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories)
-                .Select(p => new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Quiver", "The Quiver", 1999, p, "tt0700603", 603, null)).Take(1).ToList();
+                .Select(p => new AudioUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Quiver", "The Quiver", 1999, p, "tt0700603", 603, null)).Take(1).ToList();
             f.ReleaseTitle = ukrainian ? "The Quiver 1999 2160p Remux UKR" : "The Quiver 1999 2160p Remux";
             var result = await f.NewService(notifier, ukr).AddAsync(603, default);
             notifier.Publish(NotificationKind.Test, "flush");
             for (var i = 0; i < 200 && !rec.Got.ToArray().Any(g => g.Text == "flush"); i++) await Task.Delay(10);
             var filled = rec.Got.ToArray().Where(g => g.Kind == NotificationKind.PlaceholderFilled).ToList();
             check(result.Status == "stream" && filled.Count == 1 && filled[0].Text.StartsWith("🎬 Фільм додано") && filled[0].Text.Contains("The Quiver") && filled[0].Text.Contains("(1999)"), $"announce: a movie add publishes one 'Фільм додано' message ({(ukrainian ? "UKR" : "no UKR")})");
-            check(ukr.Scan(new Dictionary<string, string>()).Count == (ukrainian ? 0 : 1), ukrainian ? "announce: a release with UKR in its name is not noted" : "announce: a release without UKR in its name is noted for the Ukrainian switch");
+            check(ukr.Scan(new Dictionary<string, string>(), "uk").Count == (ukrainian ? 0 : 1), ukrainian ? "announce: a release with UKR in its name is not noted" : "announce: a release without UKR in its name is noted for the Ukrainian switch");
             await notifier.StopAsync(default);
         }
 
@@ -371,7 +371,7 @@ public static partial class Phase3Tests
             await notifier.StartAsync(default);
             var ukr = f.NewUpgrade();
             ukr.ListLibrary = () => Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories)
-                .Select(p => new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Quiver", "The Quiver", 1999, p, "tt0700603", 603, null)).Take(1).ToList();
+                .Select(p => new AudioUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Quiver", "The Quiver", 1999, p, "tt0700603", 603, null)).Take(1).ToList();
             await f.Engine.CreateMoviePlaceholderAsync("Movies", "The Quiver", 1999, "tt0700603", null);
             f.ReleaseTitle = "The Quiver 1999 2160p Remux";
             f.FindReturnsQuiver = true;
@@ -381,7 +381,7 @@ public static partial class Phase3Tests
             notifier.Publish(NotificationKind.Test, "flush");
             for (var i = 0; i < 200 && !rec.Got.ToArray().Any(g => g.Text == "flush"); i++) await Task.Delay(10);
             check(report.Added == 1 && rec.Got.ToArray().Count(g => g.Kind == NotificationKind.PlaceholderFilled) == 1, "announce: a placeholder fill gives exactly one message, not two");
-            check(ukr.Scan(new Dictionary<string, string>()).Count == 1, "announce: and the movie is noted once for the Ukrainian switch");
+            check(ukr.Scan(new Dictionary<string, string>(), "uk").Count == 1, "announce: and the movie is noted once for the Ukrainian switch");
             await notifier.StopAsync(default);
         }
     }
@@ -506,23 +506,23 @@ public static partial class Phase3Tests
             return p;
         }
 
-        UkrUpgradeService.LibraryEntry Entry(string path, string name) => new(Guid.NewGuid(), false, name, name, 2020, path, null, 1, null);
+        AudioUpgradeService.LibraryEntry Entry(string path, string name) => new(Guid.NewGuid(), false, name, name, 2020, path, null, 1, null);
 
         var a = Make("Collection", "A (2020).strm", 'a');
         var b = Make("Collection", "B (2021).strm", 'b');
         svc.ListLibrary = () => new[] { Entry(a, "A"), Entry(b, "B") };
-        svc.NoteAddedWithoutUkrainian(new[] { a, b }, null);
-        check(svc.Scan(new Dictionary<string, string>()).Count == 0, "movie folders: in a folder holding several movies none is a target");
+        svc.NoteAddedWithoutPreferredAudio(new[] { a, b }, null);
+        check(svc.Scan(new Dictionary<string, string>(), "uk").Count == 0, "movie folders: in a folder holding several movies none is a target");
 
         var main = Make("Film (2020)", "Film (2020).strm", 'c');
         var version = Make("Film (2020)", "Film (2020) - extra.strm", 'd');
         var other = Make("Film (2020)", "Other (2021).strm", 'e');
         svc.ListLibrary = () => new[] { Entry(main, "Film") };
-        svc.NoteAddedWithoutUkrainian(new[] { main, version }, null);
-        var targets = svc.Scan(new Dictionary<string, string>());
+        svc.NoteAddedWithoutPreferredAudio(new[] { main, version }, null);
+        var targets = svc.Scan(new Dictionary<string, string>(), "uk");
         check(targets.Count == 1 && targets[0].Folder.EndsWith("Film (2020)"), "movie folders: the film and its version are a target");
-        check(targets[0].NotUkrainianHashes.Count == 2 && !targets[0].NotUkrainianHashes.Contains(Hex('e')), "movie folders: another movie's file in the same folder is not one of its versions");
+        check(targets[0].LackingHashes.Count == 2 && !targets[0].LackingHashes.Contains(Hex('e')), "movie folders: another movie's file in the same folder is not one of its versions");
         var titles = new Dictionary<string, string> { [Hex('e')] = "Other 1080p UKR" };
-        check(svc.Scan(titles).Count == 1, "movie folders: another movie's Ukrainian file does not make the film one that has it");
+        check(svc.Scan(titles, "uk").Count == 1, "movie folders: another movie's Ukrainian file does not make the film one that has it");
     }
 }

@@ -21,7 +21,7 @@ public static partial class Phase3Tests
     private static TorrentGrabMemory Memory(SeriesFixture f, Func<DateTime>? clock = null)
         => new(f.AppPaths, NullLogger<TorrentGrabMemory>.Instance) { Clock = clock ?? (() => f.Now) };
 
-    private static UkrUpgradeService.LibraryEntry SeriesEntry(string dir) => new(Guid.NewGuid(), true, "Show", "Show", 2024, dir, null, 4242, 77);
+    private static AudioUpgradeService.LibraryEntry SeriesEntry(string dir) => new(Guid.NewGuid(), true, "Show", "Show", 2024, dir, null, 4242, 77);
 
     private static IEnumerable<string> StrmPaths(SeriesFixture f, string? only = null)
         => f.Strm().Where(kv => only == null || kv.Key.Contains(only)).Select(kv => Path.Combine(f.SeriesDir, kv.Key));
@@ -85,12 +85,12 @@ public static partial class Phase3Tests
         var external = TorrentMetadata.Read(MultiFile("P", ("Film.mkv", 1000), ("Film.UKR.mka", 50)))!;
         var ext = new TorrentSearchResult { DownloadUrl = "http://indexer.test/download/ext", Size = 9, Title = "ext" };
         memory.Remember(ext, external, null, 1000);
-        check(memory.Recall(ext)!.ExternalUkrainianFile!.EndsWith("Film.UKR.mka"), "grabs: a separate Ukrainian audio file is remembered");
+        check(memory.Recall(ext)!.ExternalFileFor("uk")!.EndsWith("Film.UKR.mka"), "grabs: a separate Ukrainian audio file is remembered");
 
         TorrentMetadata Files(params string[] paths) => TorrentMetadata.Read(MultiFile("P", paths.Select(p => (p, 10)).ToArray()))!;
-        check(ExternalAudio.UkrainianTrackFile(Files("A.mkv", "A.eng.mka")) == null && ExternalAudio.UkrainianTrackFile(Files("A.mkv", "Dua.mka")) == null, "external audio: another language, or 'ua' inside a word, is not Ukrainian");
-        check(ExternalAudio.UkrainianTrackFile(Files("A.mkv", "Audio/Українська.ac3"))!.EndsWith("Українська.ac3") && ExternalAudio.UkrainianTrackFile(Files("A.mkv", "A.UA.dts")) != null, "external audio: Ukrainian words in the path of an audio file");
-        check(ExternalAudio.UkrainianTrackFile(Files("A.UKR.mkv", "A.srt")) == null, "external audio: a video file or subtitles named UKR are no separate audio");
+        check(ExternalAudio.TrackFile(Files("A.mkv", "A.eng.mka"), "uk") == null && ExternalAudio.TrackFile(Files("A.mkv", "Dua.mka"), "uk") == null, "external audio: another language, or 'ua' inside a word, is not Ukrainian");
+        check(ExternalAudio.TrackFile(Files("A.mkv", "Audio/Українська.ac3"), "uk")!.EndsWith("Українська.ac3") && ExternalAudio.TrackFile(Files("A.mkv", "A.UA.dts"), "uk") != null, "external audio: Ukrainian words in the path of an audio file");
+        check(ExternalAudio.TrackFile(Files("A.UKR.mkv", "A.srt"), "uk") == null, "external audio: a video file or subtitles named UKR are no separate audio");
     }
 
     // ---------------------------------------------------------------- new episodes
@@ -171,11 +171,11 @@ public static partial class Phase3Tests
     private static async Task GrabUpgrade(Action<bool, string> check)
     {
         const string Claims = "Show S02E01-02 1080p UKR";
-        UkrUpgradeService Stage(SeriesFixture f, TorrentGrabMemory grabs)
+        AudioUpgradeService Stage(SeriesFixture f, TorrentGrabMemory grabs)
         {
             var svc = f.NewUpgrade(grabs: grabs);
             svc.ListLibrary = () => new[] { SeriesEntry(f.SeriesDir) };
-            svc.NoteAddedWithoutUkrainian(StrmPaths(f), "Show S02E01-02 1080p");
+            svc.NoteAddedWithoutPreferredAudio(StrmPaths(f), "Show S02E01-02 1080p");
             return svc;
         }
 
@@ -205,7 +205,7 @@ public static partial class Phase3Tests
             await svc.RunAsync(true, default);
             var entry = svc.Status().Single();
             check(f.Downloads == 2 && entry.State == "waiting" && entry.Message!.Contains("вичерпано ліміт завантажень") && entry.NextCheckUtc == f.Now.AddHours(1), "grabs/upgrade: after MaxGrabsPerRun downloads the run stops, says so and retries in an hour");
-            check(new UkrUpgradeService(f.Engine, null!, f.Client, null!, f, null!, f.AppPaths, NullLogger<UkrUpgradeService>.Instance).MaxGrabsPerRun == 10, "grabs/upgrade: the default limit is 10 a run");
+            check(new AudioUpgradeService(f.Engine, null!, f.Client, null!, f, null!, f.AppPaths, NullLogger<AudioUpgradeService>.Instance).MaxGrabsPerRun == 10, "grabs/upgrade: the default limit is 10 a run");
             await svc.RunAsync(true, default);
             check(f.Downloads == 3 && !svc.Status().Single().Message!.Contains("вичерпано"), "grabs/upgrade: the next run downloads only what it has not seen");
         }

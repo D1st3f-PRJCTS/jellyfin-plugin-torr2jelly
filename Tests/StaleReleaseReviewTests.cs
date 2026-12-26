@@ -746,8 +746,8 @@ public static class StaleReleaseReviewTests
             var oldFiles = f.Strm().Keys.OrderBy(k => k).ToList();
             f.Air(2, 2);
             var ukrHash = f.Offer("U", "Show S02E01-02 1080p UKR", 2, 1, 2);
-            svc.ListLibrary = () => new[] { new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), true, "Show", "Show", 2024, f.SeriesDir, null, 4242, 77) };
-            svc.NoteAddedWithoutUkrainian(oldFiles.Select(k => Path.Combine(f.SeriesDir, k)), "Show S02E01-02 1080p");
+            svc.ListLibrary = () => new[] { new AudioUpgradeService.LibraryEntry(Guid.NewGuid(), true, "Show", "Show", 2024, f.SeriesDir, null, 4242, 77) };
+            svc.NoteAddedWithoutPreferredAudio(oldFiles.Select(k => Path.Combine(f.SeriesDir, k)), "Show S02E01-02 1080p");
             var dirs = Directory.GetDirectories(Path.GetDirectoryName(f.SeriesDir)!).Length;
             await svc.RunAsync(true, default);
             check(during is { SkippedNotReady: 1, Failed: 0 }, "race/ukr season: a full sync between the upload and the placement skips the new torrent");
@@ -766,8 +766,8 @@ public static class StaleReleaseReviewTests
             FullSyncReport? during = null;
             f.Client = HookedClient(f, f.Paths, async () => during = await f.Engine.FullSyncAsync((await plain.ListTorrentsAsync(default))!));
             var svc = f.NewUpgrade();
-            svc.ListLibrary = () => new[] { new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Quiver", "The Quiver", 1999, old, "tt0700603", 603, null) };
-            svc.NoteAddedWithoutUkrainian(new[] { old }, Plain);
+            svc.ListLibrary = () => new[] { new AudioUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Quiver", "The Quiver", 1999, old, "tt0700603", 603, null) };
+            svc.NoteAddedWithoutPreferredAudio(new[] { old }, Plain);
             f.UseTorrent(Fixture.Variant());
             f.ReleaseTitle = Ukr;
             var folder = Path.GetDirectoryName(old)!;

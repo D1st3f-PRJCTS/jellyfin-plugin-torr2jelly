@@ -1607,7 +1607,7 @@ public sealed class StaleReleaseService
         }
 
         // Only the seasons the old torrent played: an episode of another season the pack brings along is left as
-        // Jellyfin finds it (as the switch to Ukrainian audio does).
+        // Jellyfin finds it (as the switch to the preferred audio language does).
         var oldSeasons = target.Episodes.Select(e => e.Season).ToHashSet();
         var fresh = all.Where(e => oldSeasons.Contains(e.Season) && !before.Contains(e)).ToHashSet();
         if (fresh.Count > 0)

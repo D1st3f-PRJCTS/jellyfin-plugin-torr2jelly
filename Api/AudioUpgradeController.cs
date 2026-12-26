@@ -6,24 +6,28 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Api;
 
-/// <summary>The movies and seasons waiting for a version with Ukrainian audio, and "check now". Administrators only.</summary>
+/// <summary>
+/// The movies and seasons waiting for a version in the preferred audio language, and "check now". Administrators only.
+/// Also answers on the route of releases up to 1.10 (<c>UkrUpgrade</c>) for one release.
+/// </summary>
 [ApiController]
+[Route("Plugins/Torr2Jelly/AudioUpgrade")]
 [Route("Plugins/Torr2Jelly/UkrUpgrade")]
 [Authorize(Policy = ApiPolicies.RequiresElevation)]
-public class UkrUpgradeController : ControllerBase
+public class AudioUpgradeController : ControllerBase
 {
     private static int _running;
 
-    private readonly UkrUpgradeService _service;
-    private readonly ILogger<UkrUpgradeController> _logger;
+    private readonly AudioUpgradeService _service;
+    private readonly ILogger<AudioUpgradeController> _logger;
 
-    public UkrUpgradeController(UkrUpgradeService service, ILogger<UkrUpgradeController> logger)
+    public AudioUpgradeController(AudioUpgradeService service, ILogger<AudioUpgradeController> logger)
     {
         _service = service;
         _logger = logger;
     }
 
-    /// <summary>Every movie or season known to lack Ukrainian audio, with the releases the last search looked at.</summary>
+    /// <summary>Every movie or season known to lack the preferred audio language, with the releases the last search looked at.</summary>
     [HttpGet]
     [ProducesResponseType(StatusCodes.Status200OK)]
     public ActionResult<object> Status()
@@ -34,12 +38,14 @@ public class UkrUpgradeController : ControllerBase
             item.Key = string.Empty; // server paths stay on the server
         }
 
-        var enabled = Plugin.Instance?.Configuration?.UkrUpgradeEnabled ?? true;
-        return Ok(new { running = Volatile.Read(ref _running) > 0, enabled, items });
+        var config = Plugin.Instance?.Configuration ?? new Configuration.PluginConfiguration();
+        var language = Search.AudioLanguages.Normalize(config.PreferredAudioLanguage);
+        var enabled = config.AudioUpgradeEnabled && language.Length > 0;
+        return Ok(new { running = Volatile.Read(ref _running) > 0, enabled, language, items });
     }
 
     /// <summary>
-    /// Sends a movie or season that needs attention (a Ukrainian version was added and brought none) back to the
+    /// Sends a movie or season that needs attention (a version in the language was added and did not bring it) back to the
     /// search; it is looked at in the next run (or <c>POST Check</c>). <paramref name="season"/> narrows a series to one
     /// season. 404 when the item has nothing to reset.
     /// </summary>
@@ -52,7 +58,7 @@ public class UkrUpgradeController : ControllerBase
         return reset > 0 ? Ok(new { reset }) : NotFound(new { error = "Nothing to reset for this item." });
     }
 
-    /// <summary>Starts a check in the background, ignoring the per-item schedule; <c>GET UkrUpgrade</c> shows the result.</summary>
+    /// <summary>Starts a check in the background, ignoring the per-item schedule; <c>GET AudioUpgrade</c> shows the result.</summary>
     [HttpPost("Check")]
     [ProducesResponseType(StatusCodes.Status202Accepted)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
@@ -68,11 +74,11 @@ public class UkrUpgradeController : ControllerBase
             try
             {
                 var report = await _service.RunAsync(force: true, CancellationToken.None);
-                _logger.LogInformation("Manual Ukrainian-audio check: {Searched} searched, {Added} added", report.Searched, report.Added);
+                _logger.LogInformation("Manual preferred-audio check: {Searched} searched, {Added} added", report.Searched, report.Added);
             }
             catch (Exception ex)
             {
-                _logger.LogWarning("Manual Ukrainian-audio check failed ({Type})", ex.GetType().Name);
+                _logger.LogWarning("Manual preferred-audio check failed ({Type})", ex.GetType().Name);
             }
             finally
             {

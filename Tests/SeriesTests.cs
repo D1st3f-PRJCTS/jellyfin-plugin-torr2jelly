@@ -400,7 +400,7 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
         Config = plugin.Configuration!;
         Config.MediaRootPath = Path.Combine(Root, "media"); Directory.CreateDirectory(Config.MediaRootPath);
         Config.Categories = new() { new("Shows", "shows", "show", new() { 5000 }, true) };
-        Config.TmdbApiKey = "test-key"; Config.EnableProwlarr = true; Config.EnableTorznab = false;
+        Config.TmdbApiKey = "test-key"; Config.PreferredAudioLanguage = "uk"; Config.EnableProwlarr = true; Config.EnableTorznab = false;
         Config.ProwlarrUrl = "http://indexer.test"; Config.ProwlarrApiKey = "private-test-key";
         Config.ExternalTorrServerUrl = "http://torrserver.test"; Config.TorrServerStreamUrl = "http://torrserver.test";
         _lib = DispatchProxy.Create<ILibraryManager, Proxy>();
@@ -418,12 +418,12 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
     public TmdbClient Tmdb => _tmdb;
     public ILibraryManager Library => _lib;
 
-    public NewEpisodesService NewService(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null, UkrUpgradeService? ukr = null, TorrentGrabMemory? grabs = null, RequestStore? requests = null, ItemRefresher? refresher = null) => new(_tmdb, Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<NewEpisodesService>.Instance, guard, notifier, ukr, grabs, requests: requests, refresher: refresher)
+    public NewEpisodesService NewService(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null, AudioUpgradeService? ukr = null, TorrentGrabMemory? grabs = null, RequestStore? requests = null, ItemRefresher? refresher = null) => new(_tmdb, Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<NewEpisodesService>.Instance, guard, notifier, ukr, grabs, requests: requests, refresher: refresher)
     {
         SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1), Clock = () => Now
     };
 
-    public UkrUpgradeService NewUpgrade(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null, TorrentGrabMemory? grabs = null, IUserManager? users = null, IUserDataManager? userData = null) => new(Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<UkrUpgradeService>.Instance, guard, notifier, grabs, users, userData)
+    public AudioUpgradeService NewUpgrade(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null, TorrentGrabMemory? grabs = null, IUserManager? users = null, IUserDataManager? userData = null) => new(Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<AudioUpgradeService>.Instance, guard, notifier, grabs, users, userData)
     {
         SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1), Clock = () => Now
     };

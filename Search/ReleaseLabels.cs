@@ -6,7 +6,7 @@ using Jellyfin.Plugin.Torr2Jelly.Search.Models;
 namespace Jellyfin.Plugin.Torr2Jelly.Search;
 
 /// <summary>
-/// Reads the labels a release name carries: Ukrainian audio and subtitles, resolution, HDR / Dolby Vision, source,
+/// Reads the labels a release name carries: audio and subtitle languages, resolution, HDR / Dolby Vision, source,
 /// codec and, for packs, how many episodes are inside. Names are written by hand on every tracker, so this is a hint
 /// for ranking and for the user, never proof: the quality profile decides on these hints, and the torrent's files
 /// decide what is inside.
@@ -53,10 +53,6 @@ public static class ReleaseLabels
     };
 
     // Same token as MovieReleaseVerifier's audio hint; here it is counted when it IS part of a subtitle list.
-    private static readonly Regex UkrainianToken = Rx(@"(?:(?<=^|[^\p{L}])|(?<=\d[xх]))(?:ukr|ua|ukrainian|укр|українська|українською|українські)(?=$|[^\p{L}])");
-    private static readonly Regex SubtitleWord = Rx(@"(?<!\p{L})(?:sub|subs|subtitles?|суб|субтитри|субтитрами)(?!\p{L})");
-    private static readonly Regex SubtitleAhead = Rx(@"^[\s._-]*(?:sub|subs|subtitles?|суб|субтитри)(?!\p{L})");
-    private static readonly char[] SegmentSeparators = { '|', '[', ']', '(', ')' };
 
     // Episode counts: "S02E01-07", "S02E05", "серії 1-5 з 8", "Episodes 1-10", "1-5 of 8".
     private static readonly Regex SxxExxRange = Rx(@"(?<![\p{L}\d])s\d{1,2}[ ._-]?e(\d{1,3})(?:\s*[-–—]\s*(?:s\d{1,2})?e?(\d{1,3}))?(?![\p{L}\d])");
@@ -90,8 +86,7 @@ public static class ReleaseLabels
 
         try
         {
-            labels.Ukrainian = release != null ? MovieReleaseVerifier.HasUkrainianAudioHint(release) : MovieReleaseVerifier.HasUkrainianAudioHint(new TorrentSearchResult { Title = text });
-            labels.UkrainianSubtitles = HasUkrainianSubtitles(text);
+            (labels.AudioLanguages, labels.SubtitleLanguages) = AudioLanguages.FromName(text);
 
             var height = Height(text);
             labels.Resolution = height == null ? null : height.Value.ToString(CultureInfo.InvariantCulture) + "p";
@@ -119,8 +114,12 @@ public static class ReleaseLabels
         return labels;
     }
 
-    /// <summary>The labels in a few words for a message: "UKR · 1080p · HDR10 · WEB-DL".</summary>
-    public static string Summary(ReleaseLabelsDto? labels)
+    /// <summary>
+    /// The labels in a few words for a message: "UKR · 1080p · HDR10 · WEB-DL". The only language named is the preferred
+    /// one (<paramref name="preferredLanguage"/>, ISO 639-1), when the release has it ("суб. UKR" when only as subtitles);
+    /// without a preferred language no language is named at all.
+    /// </summary>
+    public static string Summary(ReleaseLabelsDto? labels, string? preferredLanguage)
     {
         if (labels == null)
         {
@@ -128,8 +127,9 @@ public static class ReleaseLabels
         }
 
         var parts = new List<string>();
-        if (labels.Ukrainian) parts.Add("UKR");
-        else if (labels.UkrainianSubtitles) parts.Add("суб. UKR");
+        var preferred = AudioLanguages.Normalize(preferredLanguage);
+        if (labels.HasAudio(preferred)) parts.Add(AudioLanguages.LabelOf(preferred));
+        else if (labels.HasSubtitles(preferred)) parts.Add("суб. " + AudioLanguages.LabelOf(preferred));
         if (labels.Resolution != null) parts.Add(labels.Resolution);
         parts.AddRange(labels.Hdr);
         if (labels.Source != null) parts.Add(labels.Source);
@@ -154,20 +154,6 @@ public static class ReleaseLabels
         }
 
         return null;
-    }
-
-    private static bool HasUkrainianSubtitles(string title)
-    {
-        foreach (Match token in UkrainianToken.Matches(title))
-        {
-            var segmentStart = token.Index == 0 ? 0 : title.LastIndexOfAny(SegmentSeparators, token.Index - 1) + 1;
-            if (SubtitleWord.IsMatch(title[segmentStart..token.Index]) || SubtitleAhead.IsMatch(title[(token.Index + token.Length)..]))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static int? EpisodeCount(string text)

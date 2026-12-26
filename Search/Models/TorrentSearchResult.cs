@@ -63,7 +63,7 @@ public class TorrentSearchResult
     public int? TmdbId { get; set; }
     public int? TvdbId { get; set; }
 
-    /// <summary>What the name says about the release (Ukrainian audio, resolution, HDR...); null when not read yet.</summary>
+    /// <summary>What the name says about the release (audio languages, resolution, HDR...); null when not read yet.</summary>
     public ReleaseLabelsDto? Labels { get; set; }
 
     private static readonly string[] SizeSuffixes = { "B", "KB", "MB", "GB", "TB", "PB", "EB" };

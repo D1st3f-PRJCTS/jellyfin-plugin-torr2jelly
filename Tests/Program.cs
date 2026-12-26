@@ -71,11 +71,11 @@ rel = Release(); rel.Seeders = 0;
 Check(MovieReleaseVerifier.CheckResult(Movie(), rel) == "no_seeders", "no seeders is excluded");
 rel = Release(); rel.Title = "The Quiver 1999 HDCAM";
 Check(MovieReleaseVerifier.CheckResult(Movie(), rel) == null, "user's unlimited quality profile also permits camera releases");
-Check(MovieReleaseVerifier.HasUkrainianAudioHint(Release()), "explicit UKR language hint");
+Check(AudioLanguages.HasAudio(Release().Title, "uk"), "explicit UKR language hint");
 rel = Release(); rel.Title = "The Quiver 1999 1080p ENG";
-Check(!MovieReleaseVerifier.HasUkrainianAudioHint(rel), "unknown/English audio is not Ukrainian");
+Check(!AudioLanguages.HasAudio(rel.Title, "uk"), "unknown/English audio is not Ukrainian");
 rel.Title = "The Quiver 1999 ENG UKR Sub";
-Check(!MovieReleaseVerifier.HasUkrainianAudioHint(rel), "Ukrainian subtitles alone are not an audio hint");
+Check(!AudioLanguages.HasAudio(rel.Title, "uk"), "Ukrainian subtitles alone are not an audio hint");
 Check(MovieReleaseVerifier.TitleMatches(Movie(), "The Quiver 1999 1920x1080 WEB-DL", true), "dimensions are not mistaken for another release year");
 var numeric = Movie(); numeric.Title = numeric.OriginalTitle = "2001 A Space Odyssey"; numeric.Titles = new() { numeric.Title }; numeric.Year = 1968;
 Check(MovieReleaseVerifier.TitleMatches(numeric, "2001.A.Space.Odyssey.1968.1080p", true), "year-like numbers in a movie title survive verification");
@@ -408,7 +408,7 @@ foreach (var (title, expected) in new[] {
     ("Sand.Planet.Part.Two.2024.BDRemux.2160p-GRPX.mkv", false) })
 {
     var r = Release(); r.Title = title;
-    Check(MovieReleaseVerifier.HasUkrainianAudioHint(r) == expected, "Ukrainian audio hint: " + title);
+    Check(AudioLanguages.HasAudio(r.Title, "uk") == expected, "Ukrainian audio hint: " + title);
 }
 
 // Searching by id.
@@ -507,6 +507,7 @@ await PlaybackProbeTests.RunAsync(Check);
 await Phase3Tests.RunAsync(Check);
 Phase3SecretTests.Run(Check);
 await StaleReleaseTests.RunAsync(Check);
+await AudioLanguageTests.RunAsync(Check);
 await UiTests.RunAsync(Check);
 OverviewSpeedTests.Run(Check);
 await ReviewTests.RunAsync(Check);
@@ -570,7 +571,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
     public void UseTorrent(byte[] bytes) { _torrent = bytes; Metadata = TorrentMetadata.Read(bytes)!; Present = false; }
     /// <summary>The same single movie file as the default torrent, under another info-hash.</summary>
     public static byte[] Variant() => Encoding.UTF8.GetBytes("d4:infod6:lengthi900000000e4:name19:The.Quiver.1999.mkv7:privatei1eee");
-    public UkrUpgradeService NewUpgrade(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null) => new(Engine, Search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, Lib, Paths, NullLogger<UkrUpgradeService>.Instance, guard, notifier)
+    public AudioUpgradeService NewUpgrade(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null) => new(Engine, Search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, Lib, Paths, NullLogger<AudioUpgradeService>.Instance, guard, notifier)
     { SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1) };
 
     // Every indexer search request, as "path?query" with the query unescaped.
@@ -594,7 +595,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
         var cfg = plugin.Configuration!;
         cfg.MediaRootPath = Path.Combine(Root, "media"); Directory.CreateDirectory(cfg.MediaRootPath);
         cfg.Categories = new() { new("Movies", "movies", "movie", new() { 2000 }, true) };
-        cfg.TmdbApiKey = "test-key"; cfg.EnableProwlarr = true; cfg.EnableTorznab = false;
+        cfg.TmdbApiKey = "test-key"; cfg.PreferredAudioLanguage = "uk"; cfg.EnableProwlarr = true; cfg.EnableTorznab = false;
         cfg.ProwlarrUrl = "http://indexer.test"; cfg.ProwlarrApiKey = "private-test-key";
         cfg.ExternalTorrServerUrl = "http://torrserver.test"; cfg.TorrServerStreamUrl = "http://torrserver.test";
         var lib = Lib = DispatchProxy.Create<ILibraryManager, Proxy>();
@@ -608,7 +609,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
         Client = new TorrClientService(NullLogger<TorrClientService>.Instance, this, daemon, paths);
         Service = new MovieDiscoveryService(tmdb, Ratings, Engine, search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), lib, NullLogger<MovieDiscoveryService>.Instance);
     }
-    public MovieDiscoveryService NewService(Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null, UkrUpgradeService? ukr = null, TorrentGrabMemory? grabs = null)
+    public MovieDiscoveryService NewService(Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null, AudioUpgradeService? ukr = null, TorrentGrabMemory? grabs = null)
         => new(new TmdbClient(NullLogger<TmdbClient>.Instance, this), Ratings, Engine, Search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), Lib, NullLogger<MovieDiscoveryService>.Instance, notifier, ukr, grabs);
     public string MarkerPath => Path.Combine(Root, "data", "torr2jelly-discovery-pending", Metadata.Hash);
     public Guid SetPendingMarker()

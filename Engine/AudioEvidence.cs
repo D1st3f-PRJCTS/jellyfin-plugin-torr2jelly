@@ -8,23 +8,24 @@ using MediaBrowser.Model.Entities;
 namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 
 /// <summary>
-/// What is known about the audio languages of one .strm file. Sources, strongest first: the Kodi
-/// <c>&lt;streamdetails&gt;</c> of its .nfo (written by a probe of the file), the audio streams Jellyfin recorded
-/// (after a playback or a probe), then the release name. A .strm file that nobody probed and whose release name says
-/// nothing is unknown: never taken for "no Ukrainian".
+/// What is known about the audio languages of one .strm file, for one language (the preferred one). Sources, strongest
+/// first: the Kodi <c>&lt;streamdetails&gt;</c> of its .nfo (written by a probe of the file, or by Jellyfin's NFO saver),
+/// the audio streams Jellyfin recorded (after a playback or a probe), then the release name. A .strm file that nobody
+/// probed and whose release name says nothing is unknown: never taken for "lacks the language".
 /// </summary>
 internal static class AudioEvidence
 {
     private const long MaxNfoBytes = 1024 * 1024;
-    private static readonly string[] UkrainianCodes = { "ukr", "uk", "ukrainian", "українська", "украинский" };
-    private static readonly string[] UkrainianWords = { "ukr", "укр", "ua ", "ua)", "(ua", "україн" };
-    private static readonly string[] Undetermined = { "", "und", "unk", "mis", "mul", "zxx" };
 
     public enum Verdict
     {
         Unknown,
-        Ukrainian,
-        NotUkrainian
+
+        /// <summary>A track is in the language.</summary>
+        Has,
+
+        /// <summary>The tracks have languages and none is the language.</summary>
+        Lacks
     }
 
     /// <summary>The verdict and where it came from ("nfo", "streams", "release_name", or empty).</summary>
@@ -32,77 +33,109 @@ internal static class AudioEvidence
 
     /// <summary>
     /// <paramref name="item"/>: the file's library item, when known. <paramref name="releaseTitle"/>: the torrent's
-    /// name in TorrServer, when known. <paramref name="addedWithoutUkrainian"/>: the plugin itself took this file from a
-    /// release whose name named no Ukrainian audio.
+    /// name in TorrServer, when known. <paramref name="addedWithoutLanguage"/>: the plugin itself took this file from a
+    /// release whose name did not name <paramref name="language"/>. Unknown for an empty or unknown language.
     /// </summary>
-    public static Result Judge(string strmPath, BaseItem? item, string? releaseTitle, bool addedWithoutUkrainian)
+    public static Result Judge(string strmPath, BaseItem? item, string? releaseTitle, bool addedWithoutLanguage, string language)
     {
-        var fromNfo = NfoAudio(strmPath);
-        var nfo = Decide(fromNfo.Select(a => (a.Language, a.Title)));
+        if (Search.AudioLanguages.Find(language) == null)
+        {
+            return new Result(Verdict.Unknown, string.Empty);
+        }
+
+        var nfo = Decide(NfoAudio(strmPath), language);
         if (nfo != Verdict.Unknown)
         {
             return new Result(nfo, "nfo");
         }
 
-        var streams = Decide(StreamAudio(item));
+        var streams = Decide(StreamAudio(item), language);
         if (streams != Verdict.Unknown)
         {
             return new Result(streams, "streams");
         }
 
-        if (!string.IsNullOrWhiteSpace(releaseTitle) && Search.MovieReleaseVerifier.HasUkrainianAudioHint(new Search.Models.TorrentSearchResult { Title = releaseTitle }))
+        if (Search.AudioLanguages.HasAudio(releaseTitle, language))
         {
-            return new Result(Verdict.Ukrainian, "release_name");
+            return new Result(Verdict.Has, "release_name");
         }
 
-        return addedWithoutUkrainian ? new Result(Verdict.NotUkrainian, "release_name") : new Result(Verdict.Unknown, string.Empty);
+        return addedWithoutLanguage ? new Result(Verdict.Lacks, "release_name") : new Result(Verdict.Unknown, string.Empty);
     }
 
     /// <summary>
-    /// Ukrainian when a track is Ukrainian (by its language, or by a title like "Укр. дубляж"); not Ukrainian when
-    /// the tracks have languages and none is; unknown when there are no tracks or none has a language.
+    /// Has when a track is in <paramref name="language"/> (by its language, or by a title like "Укр. дубляж"); lacks when
+    /// the tracks have languages and none is it; unknown when there are no tracks or none has a language.
     /// </summary>
-    internal static Verdict Decide(IEnumerable<(string? Language, string? Title)> tracks)
+    internal static Verdict Decide(IEnumerable<(string? Language, string? Title)> tracks, string language)
     {
         var any = false;
         var anyLanguage = false;
-        foreach (var (language, title) in tracks)
+        foreach (var (trackLanguage, title) in tracks)
         {
             any = true;
-            var code = (language ?? string.Empty).Trim().ToLowerInvariant();
-            if (UkrainianCodes.Contains(code))
+            if (Search.AudioLanguages.TrackIs(trackLanguage, title, language))
             {
-                return Verdict.Ukrainian;
+                return Verdict.Has;
             }
 
-            var name = " " + (title ?? string.Empty).ToLowerInvariant() + " ";
-            if (UkrainianWords.Any(w => name.Contains(w, StringComparison.Ordinal)))
-            {
-                return Verdict.Ukrainian;
-            }
-
-            anyLanguage |= !Undetermined.Contains(code);
+            anyLanguage |= !Search.AudioLanguages.Undetermined.Contains((trackLanguage ?? string.Empty).Trim());
         }
 
-        return any && anyLanguage ? Verdict.NotUkrainian : Verdict.Unknown;
+        return any && anyLanguage ? Verdict.Lacks : Verdict.Unknown;
     }
 
     /// <summary>The audio tracks listed in the .nfo next to <paramref name="strmPath"/> (Kodi <c>fileinfo/streamdetails/audio</c>).</summary>
     internal static List<(string? Language, string? Title)> NfoAudio(string strmPath)
     {
+        // The file's own .nfo first; when it has no audio tracks (or there is none), a movie folder with a single video
+        // keeps them in movie.nfo (the probe and Jellyfin's NFO saver write there). A folder with versions does not: its
+        // movie.nfo describes one of them, and another version must not get that one's tracks.
+        var own = ReadNfoAudio(Path.ChangeExtension(strmPath, ".nfo"));
+        if (own.Count > 0)
+        {
+            return own;
+        }
+
+        var folder = Path.GetDirectoryName(strmPath);
+        return folder != null && SingleVideo(folder) ? ReadNfoAudio(Path.Combine(folder, "movie.nfo")) : own;
+    }
+
+    // Whether a folder holds exactly one stream .strm (placeholders do not count).
+    private static bool SingleVideo(string folder)
+    {
+        try
+        {
+            return Directory.EnumerateFiles(folder, "*.strm")
+                .Where(path => !IsPlaceholder(path))
+                .Take(2).Count() == 1;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsPlaceholder(string strmPath)
+    {
+        try
+        {
+            using var reader = new StreamReader(strmPath);
+            var line = reader.ReadLine() ?? string.Empty;
+            return line.Contains(StrmEngine.PlaceholderMarker, StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static List<(string? Language, string? Title)> ReadNfoAudio(string nfo)
+    {
         var list = new List<(string?, string?)>();
-        var nfo = Path.ChangeExtension(strmPath, ".nfo");
         if (!File.Exists(nfo))
         {
-            // A movie folder with a single stream may keep it in movie.nfo.
-            var folder = Path.GetDirectoryName(strmPath);
-            var movieNfo = folder == null ? null : Path.Combine(folder, "movie.nfo");
-            if (movieNfo == null || !File.Exists(movieNfo) || Directory.EnumerateFiles(folder!, "*.strm").Take(2).Count() != 1)
-            {
-                return list;
-            }
-
-            nfo = movieNfo;
+            return list;
         }
 
         try

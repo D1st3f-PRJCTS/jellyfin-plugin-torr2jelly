@@ -86,6 +86,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         return Path.Combine(_applicationPaths.PluginConfigurationsPath, "Jellyfin.Plugin.Torr2Jelly.backup.json");
     }
 
+    /// <summary>The plugin's own data folder, <c>{DataPath}/torr2jelly</c> (it may not exist yet).</summary>
+    internal string DataDirectory => Path.Combine(_applicationPaths.DataPath, "torr2jelly");
+
     private string GetConfigBackupPath2()
     {
         var dir = Path.Combine(_applicationPaths.DataPath, "torr2jelly");

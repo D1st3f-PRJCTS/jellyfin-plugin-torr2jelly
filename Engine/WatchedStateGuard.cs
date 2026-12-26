@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Reflection;
+using System.Text.Json;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
@@ -34,6 +35,7 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
     private readonly ILogger<WatchedStateGuard> _logger;
     private readonly ConcurrentDictionary<string, DateTime> _fresh = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid, (DateTime AddedAt, DateTime SeenAt)> _queue = new();
+    private readonly object _saveLock = new();
     private Timer? _timer;
     private int _warned;
 
@@ -47,8 +49,38 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
 
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
+    /// <summary>
+    /// Where the pending files survive a restart of Jellyfin: <c>{DataPath}/torr2jelly/watched-guard.json</c>. It only
+    /// ever lists files the plugin added itself (paths before Jellyfin created the item, item ids after). <c>null</c>
+    /// keeps everything in memory.
+    /// </summary>
+    internal string? StatePath { get; set; } = DefaultStatePath();
+
+    private static string? DefaultStatePath()
+    {
+        try
+        {
+            var dir = Plugin.Instance?.DataDirectory;
+            return string.IsNullOrEmpty(dir) ? null : Path.Combine(dir, "watched-guard.json");
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private sealed class PendingEntry
+    {
+        public string? Path { get; set; }
+
+        public Guid? ItemId { get; set; }
+
+        public DateTime AddedAt { get; set; }
+    }
+
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        Load();
         _library.ItemAdded += OnItemAdded;
         _timer = new Timer(_ => Process(), null, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(20));
         return Task.CompletedTask;
@@ -97,6 +129,98 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
                 _fresh.TryRemove(path, out _);
             }
         }
+
+        Save();
+    }
+
+    /// <summary>
+    /// Restores the files that were still waiting when Jellyfin stopped. An item Jellyfin had already created is checked
+    /// again (60 s and 10 min from now): Jellyfin may re-attach the old watched state while it starts.
+    /// </summary>
+    internal void Load()
+    {
+        var path = StatePath;
+        if (path == null || !File.Exists(path))
+        {
+            return;
+        }
+
+        try
+        {
+            var entries = JsonSerializer.Deserialize<List<PendingEntry>>(File.ReadAllText(path)) ?? new List<PendingEntry>();
+            var now = Clock();
+            var restored = 0;
+            foreach (var entry in entries)
+            {
+                if (entry == null || now - entry.AddedAt.ToUniversalTime() > FreshFor)
+                {
+                    continue;
+                }
+
+                var addedAt = entry.AddedAt.ToUniversalTime();
+                if (entry.ItemId is { } id && id != Guid.Empty)
+                {
+                    _queue[id] = (addedAt, now);
+                    restored++;
+                }
+                else if (!string.IsNullOrWhiteSpace(entry.Path))
+                {
+                    _fresh[Normalize(entry.Path)] = addedAt;
+                    restored++;
+                }
+            }
+
+            if (restored > 0)
+            {
+                _logger.LogInformation("Restored {Count} newly added file(s) whose carried-over 'watched' mark is still to be checked", restored);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read the pending watched-state checks; they start empty");
+        }
+    }
+
+    private void Save()
+    {
+        var path = StatePath;
+        if (path == null)
+        {
+            return;
+        }
+
+        lock (_saveLock)
+        {
+            try
+            {
+                var entries = _fresh.Select(p => new PendingEntry { Path = p.Key, AddedAt = p.Value })
+                    .Concat(_queue.Select(p => new PendingEntry { ItemId = p.Key, AddedAt = p.Value.AddedAt }))
+                    .ToList();
+                if (entries.Count == 0)
+                {
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                    }
+
+                    return;
+                }
+
+                var dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                var tmp = path + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(entries));
+                File.Move(tmp, path, overwrite: true);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not save the pending watched-state checks");
+            }
+        }
     }
 
     private void OnItemAdded(object? sender, ItemChangeEventArgs e) => Enqueue(e.Item);
@@ -110,6 +234,7 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
                 _fresh.TryRemove(Normalize(item.Path), out var addedAt))
             {
                 _queue[item.Id] = (addedAt, Clock());
+                Save();
             }
         }
         catch (Exception ex)
@@ -122,6 +247,7 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
     internal int Process()
     {
         var cleared = 0;
+        var changed = false;
         var now = Clock();
         foreach (var (id, (addedAt, seenAt)) in _queue.ToArray())
         {
@@ -148,8 +274,13 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
 
             if (due >= Checks.Length)
             {
-                _queue.TryRemove(id, out _);
+                changed |= _queue.TryRemove(id, out _);
             }
+        }
+
+        if (changed)
+        {
+            Save();
         }
 
         return cleared;

@@ -135,7 +135,7 @@ Under **Advanced**:
 | Keep free on the cache disk (`Engine.MinFreeGb`) | 20 GB | |
 | Download limit (`Engine.DownloadLimitKbps`) | 0 = unlimited | |
 | Seeding limit while a stream plays (`Engine.SeedLimitWhileStreamingKbps`) | 1024 KiB/s | 0 = none. |
-| Run the built-in engine next to TorrServer (`Engine.Enabled`) | off | Shown while TorrServer is in use; needed to move the list. |
+| Run the built-in engine next to TorrServer (`Engine.Enabled`) | off (on for a fresh install, which uses the built-in engine) | Shown while TorrServer is in use; needed to move the list. |
 | Peer port (`Engine.PeerPort`) | 0 = automatic | With NAT-PMP the VPN assigns it. |
 | Port-forwarding gateway (`Engine.NatPmpGateway`) | the VPN's DNS server | |
 | DHT for public torrents (`Engine.Dht`) | off | Private torrents never use DHT. |

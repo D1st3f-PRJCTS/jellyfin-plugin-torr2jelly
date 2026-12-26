@@ -24,6 +24,7 @@ public static partial class HotfixTests
     public static async Task RunAsync(Action<bool, string> check)
     {
         await OrphanGuardAsync(check);
+        await OrphanEndpointsAsync(check);
         await NoGetAsync(check);
         await SettingsPlanAsync(check);
         Secrets(check);
@@ -645,5 +646,83 @@ public static partial class HotfixTests
             check(Fresh(none) == 1, "F13: without a state path everything stays in memory");
         }
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
+    }
+
+    // ---------------------------------------------------------------- F1 endpoints
+
+    private static Torr2JellyApiController AdminController(SeriesFixture f) => new(NullLogger<Torr2JellyApiController>.Instance, null!, f.Client, f.Engine, null!, null!, null!, null!, null!);
+
+    private static (int Status, JsonNode? Body) Body(IActionResult r)
+    {
+        var o = (ObjectResult)r;
+        return (o.StatusCode ?? 200, JsonSerializer.SerializeToNode(o.Value));
+    }
+
+    private static async Task OrphanEndpointsAsync(Action<bool, string> check)
+    {
+        using (var f = new SeriesFixture())
+        {
+            for (var i = 1; i <= 12; i++) Alive(f, i);
+            var orphan = Orphan(f, 100, 1);
+            var c = AdminController(f);
+            var (st, body) = Body(await c.TriggerScan(default));
+            var token = (string?)body!["orphans"]!["Token"];
+            check(st == 200 && token != null && (int)body["orphans"]!["Count"]! == 1 && File.Exists(orphan[0]), "F1 API: Scan returns the dry run and a token, and deletes nothing");
+            check((string?)body["message"] == "Library synced and scan triggered. No files were removed.", "F1 API: the Scan message says nothing was removed");
+            (st, _) = Body(await c.PurgeOrphans(new Torr2JellyApiController.PurgeOrphansRequest { Token = "wrong" }, default));
+            check(st == 400 && File.Exists(orphan[0]), "F1 API: a wrong token is refused");
+            (st, _) = Body(await c.PurgeOrphans(null, default));
+            check(st == 400 && File.Exists(orphan[0]), "F1 API: a missing token is refused");
+            f.ServerDown = true;
+            (st, _) = Body(await c.PurgeOrphans(new Torr2JellyApiController.PurgeOrphansRequest { Token = token }, default));
+            check(st == 502 && File.Exists(orphan[0]), "F1 API: an unreachable TorrServer at confirmation is a 502 and deletes nothing");
+            f.ServerDown = false;
+            (st, body) = Body(await c.PurgeOrphans(new Torr2JellyApiController.PurgeOrphansRequest { Token = token }, default));
+            check(st == 200 && (int)body!["deleted"]! == 1 && !File.Exists(orphan[0]), "F1 API: the right token deletes the dry-run files");
+            (st, _) = Body(await c.PurgeOrphans(new Torr2JellyApiController.PurgeOrphansRequest { Token = token }, default));
+            check(st == 400, "F1 API: a token works once");
+        }
+        using (var f = new SeriesFixture())
+        {
+            Alive(f, 1);
+            Orphan(f, 100, 1);
+            f.ServerDown = true;
+            var (st, _) = Body(await AdminController(f).TriggerScan(default));
+            check(st == 502 && Directory.GetFiles(f.SeriesDir, "*.strm", SearchOption.AllDirectories).Length == 2, "F1 API: Scan with TorrServer down is a 502 and deletes nothing");
+        }
+        using (var f = new SeriesFixture())
+        {
+            var files = Orphan(f, 100, 2);
+            var c = AdminController(f);
+            var (st, body) = Body(await c.TriggerScan(default));
+            check(st == 200 && (string?)body!["orphans"]!["Refused"] == "server_empty" && body["orphans"]!["Token"] == null, "F1 API: an empty TorrServer list gives no token");
+            (st, _) = Body(await c.PurgeOrphans(new Torr2JellyApiController.PurgeOrphansRequest { Token = "", Force = true }, default));
+            check(st == 400 && files.All(File.Exists), "F1 API: an empty token is refused even with Force");
+        }
+        using (var f = new SeriesFixture())
+        {
+            for (var i = 1; i <= 40; i++) Alive(f, i);
+            var orphans = Orphan(f, 100, 21);
+            var c = AdminController(f);
+            var (st, body) = Body(await c.TriggerScan(default));
+            var token = (string?)body!["orphans"]!["Token"];
+            check(st == 200 && token != null && (bool)body["orphans"]!["RequiresForce"]!, "F1 API: an over-threshold dry run requires force");
+            (st, body) = Body(await c.PurgeOrphans(new Torr2JellyApiController.PurgeOrphansRequest { Token = token }, default));
+            check(st == 409 && (string?)body!["refused"] == "needs_force" && orphans.All(File.Exists), "F1 API: over the threshold without Force is a 409 and deletes nothing");
+            (st, body) = Body(await c.PurgeOrphans(new Torr2JellyApiController.PurgeOrphansRequest { Token = token, Force = true }, default));
+            check(st == 200 && (int)body!["deleted"]! == 21, "F1 API: the same token with Force deletes");
+        }
+        using (var f = new SeriesFixture())
+        {
+            // TorrServer changes between the dry run and the confirmation: it now lists almost nothing of the library
+            for (var i = 1; i <= 12; i++) Alive(f, i);
+            var orphan = Orphan(f, 100, 1);
+            var c = AdminController(f);
+            var (_, body) = Body(await c.TriggerScan(default));
+            var token = (string?)body!["orphans"]!["Token"];
+            foreach (var k in f.Server.Keys.Skip(1).ToList()) f.Server.Remove(k);
+            var (st, b2) = Body(await c.PurgeOrphans(new Torr2JellyApiController.PurgeOrphansRequest { Token = token, Force = true }, default));
+            check(st == 409 && (string?)b2!["refused"] == "server_mismatch" && File.Exists(orphan[0]), "F1 API: a server list that turned suspicious since the dry run deletes nothing, even with Force");
+        }
     }
 }

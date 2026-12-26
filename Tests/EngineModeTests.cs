@@ -381,7 +381,7 @@ public static class EngineModeTests
             check(done.Switched && done.Blocked == null && done.From == "External" && done.To == "Embedded" && done.StrmFiles == 3 && done.StrmFailed == 0, "mode: a confirmed switch is done and rewrote 3 files");
             check(cfg.Engine.Mode == "Embedded" && cfg.Engine.Enabled && EngineEndpoints.StreamBase(cfg) == engineBase, "mode: Mode is Embedded and Enabled is on");
             check(Read(a) == Strm(engineBase, H1) + "\n" && Read(b) == Strm(engineBase, H2, 2) && Read(cFile) == Strm(engineBase, H3, 3) + "\r\n", "mode: every .strm is on the engine's address, hash, index and line ending kept");
-            check(HasBom(a) && HasBom(b) && HasBom(cFile), "mode: the library writes every rewritten .strm as UTF-8 with BOM (a file that had none gets one); the text is read back without it");
+            check(!HasBom(a) && !HasBom(b) && !HasBom(cFile), "mode: the library writes every rewritten .strm as UTF-8 without a BOM (a file that had one loses it); the text is read back the same");
             var hist = StreamBaseHistory.Load(stack.Paths.StreamBaseFile);
             check(hist.Previous.Contains(TsBase) && hist.Pending && hist.Current == engineBase, "mode: the history keeps the old base and a pass is pending");
             check(stack.Scans >= 1, $"mode: the rewrite told Jellyfin through the library monitor ({stack.Scans})");
@@ -397,7 +397,7 @@ public static class EngineModeTests
             // ---- back to the external TorrServer
             var back = await modes.SwitchAsync("External", allowMissing: false, CancellationToken.None);
             check(back.Switched && back.MissingInTarget == 0 && back.StrmFiles == 3 && cfg.Engine.Mode == "External", "mode: the switch back to External is allowed (nothing missing) and rewrites 3 files");
-            check(Read(a) == Strm(TsBase, H1) + "\n" && Read(b) == Strm(TsBase, H2, 2) && Read(cFile) == Strm(TsBase, H3, 3) + "\r\n" && HasBom(a), "mode: the .strm files are back on the TorrServer address, BOM kept");
+            check(Read(a) == Strm(TsBase, H1) + "\n" && Read(b) == Strm(TsBase, H2, 2) && Read(cFile) == Strm(TsBase, H3, 3) + "\r\n" && !HasBom(a), "mode: the .strm files are back on the TorrServer address, without a BOM");
             hist = StreamBaseHistory.Load(stack.Paths.StreamBaseFile);
             check(hist.Previous.Contains(engineBase) && !hist.Previous.Contains(TsBase) && hist.Pending && cfg.Engine.Enabled, "mode: the history now lists the engine's address; the engine is left enabled");
 

@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.6.0.0",
+        "changelog": "New library core. A library manifest records every file the plugin wrote; existing files never move on upgrade (the first run adopts them as they are), folders renamed by hand are followed, and a folder deleted by hand is not brought back. All writes go through a transaction with rollback. An unmounted or unreadable media root is never written to. New items appear in Jellyfin within seconds, without a manual library scan. One release-name parser (Ukrainian season and episode forms, absolute anime numbering, apostrophes); anime numbered 1..N is no longer reported missing. A new season goes into the series' existing folder; a Merge tool joins duplicate series folders with a dry run and carries the watched state over. If TorrServer renumbers files, each .strm follows its file.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.6.0.0/Torr2Jelly_1.6.0.0.zip",
+        "checksum": "2b33f499a63baeefe38cb7c10de3fcf7",
+        "timestamp": "2026-12-26T03:12:29Z"
+      },
+      {
         "version": "1.5.0.0",
         "changelog": "'Why isn't it here' panel on placeholder movies and series with missing episodes: state, last and next check, and for admins the candidates with the reason each was rejected, plus Take this / Search manually / Check now. 'I want to watch' requests for every user: TMDb search, per-user quotas, admin approval (optional auto-approve), statuses, Telegram notices; a user never learns about titles in libraries they cannot open. New Status tab (TorrServer, disks, cache size, run journal, Ukrainian-audio upgrade with Look again, prewarm). Labels in search results. No more polling every 400 ms on every page; the web client's index.html is no longer patched on disk.",
         "targetAbi": "10.9.0.0",

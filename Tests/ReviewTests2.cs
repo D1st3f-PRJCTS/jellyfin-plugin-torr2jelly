@@ -140,8 +140,9 @@ public static class ReviewTests2
             var joinedList = svc.List(dave, false).Single(r => r.TmdbId == 603);
             var joinedFind = svc.FindForTitle("movie", 603, dave);
             var joinedSearch = svc.Annotate(results, dave)[0];
-            check(joinedList.State == "pending" && !joinedList.ReadyElsewhere && joinedList.ItemId == null, "a joiner of an approved request on a hidden title: List says pending, not ready");
-            check(joinedFind?.State == "pending" && joinedSearch.RequestedByMe && joinedSearch.RequestState == "pending" && joinedSearch.ItemId == null, "...View and the search say pending too");
+            check(joinedList.State == "ready" && joinedList.ReadyElsewhere && joinedList.ItemId == null, "a joiner of an approved request on a hidden title: List says ready, ReadyElsewhere, no item id (like the creator)");
+            check(joinedList.Status == RequestStatus.Approved && joinedList.DecidedUtc != null && joinedList.Requesters == 2, "...with the real status, decision time and requesters");
+            check(joinedFind?.State == "ready" && joinedFind.ReadyElsewhere && joinedFind.ItemId == null && joinedSearch.RequestedByMe && joinedSearch.RequestState == "ready" && joinedSearch.ItemId == null, "...View and the search say ready too, without an item id");
             check(svc.List(alice, false).Single(r => r.TmdbId == 603).State == "ready", "...while the creator still reads ready");
         }
         finally { f.LibraryMovie = null; cfg.RequestsAutoApprove = false; try { Directory.Delete(dir, true); } catch (IOException) { } }

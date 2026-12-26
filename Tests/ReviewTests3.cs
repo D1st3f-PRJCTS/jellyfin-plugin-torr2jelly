@@ -7,7 +7,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using Microsoft.Extensions.Logging.Abstractions;
 
-/// <summary>Third review round: a title in a hidden library gets the user's own request; an auto-approved answer is the caller's view.</summary>
+/// <summary>Third review round: a title in a hidden library (stream or placeholder) gets the user's own request; an auto-approved answer is the caller's view.</summary>
 public static class ReviewTests3
 {
     private static string TempDir() => Path.Combine(Path.GetTempPath(), "t2j-review3-test-" + Guid.NewGuid().ToString("N"));
@@ -171,9 +171,9 @@ public static class ReviewTests3
             var found = e.Svc.FindForTitle("movie", 603, carol)!;
             foreach (var (name, v) in new[] { ("List", listed), ("FindForTitle", found) })
             {
-                check(v.State == "pending" && v.Status == RequestStatus.Pending, name + ": a joined request on a hidden title reads pending/pending");
-                check(v.DecidedUtc == null && v.DecidedBy == null && v.Note == null, name + ": ...no decision time, decider or note");
-                check(v.Requesters == 1 && v.ItemId == null && !v.ReadyElsewhere, name + ": ...one requester, no item id");
+                check(v.State == "ready" && v.ReadyElsewhere && v.Status == RequestStatus.Approved, name + ": an earlier joiner of a now hidden title reads ready, ReadyElsewhere, like the creator");
+                check(v.DecidedUtc == decided && v.Note == "synthetic note", name + ": ...with the real decision time and note");
+                check(v.Requesters == 3 && v.ItemId == null, name + ": ...the real requesters, no item id");
             }
 
             var own = e.Svc.List(alice, false).Single();

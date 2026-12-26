@@ -3929,7 +3929,7 @@ public class StrmEngine
 
     // "placeholder" when the folder holds a placeholder .strm and nothing real, otherwise "stream" (a real stream, a
     // video file, or just a folder).
-    private static string ClassifyLibraryDirectory(string dir)
+    internal static string ClassifyLibraryDirectory(string dir)
     {
         var sawPlaceholder = false;
         try

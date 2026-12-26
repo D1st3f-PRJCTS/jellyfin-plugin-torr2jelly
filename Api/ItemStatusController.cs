@@ -131,17 +131,16 @@ public sealed class ItemStatusController : ControllerBase
                     return NoContent();
                 }
 
-                var real = _engine.ListSeriesEpisodes(dir).Count(e => e.Hash != null);
                 var state = _episodes.Status().FirstOrDefault(s => s.ItemId == itemId || SamePath(s.Key, dir));
-                var missing = state?.Missing?.Count ?? 0;
-                if (real > 0 && missing == 0 && (state == null || !ExplainedSeriesStates.Contains(state.State)))
+                var (show, placeholder, real) = DecideSeries(_engine, dir, state);
+                if (!show)
                 {
                     return NoContent();
                 }
 
                 watch = state;
-                result["IsPlaceholder"] = real == 0;
-                result["MissingCount"] = missing;
+                result["IsPlaceholder"] = placeholder;
+                result["MissingCount"] = state?.Missing?.Count ?? 0;
                 result["AutoSearch"] = config.AutoEpisodesEnabled &&
                     (real > 0 || config.AutoEpisodesFillPlaceholders || _requestStore.IsRequestedSeries(state?.TmdbId ?? tmdb));
             }
@@ -171,6 +170,31 @@ public sealed class ItemStatusController : ControllerBase
         }
 
         return Ok(result);
+    }
+
+    /// <summary>
+    /// Whether a series is worth explaining: its folder must be one the plugin manages (as for the new-episode check),
+    /// and a series without a single torrent episode only counts when it really is a placeholder (a series of video
+    /// files or of other .strm files is not "only a placeholder"). A series with episodes is explained when the check
+    /// says something is missing or wrong.
+    /// </summary>
+    internal static (bool Show, bool IsPlaceholder, int RealEpisodes) DecideSeries(StrmEngine engine, string dir, EpisodeWatchDto? state)
+    {
+        if (!engine.IsValidSeriesDirectory(dir, out _))
+        {
+            return (false, false, 0);
+        }
+
+        var real = engine.ListSeriesEpisodes(dir).Count(e => e.Hash != null);
+        if (real == 0)
+        {
+            var placeholder = StrmEngine.ClassifyLibraryDirectory(dir) == LibraryIdSnapshot.AsPlaceholder;
+            return (placeholder, placeholder, 0);
+        }
+
+        var missing = state?.Missing?.Count ?? 0;
+        var explain = missing > 0 || (state != null && ExplainedSeriesStates.Contains(state.State));
+        return (explain, false, real);
     }
 
     // The movie folder holds a placeholder and no real stream.

@@ -27,10 +27,14 @@ public sealed class StorageProbe
         _logger = logger;
     }
 
-    /// <summary>One entry per file system (paths that share free and total space are taken as one).</summary>
+    /// <summary>
+    /// One entry per file system. Paths on the same device (bind mounts of one disk into the container included) are
+    /// one entry; the device comes from <c>/proc/self/mountinfo</c>, else from the total size.
+    /// </summary>
     public List<StorageInfoDto> Describe(IEnumerable<(string Use, string? Path)> paths)
     {
-        var list = new List<(StorageInfoDto Info, long Total, long Free)>();
+        var mounts = ReadMounts();
+        var list = new List<(StorageInfoDto Info, string Device)>();
         foreach (var (use, path) in paths)
         {
             if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
@@ -43,7 +47,8 @@ public sealed class StorageProbe
                 var drive = new DriveInfo(path);
                 var total = drive.TotalSize;
                 var free = drive.AvailableFreeSpace;
-                var same = list.FirstOrDefault(e => e.Total == total && e.Free == free);
+                var device = DeviceOf(mounts, Path.GetFullPath(path)) ?? "size:" + total.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var same = list.FirstOrDefault(e => e.Device == device);
                 if (same.Info != null)
                 {
                     if (!same.Info.Uses.Contains(use))
@@ -54,7 +59,7 @@ public sealed class StorageProbe
                     continue;
                 }
 
-                list.Add((new StorageInfoDto { Uses = new List<string> { use }, Path = path, TotalBytes = total, FreeBytes = free }, total, free));
+                list.Add((new StorageInfoDto { Uses = new List<string> { use }, Path = path, TotalBytes = total, FreeBytes = free }, device));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
@@ -63,6 +68,53 @@ public sealed class StorageProbe
         }
 
         return list.Select(e => e.Info).ToList();
+    }
+
+    // (mount point, "major:minor") of every mount; empty where /proc is not there (Windows, macOS).
+    private static List<(string MountPoint, string Device)> ReadMounts()
+    {
+        var mounts = new List<(string, string)>();
+        try
+        {
+            const string MountInfo = "/proc/self/mountinfo";
+            if (!File.Exists(MountInfo))
+            {
+                return mounts;
+            }
+
+            foreach (var line in File.ReadLines(MountInfo))
+            {
+                // "36 35 98:0 /mnt1 /mnt/parent rw,noatime master:1 - ext3 /dev/root rw": device 3rd, mount point 5th.
+                var fields = line.Split(' ');
+                if (fields.Length > 4 && fields[2].Contains(':', StringComparison.Ordinal))
+                {
+                    mounts.Add((fields[4].Replace("\\040", " ", StringComparison.Ordinal), fields[2]));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            mounts.Clear();
+        }
+
+        return mounts;
+    }
+
+    private static string? DeviceOf(List<(string MountPoint, string Device)> mounts, string path)
+    {
+        string? best = null;
+        var bestLength = -1;
+        foreach (var (mountPoint, device) in mounts)
+        {
+            var root = mountPoint.TrimEnd('/');
+            if ((path == mountPoint || path == root || path.StartsWith(root + "/", StringComparison.Ordinal)) && root.Length > bestLength)
+            {
+                best = device;
+                bestLength = root.Length;
+            }
+        }
+
+        return best;
     }
 
     /// <summary>The cache folder's last measured size; starts a new measurement when it is due.</summary>

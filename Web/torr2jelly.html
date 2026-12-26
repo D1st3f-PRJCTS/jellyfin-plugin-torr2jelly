@@ -2475,7 +2475,7 @@
         if (eng && window.t2jState) {
             var modeWas = window.t2jState.engineMode;
             window.t2jState.engineMode = eng.Mode;
-            if (modeWas !== eng.Mode) renderHeaderStatus();
+            if (modeWas !== eng.Mode) checkStatus();
         }
         var cards = page.querySelector('#t2jStatusCards');
         if (cards) {
@@ -3314,6 +3314,7 @@
         }
     }
     window.t2jCheckStatus = checkStatus;
+    window.t2jRenderHeaderStatus = renderHeaderStatus;
 
     // ---- search results ------------------------------------------------------------------------------------
 
@@ -6079,7 +6080,12 @@
     function renderStatus(st, refill) {
         var tr = t();
         lastStatus = st;
-        if (window.t2jState) { window.t2jState.engineMode = st.Mode; }
+        if (window.t2jState && window.t2jState.engineMode !== st.Mode) {
+            // The backend changed (or is known now): the page header names it, with its own torrent count.
+            window.t2jState.engineMode = st.Mode;
+            if (window.t2jCheckStatus) { try { window.t2jCheckStatus(); } catch (e) { } }
+            else if (window.t2jRenderHeaderStatus) { window.t2jRenderHeaderStatus(); }
+        }
         var embedded = st.Mode === 'Embedded';
         q('t2jeWarning').textContent = st.Warning || '';
         q('t2jeWarning').classList.toggle('hidden', !st.Warning);

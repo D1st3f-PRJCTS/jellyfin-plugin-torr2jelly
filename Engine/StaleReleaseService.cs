@@ -687,7 +687,7 @@ public sealed class StaleReleaseService
         if (origin == null)
         {
             DateTime? added = target.Torrent.Timestamp > 0 ? DateTimeOffset.FromUnixTimeSeconds(Math.Min(target.Torrent.Timestamp, 253402300799)).UtcDateTime : null;
-            var topics = StaleSignals.Recognize(target.Hash, target.Torrent.Title, target.Torrent.TorrentSize, listed, added);
+            var topics = StaleSignals.Recognize(target.Hash, target.Torrent.Title, target.Torrent.TorrentSize, listed, added, r => RecognitionIdentity(r, target) == null);
             if (topics.Count == 0)
             {
                 entry.Origin = "unknown";
@@ -866,19 +866,23 @@ public sealed class StaleReleaseService
             if (!string.IsNullOrWhiteSpace(release.InfoHash) && staleHashes.Contains(TorrentHash.Normalize(release.InfoHash))) return "stale_release";
             if (origin != null && origin.Topics.Any(t => string.Equals(ReleaseOrigins.TopicKeyOf(release), t.Key, StringComparison.Ordinal) && StaleSignals.SameTorrent(release, t, target.Hash))) return "stale_release";
             if (!string.IsNullOrWhiteSpace(release.InfoHash) && held(release.InfoHash)) return "already_held";
-            if (!sameTopic)
+            // A season released as a title of its own carries the season's title, not the series': only its own page's
+            // new torrent replaces it, recognised as the same release name as the one downloaded.
+            if (target.IsSeries && target.Entry.SeasonMap is { Count: > 0 })
             {
-                var identity = target.IsSeries ? ScreenSeries(release, target) : ScreenMovie(release, target, config);
-                if (identity != null) return identity;
+                var continued = sameTopic && origin != null && origin.Topics.Any(t => t.Source && !string.IsNullOrWhiteSpace(t.Title) &&
+                    string.Equals(ReleaseOrigins.TopicKeyOf(release), t.Key, StringComparison.Ordinal) && SeasonTag.ReleaseKey(t.Title) == SeasonTag.ReleaseKey(release.Title));
+                if (!continued)
+                {
+                    detail = "сезон як окремий тайтл: замінюємо лише новою роздачею тієї самої теми з тією самою назвою";
+                    return "season_numbering";
+                }
+
+                return null;
             }
 
-            if (target.IsSeries && target.Entry.SeasonMap is { Count: > 0 } && !sameTopic)
-            {
-                detail = "сезон як окремий тайтл: замінюємо лише новою роздачею тієї самої теми";
-                return "season_numbering";
-            }
-
-            return null;
+            // The right title, always: the release's own page may have been recognised wrongly (by its size alone).
+            return target.IsSeries ? ScreenSeries(release, target) : ScreenMovie(release, target, config);
         }
 
         var candidates = new List<Candidate>();
@@ -963,6 +967,27 @@ public sealed class StaleReleaseService
         var tag = SeasonTag.Parse(release.Title);
         if (tag.Seasons.Count > 0 && !seasons.All(tag.Seasons.Contains)) return "wrong_season";
         return null;
+    }
+
+    /// <summary>
+    /// Why a listing is not the torrent's movie or series, for recognising a torrent's page (null: it is): its ids, or the
+    /// exact title (with the year, for a movie), and the seasons. Unlike the pick of a replacement it asks nothing of the
+    /// release's swarm or discount: a listing of the very torrent is what is looked for.
+    /// </summary>
+    internal static string? RecognitionIdentity(TorrentSearchResult release, Target target)
+    {
+        if (target.IsSeries)
+        {
+            return ScreenSeries(release, target);
+        }
+
+        var lib = target.Library;
+        var idMatch = new MediaSearchIds(false, lib.Imdb, lib.Tmdb, lib.Tvdb).Matches(release.ImdbId, release.TmdbId, release.TvdbId);
+        if (idMatch == false) return "id_conflict";
+        if (idMatch == true) return null;
+        var phrases = new[] { lib.OriginalTitle, lib.Name }.Select(t => SearchTitles.Tokenize(t)).Where(w => w.Length > 0).ToList();
+        if (SearchTitles.Match(release.Title, phrases) != TitleMatch.Exact) return "title_mismatch";
+        return lib.Year is > 0 && !SearchTitles.ContainsYear(release.Title, lib.Year) ? "title_or_year_mismatch" : null;
     }
 
     private static DiscoveryMovieDto MovieOf(Target target)

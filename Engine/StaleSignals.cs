@@ -265,9 +265,16 @@ public static class StaleSignals
     /// size and name, so the next look sees the page re-uploaded. Never without the time the torrent was added: a
     /// listing of the same name could then just as well be an older copy of the release.
     /// </remarks>
-    public static List<ReleaseTopic> Recognize(string hash, string? torrentTitle, long torrentSize, IReadOnlyList<TorrentSearchResult> results, DateTime? addedUtc = null)
+    /// <param name="sameTitle">
+    /// Whether a listing is the torrent's movie or series at all (ids, or the exact title): every recognition but the one
+    /// by info-hash needs it, so that a size that happens to match never ties the torrent to another title's page.
+    /// </param>
+    public static List<ReleaseTopic> Recognize(
+        string hash, string? torrentTitle, long torrentSize, IReadOnlyList<TorrentSearchResult> results, DateTime? addedUtc = null,
+        Func<TorrentSearchResult, bool>? sameTitle = null)
     {
-        var topics = RecognizeListed(hash, torrentTitle, torrentSize, results);
+        sameTitle ??= _ => true;
+        var topics = RecognizeListed(hash, torrentTitle, torrentSize, results, sameTitle);
         if (topics.Count > 0 || string.IsNullOrWhiteSpace(torrentTitle) || addedUtc == null)
         {
             return topics;
@@ -275,7 +282,7 @@ public static class StaleSignals
 
         return results
             .Where(r => string.IsNullOrWhiteSpace(r.InfoHash) || !TorrentHash.Equal(r.InfoHash, hash))
-            .Where(r => SameReleaseLater(torrentTitle, r.Title) && (r.PublishDate?.ToUniversalTime() ?? DateTime.MinValue) > addedUtc)
+            .Where(r => SameReleaseLater(torrentTitle, r.Title) && (r.PublishDate?.ToUniversalTime() ?? DateTime.MinValue) > addedUtc && sameTitle(r))
             .Select(ReleaseOrigins.TopicOf)
             .Where(t => t != null)
             .Select(t => { t!.Size = torrentSize; t.Title = torrentTitle; t.InfoHash = null; t.PublishedUtc = null; return t; })
@@ -311,20 +318,20 @@ public static class StaleSignals
     private static readonly System.Text.RegularExpressions.Regex YearPattern =
         new(@"(?<!\d)(?:19|20)\d{2}(?!\d)", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
-    private static List<ReleaseTopic> RecognizeListed(string hash, string? torrentTitle, long torrentSize, IReadOnlyList<TorrentSearchResult> results)
+    private static List<ReleaseTopic> RecognizeListed(string hash, string? torrentTitle, long torrentSize, IReadOnlyList<TorrentSearchResult> results, Func<TorrentSearchResult, bool> sameTitle)
     {
         var found = new List<TorrentSearchResult>();
         var byHash = results.Where(r => !string.IsNullOrWhiteSpace(r.InfoHash) && TorrentHash.Equal(r.InfoHash, hash)).ToList();
         found.AddRange(byHash);
         foreach (var size in byHash.Select(r => r.Size).Where(s => s > 0).Distinct())
         {
-            found.AddRange(results.Where(r => string.IsNullOrWhiteSpace(r.InfoHash) && r.Size == size));
+            found.AddRange(results.Where(r => string.IsNullOrWhiteSpace(r.InfoHash) && r.Size == size && sameTitle(r)));
         }
 
         if (found.Count == 0 && torrentSize > 0)
         {
             var near = results.Where(r => string.IsNullOrWhiteSpace(r.InfoHash) && r.Size > 0 &&
-                                          Math.Abs(r.Size - torrentSize) <= torrentSize * RecognizeTolerance).ToList();
+                                          Math.Abs(r.Size - torrentSize) <= torrentSize * RecognizeTolerance && sameTitle(r)).ToList();
             var named = near.Where(r => SameName(r.Title, torrentTitle)).ToList();
             if (named.Count > 0)
             {

@@ -86,7 +86,7 @@ jobs:
             echo "Building ${name}"
             # Static (no cgo): runs in the official Jellyfin image, on musl and on any glibc.
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
-              -ldflags "-s -w -X ${MODULE}/internal/config.Version=${VERSION} -X ${MODULE}/internal/config.Commit=${COMMIT}" \
+              -ldflags "-s -w -X ${MODULE}/internal/config.Version=${VERSION} -X ${MODULE}/internal/api.Commit=${COMMIT}" \
               -o "../engine-dist/${name}" "$PKG"
           done
           cd ../engine-dist

@@ -104,7 +104,9 @@ internal sealed class PlaybackRoutingMiddleware
             if (isPost && IsTorrServerItem(itemId))
             {
                 request.QueryString = PlaybackInfoRewriter.ForceNoDirectPlay(request.QueryString);
-                _logger.LogInformation("PlaybackInfo for {ItemId}: TorrServer stream, asking for a remux without a direct play attempt", itemId);
+
+                // Debug only: this runs before authentication, so any caller could fill the log.
+                _logger.LogDebug("PlaybackInfo for {ItemId}: TorrServer stream, asking for a remux without a direct play attempt", itemId);
             }
 
             await _next(context);
@@ -192,6 +194,9 @@ internal static class PlaybackInfoRewriter
 
     private static readonly JsonSerializerOptions WriteOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
+    // Every TorrServer stream URL contains it; JSON escapes neither '/' nor '?'.
+    private static readonly byte[] StreamMarker = Encoding.ASCII.GetBytes("/stream?");
+
     /// <summary>True on the releases whose static stream proxies a remote source with Range (10.11.0 and later).</summary>
     public static bool ProxyThroughServer(Version? jellyfinVersion)
         => jellyfinVersion != null && jellyfinVersion >= new Version(10, 11, 0);
@@ -232,7 +237,9 @@ internal static class PlaybackInfoRewriter
     public static byte[]? RewriteForProxy(ReadOnlySpan<byte> json, out int count)
     {
         count = 0;
-        if (JsonNode.Parse(json) is not JsonObject root || Find(root, "MediaSources") is not JsonArray sources)
+
+        // Most answers carry no TorrServer URL at all: skip parsing them.
+        if (json.IndexOf(StreamMarker) < 0 || JsonNode.Parse(json) is not JsonObject root || Find(root, "MediaSources") is not JsonArray sources)
         {
             return null;
         }

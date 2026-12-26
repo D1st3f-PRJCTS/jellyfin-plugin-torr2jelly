@@ -108,7 +108,7 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
     {
         try
         {
-            _logger.LogInformation("Torr2Jelly connecting to TorrServer at {Url}", RedactUrl(GetEffectiveUrl()));
+            _logger.LogInformation("Torr2Jelly connecting to {Backend} at {Url}", BackendNames.En(), RedactUrl(GetEffectiveUrl()));
             await CheckExternalServerAsync(cancellationToken);
             await EnsureCacheSettingsSyncedAsync(cancellationToken);
             await WatchdogLoopAsync(cancellationToken);
@@ -119,7 +119,7 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "The TorrServer connection monitor stopped unexpectedly");
+            _logger.LogError(ex, "The connection monitor of {Backend} stopped unexpectedly", BackendNames.En());
         }
     }
 
@@ -576,7 +576,7 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         catch (Exception ex)
         {
             DaemonVersion = "Unknown";
-            StatusMessage = $"Cannot reach TorrServer at {RedactUrl(url)}: {DescribeFailure(ex)}";
+            StatusMessage = $"Cannot reach {BackendNames.En()} at {RedactUrl(url)}: {DescribeFailure(ex)}";
             ReportReachability(false, url, ex);
             return false;
         }
@@ -593,11 +593,11 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         _lastReachable = reachable;
         if (reachable)
         {
-            _logger.LogInformation("TorrServer at {Url} is reachable ({Version})", RedactUrl(url), DaemonVersion);
+            _logger.LogInformation("{Backend} at {Url} is reachable ({Version})", BackendNames.EnTitle(), RedactUrl(url), DaemonVersion);
         }
         else
         {
-            _logger.LogWarning("TorrServer at {Url} is not reachable: {Reason}", RedactUrl(url), DescribeFailure(ex));
+            _logger.LogWarning("{Backend} at {Url} is not reachable: {Reason}", BackendNames.EnTitle(), RedactUrl(url), DescribeFailure(ex));
         }
     }
 

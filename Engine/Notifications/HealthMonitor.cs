@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
 using Jellyfin.Plugin.Torr2Jelly.Daemon;
+using Jellyfin.Plugin.Torr2Jelly.Daemon.Embedded;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -103,7 +104,7 @@ public sealed class HealthMonitor : IHostedService, IDisposable
             {
                 var since = _downSince ?? now;
                 _notifier.Forget(TorrServerKey);
-                _notifier.Publish(NotificationKind.Recovery, $"✅ TorrServer знову доступний (не відповідав {Minutes(now - since)}).");
+                _notifier.Publish(NotificationKind.Recovery, $"✅ {BackendNames.UkTitle()} знову доступний (не відповідав {Minutes(now - since)}).");
             }
 
             _downSince = null;
@@ -115,7 +116,7 @@ public sealed class HealthMonitor : IHostedService, IDisposable
         if (!_downReported && now - _downSince.Value >= DownFor)
         {
             _downReported = true;
-            _notifier.Publish(NotificationKind.Failure, $"⚠️ TorrServer недоступний уже {Minutes(now - _downSince.Value)}: перегляд і додавання не працюють.", TorrServerKey);
+            _notifier.Publish(NotificationKind.Failure, $"⚠️ {BackendNames.UkTitle()} недоступний уже {Minutes(now - _downSince.Value)}: перегляд і додавання не працюють.", TorrServerKey);
         }
     }
 

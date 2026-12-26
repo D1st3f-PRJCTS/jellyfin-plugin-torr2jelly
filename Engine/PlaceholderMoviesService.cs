@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using Jellyfin.Plugin.Torr2Jelly.Api.Dtos;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using Jellyfin.Plugin.Torr2Jelly.Daemon.Embedded;
 using Jellyfin.Plugin.Torr2Jelly.Engine.Notifications;
 using Jellyfin.Plugin.Torr2Jelly.Search;
 using MediaBrowser.Common.Configuration;
@@ -315,7 +316,7 @@ public sealed class PlaceholderMoviesService
         "no_verified_files" => "роздачі знайдено, але жодна не містить рівно один файл фільму",
         "metadata_unavailable" => "не вдалося завантажити .torrent роздачі",
         "search_failed" => "пошук не вдався, повтор за годину",
-        "torrserver_unavailable" => "TorrServer недоступний, повтор за годину",
+        "torrserver_unavailable" => $"{BackendNames.UkTitle()} недоступний, повтор за годину",
         "grab_limit" => "вичерпано ліміт завантажень .torrent за прогін, повтор за годину",
         _ => "роздачу не додано (" + reason + ")"
     };

@@ -508,6 +508,7 @@ await Phase3Tests.RunAsync(Check);
 Phase3SecretTests.Run(Check);
 await UiTests.RunAsync(Check);
 await ReviewTests.RunAsync(Check);
+await ReviewTests2.RunAsync(Check);
 Console.WriteLine($"{passed} checks passed.");
 
 public class Proxy : DispatchProxy

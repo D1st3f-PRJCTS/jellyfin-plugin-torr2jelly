@@ -42,6 +42,8 @@ public static class GoldenLayoutTests
             check(report.Failed == 0, "golden: every real torrent syncs (" + report.Synced + " synced, " + report.Failed + " failed)");
             var diff = f.Diff(before);
             check(diff.Count == 0, "golden: the first sync after the update leaves the real library exactly as it was" + Describe(diff));
+            check(Directory.EnumerateDirectories(f.Media).All(d => File.Exists(Path.Combine(d, RootPolicy.MarkerName))),
+                "golden: every category folder holding the library is marked as real after the adoption");
 
             var manifestPath = Path.Combine(f.Root, "data", "torr2jelly", "library-manifest.json");
             var savedManifest = File.ReadAllBytes(manifestPath);
@@ -118,6 +120,76 @@ public static class GoldenLayoutTests
             // Nothing is ever moved, rewritten or deleted.
             check(report.Failed == 0 && diff.Count <= 4 && diff.All(d => d.StartsWith("created ", StringComparison.Ordinal)),
                 "golden: with every record lost the library is adopted from disk: nothing is moved, rewritten or deleted" + Describe(diff));
+        }
+
+        // Review: the first start after the update while the shows disk is not mounted (no manifest yet).
+        using (var f = new GoldenFixture(corpusPath))
+        {
+            var before = f.Snapshot();
+            var shows = Path.Combine(f.Media, "shows");
+            var real = Path.Combine(f.Root, "shows-real");
+            Directory.Move(shows, real);
+            Directory.CreateDirectory(shows);
+            var report = await f.Engine.FullSyncAsync(f.Torrents);
+            check(!Directory.EnumerateFileSystemEntries(shows).Any(), $"golden review: the first start with the shows disk unmounted writes nothing into the mount point ({report.Failed} torrents waiting)");
+            Directory.Delete(shows);
+            Directory.Move(real, shows);
+            report = await f.Engine.FullSyncAsync(f.Torrents);
+            var diff = f.Diff(before);
+            check(report.Failed == 0 && diff.Count == 0, "golden review: ...and once it is mounted the library is as it was" + Describe(diff));
+        }
+
+        // Review: every series folder holding a merged release renamed, with the releases first and last in the list.
+        foreach (var releasesFirst in new[] { true, false })
+        {
+            using var f = new GoldenFixture(corpusPath);
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var series = f.Engine.GetManifestEntries().Where(e => e.Value.IsSeries && Directory.Exists(e.Value.Dir)).ToList();
+            var renamed = series.Select(e => e.Value.Dir).Distinct().ToList();
+            foreach (var dir in renamed)
+            {
+                Directory.Move(dir, dir + " renamed");
+            }
+
+            // Standalone shows and movies renamed too.
+            var standalone = f.Engine.GetManifestEntries().Values.Where(e => e.IsStandalone && Directory.Exists(e.Dir) && !renamed.Contains(e.Dir)).Select(e => e.Dir).Distinct().Take(20).ToList();
+            foreach (var dir in standalone)
+            {
+                Directory.Move(dir, dir + " renamed");
+            }
+
+            var before = f.Snapshot();
+            var hashes = series.Select(e => e.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var ordered = f.Torrents.OrderBy(t => hashes.Contains(t.Hash) == releasesFirst ? 0 : 1).ToList();
+            var report = await f.Engine.FullSyncAsync(ordered);
+            var diff = f.Diff(before);
+            check(report.Failed == 0 && diff.Count == 0,
+                $"golden review: {renamed.Count} renamed series folders ({series.Count} merged releases, {(releasesFirst ? "listed first" : "listed last")}) and {standalone.Count} renamed item folders change nothing" + Describe(diff));
+        }
+
+        // Review: an interrupted update older than the replay window, while a disk is not mounted, is never replayed.
+        using (var f = new GoldenFixture(corpusPath))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var victim = Directory.EnumerateFiles(Path.Combine(f.Media, "movies"), "*.strm", SearchOption.AllDirectories).First();
+            var journalDir = Path.Combine(f.Root, "data", "torr2jelly", "journal");
+            Directory.CreateDirectory(journalDir);
+            var journal = Path.Combine(journalDir, "20260101000000000-old.jsonl");
+            File.WriteAllLines(journal, new[]
+            {
+                "{\"op\":\"create\",\"path\":" + JsonSerializer.Serialize(victim) + ",\"new\":\"" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(victim))) + "\"}",
+                "{\"op\":\"rmdir\",\"path\":" + JsonSerializer.Serialize(Path.Combine(f.Media, "shows", "Ghost (2001)")) + "}",
+            });
+            File.SetLastWriteTimeUtc(journal, DateTime.UtcNow.AddDays(-3));
+            var before = f.Snapshot();
+            var shows = Path.Combine(f.Media, "shows");
+            Directory.Move(shows, Path.Combine(f.Root, "shows-away"));
+            await f.NewEngine().FullSyncAsync(f.Torrents.Where(t => t.Category != "Shows").ToList());
+            check(!Directory.Exists(shows) && File.Exists(victim) && File.Exists(journal[..^".jsonl".Length] + ".stale"),
+                "golden review: an old journal is set aside, nothing is deleted or created, nothing appears on the unmounted disk");
+            Directory.Move(Path.Combine(f.Root, "shows-away"), shows);
+            var diff = f.Diff(before);
+            check(diff.Count == 0, "golden review: ...the library is as it was" + Describe(diff));
         }
 
         // The shows disk is not mounted: nothing is written anywhere, and nothing moves once it is back.
@@ -254,9 +326,68 @@ public static class GoldenLayoutTests
             }
         }
 
+        // What NewEpisodes sees as "there": the files on disk read by the old and by the new parser, per series folder.
+        var bySeries = onDisk.Values.Where(p => p.StartsWith("shows/", StringComparison.Ordinal) && p.Split('/').Length >= 3)
+            .GroupBy(p => string.Join('/', p.Split('/').Take(2)));
+        var differing = 0;
+        foreach (var series in bySeries)
+        {
+            var oldSet = new HashSet<(int, int)>();
+            var newSet = new HashSet<(int, int)>();
+            foreach (var path in series)
+            {
+                var relative = string.Join('/', path.Split('/').Skip(2));
+                var (os, oe, olast) = OldParse(relative);
+                for (var e = oe; e <= Math.Max(oe, olast); e++) oldSet.Add((os, e));
+                var info = EpisodeMatcher.ParseEpisodeInfo(relative, 0);
+                var last = info.EndEpisodeNumber is { } end && end > info.EpisodeNumber ? end : info.EpisodeNumber;
+                for (var e = info.EpisodeNumber; e <= last; e++) newSet.Add((info.SeasonNumber, e));
+            }
+
+            if (!oldSet.SetEquals(newSet))
+            {
+                differing++;
+            }
+        }
+
+        check(differing == 0, $"golden parsers: for every series folder the new parser finds exactly the episodes the old one found ({differing} differ)");
+
         check(thrown == 0, "golden parsers: no real release name or file makes a parser throw");
         check(collisions.Count == 0, $"golden parsers: the episodes of every real show torrent are distinct ({episodes} episodes; collisions: {string.Join(" | ", collisions.Take(3))})");
         Console.WriteLine($"INFO golden parsers: {sameNumbers} of {compared} episodes on disk get the same season and episode from the new parser (the files on disk stay as they are)");
+    }
+
+    // The episode parser of 1.2.x (EpisodeMatcher before ReleaseNameParser), for comparing what is "there" on disk.
+    private static (int Season, int Episode, int Last) OldParse(string relative)
+    {
+        var path = relative.Replace('\\', '/');
+        var slash = path.LastIndexOf('/');
+        var name = slash >= 0 ? path[(slash + 1)..] : path;
+        var dir = slash >= 0 ? path[..slash] : string.Empty;
+        var m = System.Text.RegularExpressions.Regex.Match(name, @"(?i)S(\d{1,2})E(\d{1,3})(?:(?:[\-–]E?|E)(\d{1,3})(?![\dpik]))?");
+        if (m.Success)
+        {
+            var e = int.Parse(m.Groups[2].Value);
+            return (int.Parse(m.Groups[1].Value), e, m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : e);
+        }
+
+        m = System.Text.RegularExpressions.Regex.Match(name, @"(?i)\b(\d{1,2})x(\d{1,3})\b");
+        if (m.Success)
+        {
+            return (int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[2].Value));
+        }
+
+        var season = 1;
+        foreach (var segment in dir.Split('/', StringSplitOptions.RemoveEmptyEntries).Reverse())
+        {
+            var s = System.Text.RegularExpressions.Regex.Match(segment, @"(?i)(?<![\p{L}\d])(?:Season|Сезон)[\s._\-]*(\d{1,2})(?!\d)");
+            if (!s.Success) s = System.Text.RegularExpressions.Regex.Match(segment, @"(?i)(?<![\p{L}\d])S(\d{1,2})(?![\p{L}\d])");
+            if (s.Success) { season = int.Parse(s.Groups[1].Value); break; }
+        }
+
+        var p = System.Text.RegularExpressions.Regex.Match(name, @"(?i)\b(?:e|ep|episode|серія|серия)\s*(\d{1,3})\b");
+        var episode = p.Success ? int.Parse(p.Groups[1].Value) : 0;
+        return (season, episode, episode);
     }
 
     private static string Describe(List<string> diff) =>
@@ -453,6 +584,12 @@ public sealed class GoldenFixture : HttpMessageHandler, IHttpClientFactory, IDis
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var file in Directory.EnumerateFiles(Media, "*", SearchOption.AllDirectories))
         {
+            // The marker of a real category folder is the engine's, not part of the library.
+            if (Path.GetFileName(file) == RootPolicy.MarkerName)
+            {
+                continue;
+            }
+
             map[Path.GetRelativePath(Media, file)] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file)));
         }
 

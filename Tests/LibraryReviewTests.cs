@@ -1,0 +1,440 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Jellyfin.Plugin.Torr2Jelly.Engine;
+
+/// <summary>
+/// The scenarios of the stage 1 and stage 2 reviews, on small made-up libraries staged like the golden test: renamed
+/// folders, an unmounted disk at the first start, interrupted updates replayed late or onto a missing disk, a damaged
+/// manifest, a series release replaced, numbering that changed. Nothing may be deleted, moved or resurrected that the
+/// user did not ask for.
+/// </summary>
+public static class LibraryReviewTests
+{
+    private const string HA = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+    private const string HB0 = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0";
+    private const string HB1 = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1";
+    private const string HB2 = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+    private const string HM = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1";
+    private const string HD0 = "d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0";
+    private const string HD1 = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1";
+    private const string Base = "http://ts.test:8090";
+
+    private static readonly string Scratch = Path.Combine(Path.GetTempPath(), "t2j-review-" + Guid.NewGuid().ToString("N"));
+
+    public static async Task RunAsync(Action<bool, string> check)
+    {
+        try
+        {
+            await Renames(check);
+            await UnmountedAndJournals(check);
+            await Everyday(check);
+            await Stage2(check);
+            await Renumbering(check);
+        }
+        finally
+        {
+            try { Directory.Delete(Scratch, true); } catch { }
+        }
+    }
+
+    private static string Library(Action<List<object>>? tweak = null)
+    {
+        var layout = new List<object>
+        {
+            new { p = "shows/Alpha Show (2020)/Season 01/Alpha Show - S01E01.strm", h = HA, i = 1 },
+            new { p = "shows/Alpha Show (2020)/Season 01/Alpha Show - S01E02.strm", h = HA, i = 2 },
+            new { p = "shows/Alpha Show (2020)/tvshow.nfo" },
+            new { p = "shows/Beta Show (2019)/Season 01/Beta Show - S01E01.strm", h = HB0, i = 1 },
+            new { p = "shows/Beta Show (2019)/Season 01/Beta Show - S01E02.strm", h = HB0, i = 2 },
+            new { p = "shows/Beta Show (2019)/Season 2/Beta S02E01.strm", h = HB1, i = 1 },
+            new { p = "shows/Beta Show (2019)/Season 2/Beta S02E02.strm", h = HB1, i = 2 },
+            new { p = "shows/Beta Show (2019)/tvshow.nfo" },
+            new { p = "movies/Gamma Movie (2010)/Gamma Movie (2010).strm", h = HM, i = 1 },
+            new { p = "movies/Gamma Movie (2010)/movie.nfo" },
+            new { p = "movies/Gamma Movie (2010)/Gamma Movie (2010).nfo" },
+            new { p = "movies/Delta Movie (2015)/Delta Movie (2015).strm", h = HD0, i = 1 },
+            new { p = "movies/Delta Movie (2015)/movie.nfo" },
+            new { p = "movies/Delta Movie (2015)/Delta Movie (2015) - 2160p (20 GB).strm", h = HD1, i = 1 },
+        };
+        tweak?.Invoke(layout);
+        return Write(new
+        {
+            categories = new[] { new { name = "Movies", folder = "movies", type = "movie" }, new { name = "Shows", folder = "shows", type = "show" } },
+            streamBase = Base,
+            layout,
+            alternateStreams = new Dictionary<string, object>
+            {
+                [HB1] = new { targetDir = "shows/Beta Show (2019)", strmPath = "", kind = "series" },
+                [HD1] = new { targetDir = "movies/Delta Movie (2015)", strmPath = "movies/Delta Movie (2015)/Delta Movie (2015) - 2160p (20 GB).strm", kind = "alternate" },
+            },
+            torrents = new object[]
+            {
+                T(HA, "Alpha Show (2020) S01 1080p", "Shows", "Alpha.Show.S01E01.1080p.mkv", "Alpha.Show.S01E02.1080p.mkv"),
+                T(HB0, "Beta Show S01 (2019) 1080p", "Shows", "Beta.Show.S01E01.mkv", "Beta.Show.S01E02.mkv"),
+                T(HB1, "Beta Show S02 (2019) 1080p", "Shows", "Beta.Show.S02E01.mkv", "Beta.Show.S02E02.mkv"),
+                T(HM, "Gamma Movie (2010) 1080p", "Movies", "Gamma.Movie.2010.1080p.mkv"),
+                T(HD0, "Delta Movie (2015) 1080p", "Movies", "Delta.Movie.2015.1080p.mkv"),
+                T(HD1, "Delta Movie (2015) 2160p", "Movies", "Delta.Movie.2015.2160p.mkv"),
+            }
+        });
+    }
+
+    private static string Write(object corpus)
+    {
+        Directory.CreateDirectory(Scratch);
+        var path = Path.Combine(Scratch, "library-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, JsonSerializer.Serialize(corpus));
+        return path;
+    }
+
+    private static object T(string hash, string title, string category, params string[] files) => new
+    {
+        hash, title, category, size = 1000L,
+        files = files.Select((f, n) => new { id = n + 1, path = f, length = 1000L }).ToArray()
+    };
+
+    private static string Describe(List<string> diff) => diff.Count == 0 ? string.Empty : " — " + string.Join(" | ", diff.Take(6));
+
+    // ---- review 1, items 1, 2, 8: a renamed folder takes its placement along, whatever its kind and the list order
+    private static async Task Renames(Action<bool, string> check)
+    {
+        foreach (var (name, from, to, first) in new (string, string, string, string?)[]
+        {
+            ("a standalone show folder", "shows/Alpha Show (2020)", "shows/Alpha Show", null),
+            ("a standalone movie folder", "movies/Gamma Movie (2010)", "movies/Gamma (2010)", null),
+            ("a series folder with a merged release", "shows/Beta Show (2019)", "shows/Beta (2019)", null),
+            ("a series folder with a merged release, release listed first", "shows/Beta Show (2019)", "shows/Beta (2019)", HB1),
+            ("a movie folder with a version", "movies/Delta Movie (2015)", "movies/Delta (2015)", null),
+            ("a movie folder with a version, version listed first", "movies/Delta Movie (2015)", "movies/Delta (2015)", HD1),
+        })
+        {
+            using var f = new GoldenFixture(Library());
+            await f.Engine.FullSyncAsync(f.Torrents);
+            Directory.Move(Path.Combine(f.Media, from), Path.Combine(f.Media, to));
+            var before = f.Snapshot();
+            var ordered = first == null ? f.Torrents : f.Torrents.OrderBy(t => t.Hash == first ? 0 : 1).ToList();
+            var report = await f.Engine.FullSyncAsync(ordered);
+            var diff = f.Diff(before);
+            check(report.Failed == 0 && diff.Count == 0, $"review: renaming {name} changes nothing" + Describe(diff));
+        }
+
+        using (var f = new GoldenFixture(Library()))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            Directory.Move(Path.Combine(f.Media, "shows", "Beta Show (2019)"), Path.Combine(f.Media, "shows", "Beta (2019)"));
+            Directory.Move(Path.Combine(f.Media, "movies", "Delta Movie (2015)"), Path.Combine(f.Media, "movies", "Delta (2015)"));
+            await f.Engine.FullSyncAsync(f.Torrents.OrderByDescending(t => t.Hash).ToList());
+            var release = f.Engine.GetManifestEntry(HB1)!;
+            var version = f.Engine.GetManifestEntry(HD1)!;
+            check(release.IsSeries && release.Dir == Path.Combine(f.Media, "shows", "Beta (2019)"), "review: a merged release keeps its kind and follows the renamed series folder");
+            check(version.IsAlternate && version.Dir == Path.Combine(f.Media, "movies", "Delta (2015)") && version.StrmPath!.StartsWith(version.Dir, StringComparison.Ordinal),
+                "review: a version keeps its kind and follows the renamed movie folder");
+        }
+    }
+
+    // ---- review 1, items 3, 4, 5: unmounted disks, interrupted updates, the manifest backup
+    private static async Task UnmountedAndJournals(Action<bool, string> check)
+    {
+        // First start after the update while the shows disk is not mounted (an empty mount point).
+        using (var f = new GoldenFixture(Library()))
+        {
+            var before = f.Snapshot();
+            var shows = Path.Combine(f.Media, "shows");
+            var real = Path.Combine(f.Root, "shows-real");
+            Directory.Move(shows, real);
+            Directory.CreateDirectory(shows);
+            var report = await f.Engine.FullSyncAsync(f.Torrents);
+            check(report.Failed > 0 && !Directory.EnumerateFileSystemEntries(shows).Any(), "review: the first start with an unmounted shows disk writes nothing into the mount point");
+            Directory.Delete(shows);
+            Directory.Move(real, shows);
+            report = await f.Engine.FullSyncAsync(f.Torrents);
+            var diff = f.Diff(before);
+            check(report.Failed == 0 && diff.Count == 0, "review: ...and once it is mounted the library is as it was" + Describe(diff));
+        }
+
+        // A journal older than the replay window is set aside, not replayed.
+        using (var f = new GoldenFixture(Library()))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var target = Path.Combine(f.Media, "shows", "Alpha Show (2020)", "Season 01", "Alpha Show - S01E01.strm");
+            var gone = Path.Combine(f.Media, "movies", "Gamma Movie (2010)", "Gamma Movie (2010).strm");
+            var oldBytes = Convert.ToBase64String(File.ReadAllBytes(gone));
+            File.Delete(gone);
+            var journalDir = Path.Combine(f.Root, "data", "torr2jelly", "journal");
+            Directory.CreateDirectory(journalDir);
+            var journal = Path.Combine(journalDir, "20260101000000000-x.jsonl");
+            File.WriteAllLines(journal, new[]
+            {
+                "{\"op\":\"begin\",\"path\":\"sync old\"}",
+                "{\"op\":\"create\",\"path\":" + JsonSerializer.Serialize(target) + ",\"new\":\"" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(target))) + "\"}",
+                "{\"op\":\"delete\",\"path\":" + JsonSerializer.Serialize(gone) + ",\"old\":\"" + oldBytes + "\"}",
+            });
+            File.SetLastWriteTimeUtc(journal, DateTime.UtcNow.AddDays(-2));
+            var before = f.Snapshot();
+            var engine = f.NewEngine();
+            await engine.FullSyncAsync(f.Torrents.Where(t => t.Hash != HM).ToList());
+            var diff = f.Diff(before);
+            check(diff.Count == 0 && File.Exists(journal[..^".jsonl".Length] + ".stale") && engine.GetLibraryNotices().Any(n => n.Contains(".stale", StringComparison.Ordinal)),
+                "review: a stale journal is set aside and shown, never replayed" + Describe(diff));
+        }
+
+        // A recent journal whose file was written again later (same bytes, later time) is not taken back.
+        using (var f = new GoldenFixture(Library()))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var target = Path.Combine(f.Media, "shows", "Alpha Show (2020)", "Season 01", "Alpha Show - S01E01.strm");
+            var journalDir = Path.Combine(f.Root, "data", "torr2jelly", "journal");
+            Directory.CreateDirectory(journalDir);
+            var t = DateTime.UtcNow.AddMinutes(-5).Ticks;
+            File.WriteAllLines(Path.Combine(journalDir, "20260101000000000-y.jsonl"), new[]
+            {
+                "{\"op\":\"create\",\"path\":" + JsonSerializer.Serialize(target) + ",\"t\":" + t + ",\"new\":\"" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(target))) + "\"}",
+            });
+            File.SetLastWriteTimeUtc(target, DateTime.UtcNow);
+            _ = await f.NewEngine().FullSyncAsync(f.Torrents);
+            check(File.Exists(target), "review: a file written again after the journaled change is not taken back");
+        }
+
+        // A journal replayed while the root it names is not mounted: nothing is created there, the journal waits.
+        using (var f = new GoldenFixture(Library()))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var ghost = Path.Combine(f.Media, "shows", "Alpha Show (2020)", "Season 01", "Alpha Show - S01E09.strm");
+            var journalDir = Path.Combine(f.Root, "data", "torr2jelly", "journal");
+            Directory.CreateDirectory(journalDir);
+            var journal = Path.Combine(journalDir, "20260101000000000-z.jsonl");
+            File.WriteAllLines(journal, new[]
+            {
+                "{\"op\":\"delete\",\"path\":" + JsonSerializer.Serialize(ghost) + ",\"old\":\"" + Convert.ToBase64String(Encoding.UTF8.GetBytes("x")) + "\"}",
+                "{\"op\":\"rmdir\",\"path\":" + JsonSerializer.Serialize(Path.Combine(f.Media, "shows", "Zeta (2001)")) + "}",
+            });
+            var shows = Path.Combine(f.Media, "shows");
+            Directory.Move(shows, Path.Combine(f.Root, "shows-away"));
+            await f.NewEngine().FullSyncAsync(f.Torrents.Where(t => t.Category == "Movies").ToList());
+            check(!Directory.Exists(shows) && File.Exists(journal), "review: a journal naming an unmounted disk creates nothing there and waits");
+        }
+
+        // A damaged manifest is read from its backup; the next save does not overwrite the backup with the damaged file.
+        using (var f = new GoldenFixture(Library()))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var manifest = Path.Combine(f.Root, "data", "torr2jelly", "library-manifest.json");
+            File.WriteAllText(manifest, "{ broken");
+            var engine = f.NewEngine();
+            await engine.FullSyncAsync(f.Torrents);
+            var bak = File.ReadAllText(manifest + ".bak");
+            var readable = true;
+            try { JsonDocument.Parse(bak).Dispose(); } catch (JsonException) { readable = false; }
+            check(readable && engine.GetManifestEntries().Count == 6, "review: after a restore from the backup the backup stays readable");
+            File.Delete(manifest);
+            check(f.NewEngine().GetManifestEntries().Count == 6, "review: a missing manifest with a backup is read from the backup");
+        }
+
+        // UpdateNfoAsync never creates a folder and never writes outside the plugin's items.
+        using (var f = new GoldenFixture(Library()))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var missing = Path.Combine(f.Media, "movies", "Omega (1999)", "movie.nfo");
+            check(!await f.Engine.UpdateNfoAsync(missing, _ => "<movie/>") && !Directory.Exists(Path.GetDirectoryName(missing)), "review: UpdateNfoAsync does not create a missing folder");
+            var foreign = Path.Combine(f.Media, "movies", "Someone Else (2000)");
+            Directory.CreateDirectory(foreign);
+            check(!await f.Engine.UpdateNfoAsync(Path.Combine(foreign, "movie.nfo"), _ => "<movie/>") && !File.Exists(Path.Combine(foreign, "movie.nfo")), "review: UpdateNfoAsync does not write into a folder that holds no item of the plugin");
+            var own = Path.Combine(f.Media, "movies", "Gamma Movie (2010)", "movie.nfo");
+            check(await f.Engine.UpdateNfoAsync(own, _ => "<movie><runtime>90</runtime></movie>") && File.ReadAllText(own).Contains("<runtime>90</runtime>"), "review: UpdateNfoAsync writes the .nfo of the plugin's own item");
+        }
+
+        // A season folder that cannot be read at the first start: nothing new is placed next to it.
+        if (!OperatingSystem.IsWindows())
+        {
+            using var f = new GoldenFixture(Library());
+            var alpha = Path.Combine(f.Media, "shows", "Alpha Show (2020)", "Season 01");
+            f.Torrents.First(t => t.Hash == HA).Title = "Alpha.Show.S01.1080p.WEB";
+            var before = f.Snapshot();
+            File.SetUnixFileMode(alpha, UnixFileMode.None);
+            try
+            {
+                var report = await f.Engine.FullSyncAsync(f.Torrents);
+                File.SetUnixFileMode(alpha, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                var diff = f.Diff(before);
+                check(report.Failed >= 1 && !Directory.Exists(Path.Combine(f.Media, "shows", "Alpha Show")), "review: an unreadable season folder does not lead to a second copy of the show" + Describe(diff));
+                report = await f.Engine.FullSyncAsync(f.Torrents);
+                diff = f.Diff(before);
+                check(report.Failed == 0 && diff.Count == 0, "review: ...and once readable the library is as it was" + Describe(diff));
+            }
+            finally
+            {
+                File.SetUnixFileMode(alpha, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+    }
+
+    // ---- everyday changes by hand and the replacement of a series release (review 1, item 6)
+    private static async Task Everyday(Action<bool, string> check)
+    {
+        using (var f = new GoldenFixture(Library()))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var before = f.Snapshot();
+            await f.Engine.FullSyncAsync(f.Torrents.Where(t => t.Hash == HM).ToList());
+            await f.Engine.FullSyncAsync(f.Torrents);
+            check(f.Diff(before).Count == 0, "review: a partial TorrServer list, then the full one, changes nothing");
+            foreach (var t in f.Torrents) t.Category = t.Category == "Shows" ? "Movies" : "Shows";
+            await f.Engine.FullSyncAsync(f.Torrents);
+            check(f.Diff(before).Count == 0, "review: categories changed in TorrServer move nothing");
+        }
+
+        using (var f = new GoldenFixture(Library()))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var e2 = Path.Combine(f.Media, "shows", "Alpha Show (2020)", "Season 01", "Alpha Show - S01E02.strm");
+            var content = File.ReadAllBytes(e2);
+            File.Delete(e2);
+            await f.Engine.FullSyncAsync(f.Torrents);
+            check(File.Exists(e2) && File.ReadAllBytes(e2).SequenceEqual(content), "review: an episode deleted by hand is put back where it was");
+            var moved = Path.Combine(f.Media, "shows", "Alpha Show (2020)", "Season 1", "Alpha S01E02.strm");
+            Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
+            File.Move(e2, moved);
+            var before = f.Snapshot();
+            await f.Engine.FullSyncAsync(f.Torrents);
+            check(f.Diff(before).Count == 0, "review: an episode moved by hand stays where it was moved");
+        }
+
+        using (var f = new GoldenFixture(Library()))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var before = f.Snapshot();
+            var newer = new TorrTorrent
+            {
+                Hash = HB2, Title = "Beta Show S02 (2019) 1080p REPACK", Category = "Shows", TorrentSize = 1000,
+                FileStats = new List<TorrTorrentFile>
+                {
+                    new() { Id = 1, Path = "Beta.Show.S02E01.mkv", Length = 1000 },
+                    new() { Id = 2, Path = "Beta.Show.S02E02.mkv", Length = 1000 },
+                    new() { Id = 3, Path = "Beta.Show.S02E03.mkv", Length = 1000 },
+                }
+            };
+            var r = await f.Engine.ReplaceSeriesTorrentsAsync(Path.Combine(f.Media, "shows", "Beta Show (2019)"), newer, new[] { HB1 });
+            var diff = f.Diff(before);
+            check(r.Success && diff.Count == 3 &&
+                  diff.Contains("rewritten shows/Beta Show (2019)/Season 2/Beta S02E01.strm") && diff.Contains("rewritten shows/Beta Show (2019)/Season 2/Beta S02E02.strm") &&
+                  diff.Any(d => d.StartsWith("created shows/Beta Show (2019)/Season 2/", StringComparison.Ordinal)),
+                "review: a replaced release takes over the old episodes' files and puts a new episode into the existing season folder" + Describe(diff));
+        }
+
+        using (var f = new GoldenFixture(Library()))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var before = f.Snapshot();
+            var t = f.Torrents.First(x => x.Hash == HM);
+            var r = await f.Engine.SyncTorrentAsync(t, "Movies", customTitle: "Gamma Movie (2010)", forceCategory: true, manualIntake: true, relayout: true);
+            check(r.Success && f.Diff(before).Count == 0, "review: a relayout that lands on the same place changes nothing");
+        }
+    }
+
+    // ---- review 2: the empty mount point after 7970afd, planned paths over another file of the same torrent
+    private static async Task Stage2(Action<bool, string> check)
+    {
+        static string H(char c) => new(c, 40);
+        static string Small(IEnumerable<object> layout, IEnumerable<object> torrents) => Write(new
+        {
+            categories = new[] { new { name = "Movies", folder = "movies", type = "movie" }, new { name = "Shows", folder = "shows", type = "show" }, new { name = "Cartoons", folder = "cartoons", type = "movie" } },
+            streamBase = Base,
+            layout = layout.ToList(),
+            alternateStreams = new Dictionary<string, object>(),
+            torrents = torrents.ToList()
+        });
+
+        // One known item folder, disk not mounted.
+        using (var f = new GoldenFixture(Small(
+            new object[] { new { p = "cartoons/Kappa (2001)/Kappa (2001).strm", h = H('a'), i = 1 }, new { p = "movies/Gamma (2010)/Gamma (2010).strm", h = H('c'), i = 1 } },
+            new[] { T(H('a'), "Kappa (2001) 1080p", "Cartoons", "Kappa.2001.mkv"), T(H('c'), "Gamma (2010) 1080p", "Movies", "Gamma.2010.mkv") })))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var cartoons = Path.Combine(f.Media, "cartoons");
+            Directory.Move(cartoons, Path.Combine(f.Root, "cartoons-real"));
+            Directory.CreateDirectory(cartoons);
+            var report = await f.Engine.FullSyncAsync(f.Torrents);
+            check(report.Failed == 1 && !Directory.EnumerateFileSystemEntries(cartoons).Any(), "review 2: one known item folder and an empty mount point: nothing is written");
+        }
+
+        // Two known folders, one torrent gone from TorrServer, disk not mounted.
+        using (var f = new GoldenFixture(Small(
+            new object[] { new { p = "cartoons/Kappa (2001)/Kappa (2001).strm", h = H('a'), i = 1 }, new { p = "cartoons/Lambda (2002)/Lambda (2002).strm", h = H('b'), i = 1 } },
+            new[] { T(H('a'), "Kappa (2001) 1080p", "Cartoons", "Kappa.2001.mkv"), T(H('b'), "Lambda (2002) 1080p", "Cartoons", "Lambda.2002.mkv") })))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var onlyA = f.Torrents.Where(t => t.Hash == H('a')).ToList();
+            await f.Engine.FullSyncAsync(onlyA);
+            var cartoons = Path.Combine(f.Media, "cartoons");
+            Directory.Move(cartoons, Path.Combine(f.Root, "cartoons-real"));
+            Directory.CreateDirectory(cartoons);
+            var report = await f.Engine.FullSyncAsync(onlyA);
+            check(report.Failed == 1 && !Directory.EnumerateFileSystemEntries(cartoons).Any(), "review 2: entries of torrents gone from TorrServer still say the folder should not be empty");
+        }
+
+        // The only item folder of a category deleted by hand: not put back, and the category stays usable.
+        using (var f = new GoldenFixture(Small(
+            new object[] { new { p = "cartoons/Kappa (2001)/Kappa (2001).strm", h = H('a'), i = 1 } },
+            new[] { T(H('a'), "Kappa (2001) 1080p", "Cartoons", "Kappa.2001.mkv") })))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            Directory.Delete(Path.Combine(f.Media, "cartoons", "Kappa (2001)"), true);
+            var report = await f.Engine.FullSyncAsync(f.Torrents);
+            check(report.Gone == 1 && !Directory.Exists(Path.Combine(f.Media, "cartoons", "Kappa (2001)")), "review 2: the only item folder deleted by hand is not put back");
+            var lambda = new TorrTorrent { Hash = H('e'), Title = "Lambda (2002) 1080p", Category = "Cartoons", FileStats = new() { new() { Id = 1, Path = "Lambda.2002.mkv", Length = 1 } } };
+            var added = await f.Engine.SyncTorrentAsync(lambda, "Cartoons", forceCategory: true, manualIntake: true);
+            check(added.Success && File.Exists(Path.Combine(f.Media, "cartoons", "Lambda (2002)", "Lambda (2002).strm")), "review 2: ...and a new item can still be added to that category (its folder is marked real)");
+        }
+
+        // A planned path that holds another file of the same torrent is never written over.
+        using (var f = new GoldenFixture(Small(
+            new object[] { new { p = "shows/Mu (2015)/Season 01/Mu - S01E01.strm", h = H('d'), i = 2 }, new { p = "shows/Mu (2015)/tvshow.nfo" } },
+            new[] { T(H('d'), "Mu (2015) S01", "Shows", "Mu.S01E01.mkv", "Mu.S01E02.mkv") })))
+        {
+            var strm = Path.Combine(f.Media, "shows", "Mu (2015)", "Season 01", "Mu - S01E01.strm");
+            var before = File.ReadAllBytes(strm);
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var snapshot = f.Snapshot();
+            await f.Engine.FullSyncAsync(f.Torrents);
+            check(File.ReadAllBytes(strm).SequenceEqual(before) && f.Diff(snapshot).Count == 0, "review 2: a new file of a torrent never takes over a .strm another file of it plays, and the next sync changes nothing");
+        }
+
+        using (var f = new GoldenFixture(Small(
+            new object[] { new { p = "shows/Nu (2016)/Season 01/Nu - S01E01.strm", h = H('e'), i = 1 }, new { p = "shows/Nu (2016)/Season 01/Nu - S01E02.strm", h = H('e'), i = 2 }, new { p = "shows/Nu (2016)/tvshow.nfo" } },
+            new[] { T(H('e'), "Nu (2016) S01", "Shows", "Pack/Nu 1.mkv", "Pack/Nu 10.mkv", "Pack/Nu 2.mkv") })))
+        {
+            var e2 = Path.Combine(f.Media, "shows", "Nu (2016)", "Season 01", "Nu - S01E02.strm");
+            var before = File.ReadAllBytes(e2);
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var snapshot = f.Snapshot();
+            await f.Engine.FullSyncAsync(f.Torrents);
+            check(File.ReadAllBytes(e2).SequenceEqual(before) && f.Diff(snapshot).Count == 0, "review 2: the new numbering order never moves an existing episode to another file");
+        }
+    }
+
+    // ---- TorrServer numbers the files of a torrent differently: the .strm files stay and follow their files
+    private static async Task Renumbering(Action<bool, string> check)
+    {
+        using var f = new GoldenFixture(Library());
+        await f.Engine.FullSyncAsync(f.Torrents);
+        var alpha = f.Torrents.First(t => t.Hash == HA);
+        foreach (var file in alpha.FileStats!)
+        {
+            file.Id = file.Id == 1 ? 2 : 1; // E01 is file 2 now, E02 file 1
+        }
+
+        var e1 = Path.Combine(f.Media, "shows", "Alpha Show (2020)", "Season 01", "Alpha Show - S01E01.strm");
+        var e2 = Path.Combine(f.Media, "shows", "Alpha Show (2020)", "Season 01", "Alpha Show - S01E02.strm");
+        var before = f.Snapshot();
+        await f.Engine.FullSyncAsync(f.Torrents);
+        var diff = f.Diff(before);
+        check(File.ReadAllText(e1).Contains("index=2&", StringComparison.Ordinal) && File.ReadAllText(e2).Contains("index=1&", StringComparison.Ordinal) &&
+              diff.Count == 2 && diff.All(d => d.StartsWith("rewritten ", StringComparison.Ordinal)),
+            "review: renumbered files: each .strm stays where it is and plays its own episode again" + Describe(diff));
+        check(f.Engine.GetLibraryNotices().Any(n => n.Contains("renumbered", StringComparison.Ordinal)), "review: the renumbering is shown on the status page");
+        before = f.Snapshot();
+        await f.Engine.FullSyncAsync(f.Torrents);
+        check(f.Diff(before).Count == 0, "review: ...and the next sync changes nothing");
+    }
+}

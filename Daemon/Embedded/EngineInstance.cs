@@ -20,6 +20,7 @@ internal sealed class EngineInstance : IDisposable
     private volatile string? _lastErrorLine;
     private bool _detached;
     private bool _disposed;
+    private Task _drains = Task.CompletedTask;
 
     private EngineInstance(Process process, string baseUrl, string? instanceId, bool adopted, EngineConfiguration engine, EnginePaths paths, EngineLogForwarder? forwarder)
     {
@@ -51,8 +52,9 @@ internal sealed class EngineInstance : IDisposable
         var instance = new EngineInstance(process, baseUrl, null, adopted: false, engine, paths, forwarder);
 
         // Drained until the end, also after the plugin let go of a detached engine: a full pipe would block it.
-        _ = Task.Run(() => instance.DrainAsync(process.StandardError, engineLogger, isError: true));
-        _ = Task.Run(() => instance.DrainAsync(process.StandardOutput, engineLogger, isError: false));
+        instance._drains = Task.WhenAll(
+            Task.Run(() => instance.DrainAsync(process.StandardError, engineLogger, isError: true)),
+            Task.Run(() => instance.DrainAsync(process.StandardOutput, engineLogger, isError: false)));
         return instance;
     }
 
@@ -90,6 +92,22 @@ internal sealed class EngineInstance : IDisposable
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)
         {
             // process gone
+        }
+    }
+
+    /// <summary>
+    /// Waits until stdout and stderr of an exited process are read to the end, so <see cref="LastErrorLine"/> holds the
+    /// reason it gave (the process may exit before its last line is read).
+    /// </summary>
+    public async Task WaitForOutputAsync(TimeSpan timeout)
+    {
+        try
+        {
+            await _drains.WaitAsync(timeout);
+        }
+        catch (TimeoutException)
+        {
+            // whatever was read so far
         }
     }
 

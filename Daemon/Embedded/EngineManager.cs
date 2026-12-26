@@ -355,6 +355,7 @@ public sealed class EngineManager : IHostedService, IDisposable
         if (current.HasExited(out var exitCode))
         {
             _current = null;
+            await current.WaitForOutputAsync(TimeSpan.FromSeconds(2));
             current.Dispose();
             lock (_statusLock)
             {
@@ -637,9 +638,30 @@ public sealed class EngineManager : IHostedService, IDisposable
         var deadline = DateTime.UtcNow + StartupTimeout;
         while (DateTime.UtcNow < deadline)
         {
-            await Task.Delay(500, cancellationToken);
+            try
+            {
+                await Task.Delay(500, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                // Jellyfin stops while the engine starts: an engine meant to stop with Jellyfin ends with its stdin;
+                // one meant to keep running is picked up on the next start.
+                if (detached)
+                {
+                    instance.Detach();
+                }
+                else
+                {
+                    instance.CloseStdin();
+                    instance.Dispose();
+                }
+
+                throw;
+            }
+
             if (instance.HasExited(out var code))
             {
+                await instance.WaitForOutputAsync(TimeSpan.FromSeconds(2));
                 instance.Dispose();
                 lock (_statusLock)
                 {

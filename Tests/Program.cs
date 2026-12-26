@@ -515,6 +515,7 @@ await GoldenLayoutTests.RunAsync(Check);
 await LibraryCoreTests.RunAsync(Check);
 await ParserCorpusTests.RunAsync(Check);
 await LibraryReviewTests.RunAsync(Check);
+await SeriesMergeTests.RunAsync(Check);
 Console.WriteLine($"{passed} checks passed.");
 
 public class Proxy : DispatchProxy

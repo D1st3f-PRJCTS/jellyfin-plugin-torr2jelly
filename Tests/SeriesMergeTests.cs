@@ -1,0 +1,187 @@
+using System.Text.Json;
+using Jellyfin.Plugin.Torr2Jelly.Engine;
+
+/// <summary>
+/// One series, one folder (stage 3): a new release of a series that is in the library goes into its folder (by id, or
+/// by its exact title without ids), and folders that already hold the same series are merged only on request, after a
+/// dry run, with the plan's token. Made-up titles.
+/// </summary>
+public static class SeriesMergeTests
+{
+    private const string Base = "http://ts.test:8090";
+    private static readonly string Scratch = Path.Combine(Path.GetTempPath(), "t2j-merge-" + Guid.NewGuid().ToString("N"));
+
+    private static string H(char c) => new(c, 40);
+
+    private static string Library(IEnumerable<object> layout, IEnumerable<object> torrents)
+    {
+        Directory.CreateDirectory(Scratch);
+        var path = Path.Combine(Scratch, "library-" + Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(path, JsonSerializer.Serialize(new
+        {
+            categories = new[] { new { name = "Movies", folder = "movies", type = "movie" }, new { name = "Shows", folder = "shows", type = "show" } },
+            streamBase = Base,
+            layout = layout.ToList(),
+            alternateStreams = new Dictionary<string, object>(),
+            torrents = torrents.ToList()
+        }));
+        return path;
+    }
+
+    private static object T(string hash, string title, params string[] files) => new
+    {
+        hash, title, category = "Shows", size = 1000L,
+        files = files.Select((f, n) => new { id = n + 1, path = f, length = 1000L }).ToArray()
+    };
+
+    private static TorrTorrent New(string hash, string title, params string[] files) => new()
+    {
+        Hash = hash, Title = title, Category = "Shows", TorrentSize = 1000,
+        FileStats = files.Select((f, n) => new TorrTorrentFile { Id = n + 1, Path = f, Length = 1000 }).ToList()
+    };
+
+    private static void Nfo(GoldenFixture f, string folder, string ids) =>
+        File.WriteAllText(Path.Combine(f.Media, "shows", folder, "tvshow.nfo"), "<tvshow>" + ids + "</tvshow>");
+
+    public static async Task RunAsync(Action<bool, string> check)
+    {
+        try
+        {
+            await Routing(check);
+            await Merging(check);
+        }
+        finally
+        {
+            try { Directory.Delete(Scratch, true); } catch { }
+        }
+    }
+
+    private static async Task Routing(Action<bool, string> check)
+    {
+        var layout = new object[]
+        {
+            new { p = "shows/Quiet Rivers (2026)/Season 01/Quiet Rivers - S01E01.strm", h = H('a'), i = 1 },
+            new { p = "shows/Quiet Rivers (2026)/tvshow.nfo" },
+            new { p = "shows/Iron Valley (2019)/Season 01/Iron Valley - S01E01.strm", h = H('b'), i = 1 },
+            new { p = "shows/Iron Valley (2019)/tvshow.nfo" },
+        };
+        var torrents = new[] { T(H('a'), "Quiet.Rivers.S01E01.2026.WEB-DL", "Quiet.Rivers.S01E01.mkv"), T(H('b'), "Iron Valley S01 (2019)", "Iron.Valley.S01E01.mkv") };
+
+        // By id: a release under another name, with the series' TMDb id, goes into its folder.
+        using (var f = new GoldenFixture(Library(layout, torrents)))
+        {
+            Nfo(f, "Iron Valley (2019)", "<uniqueid type=\"tmdb\">4242</uniqueid>");
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var r = await f.Engine.SyncTorrentAsync(New(H('c'), "Eisental S02 2021 WEB-DL 1080p", "Eisental.S02E01.mkv", "Eisental.S02E02.mkv"), "Shows", tmdbId: 4242, forceCategory: true, manualIntake: true);
+            var entry = f.Engine.GetManifestEntry(H('c'))!;
+            check(r.Success && entry.IsSeries && entry.Dir == Path.Combine(f.Media, "shows", "Iron Valley (2019)") &&
+                  File.Exists(Path.Combine(f.Media, "shows", "Iron Valley (2019)", "Season 02", "Iron Valley - S02E01.strm")) && !Directory.Exists(Path.Combine(f.Media, "shows", "Eisental (2021)")),
+                "merge: a release with the series' TMDb id goes into that series' folder, named after it");
+        }
+
+        // Without ids, by the exact title: the next single episode joins the series folder instead of a folder of its own.
+        using (var f = new GoldenFixture(Library(layout, torrents)))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var r = await f.Engine.SyncTorrentAsync(New(H('d'), "Quiet.Rivers.S01E02.2026.ATVP.WEB-DL.2160p", "Quiet.Rivers.S01E02.mkv"));
+            check(r.Success && f.Engine.GetManifestEntry(H('d'))!.IsSeries && File.Exists(Path.Combine(f.Media, "shows", "Quiet Rivers (2026)", "Season 01", "Quiet Rivers - S01E02.strm")) &&
+                  Directory.GetDirectories(Path.Combine(f.Media, "shows")).Length == 2,
+                "merge: a single episode without ids joins the series of the same title");
+
+            // A magnet whose file list is not known yet: recorded in the series folder, no stand-in folder of its own.
+            var pending = await f.Engine.SyncTorrentAsync(new TorrTorrent { Hash = H('e'), Title = "Quiet Rivers S01E03 2026", Category = "Shows" }, manualIntake: true);
+            check(pending.Success && f.Engine.GetManifestEntry(H('e'))!.IsSeries && Directory.GetDirectories(Path.Combine(f.Media, "shows")).Length == 2,
+                "merge: a release of a known series without its file list yet is recorded there, without a stand-in folder");
+            await f.Engine.SyncTorrentAsync(New(H('e'), "Quiet Rivers S01E03 2026", "Quiet.Rivers.S01E03.mkv"));
+            check(File.Exists(Path.Combine(f.Media, "shows", "Quiet Rivers (2026)", "Season 01", "Quiet Rivers - S01E03.strm")), "merge: ...and its episodes follow with the file list");
+
+            // A remake of the same name long before the series started is another series.
+            var remake = await f.Engine.SyncTorrentAsync(New(H('f'), "Quiet Rivers (1978) S01 DVDRip", "Quiet.Rivers.1978.S01E01.mkv"));
+            check(remake.Success && !f.Engine.GetManifestEntry(H('f'))!.IsSeries && Directory.Exists(Path.Combine(f.Media, "shows", "Quiet Rivers (1978)")),
+                "merge: a series of the same title from long before is not put into the folder");
+        }
+
+        // Two different series of the same title (different ids) and a release without ids: nothing is guessed.
+        using (var f = new GoldenFixture(Library(new object[]
+        {
+            new { p = "shows/Harbor (2010)/Season 01/Harbor - S01E01.strm", h = H('a'), i = 1 },
+            new { p = "shows/Harbor (2010)/tvshow.nfo" },
+            new { p = "shows/Harbor (2020)/Season 01/Harbor - S01E01.strm", h = H('b'), i = 1 },
+            new { p = "shows/Harbor (2020)/tvshow.nfo" },
+        }, new[] { T(H('a'), "Harbor (2010) S01", "Harbor.S01E01.mkv"), T(H('b'), "Harbor (2020) S01", "Harbor.S01E01.mkv") })))
+        {
+            Nfo(f, "Harbor (2010)", "<uniqueid type=\"tmdb\">1</uniqueid>");
+            Nfo(f, "Harbor (2020)", "<uniqueid type=\"tmdb\">2</uniqueid>");
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var r = await f.Engine.SyncTorrentAsync(New(H('c'), "Harbor S02 WEB-DL", "Harbor.S02E01.mkv"));
+            check(r.Success && !f.Engine.GetManifestEntry(H('c'))!.IsSeries, "merge: two series of the same title make a release without ids ambiguous: it gets a folder of its own");
+        }
+    }
+
+    private static async Task Merging(Action<bool, string> check)
+    {
+        var layout = new object[]
+        {
+            new { p = "shows/Nocturna E01 ATVP (2026)/Season 01/Nocturna - S01E01.strm", h = H('1'), i = 1 },
+            new { p = "shows/Nocturna E01 ATVP (2026)/tvshow.nfo" },
+            new { p = "shows/Nocturna E01 ATVP (2026)/poster.jpg" },
+            new { p = "shows/Nocturna E02 ATVP (2026)/Season 01/Nocturna - S01E02.strm", h = H('2'), i = 1 },
+            new { p = "shows/Nocturna E02 ATVP (2026)/Season 01/Nocturna - S01E02.nfo" },
+            new { p = "shows/Nocturna E02 ATVP (2026)/tvshow.nfo" },
+            new { p = "shows/Nocturna (2026)/Season 01/Nocturna - S01E01.strm", h = H('3'), i = 1 },
+            new { p = "shows/Nocturna (2026)/Season 01/Nocturna - S01E03.strm", h = H('3'), i = 2 },
+            new { p = "shows/Nocturna (2026)/tvshow.nfo" },
+            new { p = "shows/Nocturna E04 ATVP (2026)/Season 01/Nocturna - S01E04.strm", h = H('4'), i = 1 },
+            new { p = "shows/Nocturna E04 ATVP (2026)/Season 01/extra.mkv" },
+            new { p = "shows/Nocturna E04 ATVP (2026)/tvshow.nfo" },
+        };
+        var torrents = new[]
+        {
+            T(H('1'), "Nocturna.S01E01.2026.ATVP.WEB-DL", "Nocturna.S01E01.mkv"),
+            T(H('2'), "Nocturna.S01E02.2026.ATVP.WEB-DL", "Nocturna.S01E02.mkv"),
+            T(H('3'), "Nocturna S01 2026 WEB-DL", "Nocturna.S01E01.mkv", "Nocturna.S01E03.mkv"),
+            T(H('4'), "Nocturna.S01E04.2026.ATVP.WEB-DL", "Nocturna.S01E04.mkv"),
+        };
+
+        using var f = new GoldenFixture(Library(layout, torrents));
+        foreach (var folder in new[] { "Nocturna E01 ATVP (2026)", "Nocturna E02 ATVP (2026)", "Nocturna (2026)", "Nocturna E04 ATVP (2026)" })
+        {
+            Nfo(f, folder, "<uniqueid type=\"tmdb\">777</uniqueid>");
+        }
+
+        var before = f.Snapshot();
+        await f.Engine.FullSyncAsync(f.Torrents);
+        check(f.Diff(before).Count == 0, "merge: a sync never merges duplicate folders by itself");
+
+        var groups = f.Engine.FindSeriesDuplicates();
+        var group = groups.Single();
+        check(group.Folders.Count == 4 && group.Folders[0].Dir.EndsWith("Nocturna (2026)", StringComparison.Ordinal) && group.Ids.Contains("tmdb:777"),
+            "merge: the four folders of one series are found, the one with most episodes first");
+
+        var target = group.Folders[0].Dir;
+        var sources = group.Folders.Skip(1).Select(x => x.Dir).ToList();
+        var plan = f.Engine.PlanSeriesMerge(target, sources);
+        check(plan.Refused == null && plan.Moves.Count == 3 && plan.Moves.Count(m => m.SecondVersion) == 1 && plan.Left.Count == 1 && plan.Left[0].EndsWith("extra.mkv", StringComparison.Ordinal) && plan.Token.Length == 16,
+            "merge: the dry run lists three moves (one a second version of an episode the target has) and the real video that stays");
+        check(f.Diff(before).Count == 0, "merge: the dry run changes nothing");
+
+        var wrong = await f.Engine.MergeSeriesAsync(target, sources, "0000000000000000");
+        check(wrong.Refused != null && f.Diff(before).Count == 0, "merge: a wrong token merges nothing");
+
+        var merged = await f.Engine.MergeSeriesAsync(target, sources, plan.Token);
+        var s01 = Path.Combine(target, "Season 01");
+        check(merged.Refused == null &&
+              File.Exists(Path.Combine(s01, "Nocturna - S01E02.strm")) && File.Exists(Path.Combine(s01, "Nocturna - S01E02.nfo")) && File.Exists(Path.Combine(s01, "Nocturna - S01E04.strm")) &&
+              File.Exists(Path.Combine(s01, "Nocturna - S01E01.strm")) && Directory.GetFiles(s01, "Nocturna - S01E01 [*].strm").Length == 1,
+            "merge: the episodes are in the kept folder, a second copy of an episode next to it as a second version, sidecars moved along");
+        check(!Directory.Exists(Path.Combine(f.Media, "shows", "Nocturna E01 ATVP (2026)")) && !Directory.Exists(Path.Combine(f.Media, "shows", "Nocturna E02 ATVP (2026)")) &&
+              File.Exists(Path.Combine(f.Media, "shows", "Nocturna E04 ATVP (2026)", "Season 01", "extra.mkv")),
+            "merge: emptied folders are removed, a folder with a file that is not the plugin's stays");
+        check(new[] { H('1'), H('2'), H('4') }.All(h => f.Engine.GetManifestEntry(h) is { IsSeries: true } e && e.Dir == target), "merge: the moved torrents are series releases of the kept folder");
+        var after = f.Snapshot();
+        await f.Engine.FullSyncAsync(f.Torrents);
+        check(f.Diff(after).Count == 0, "merge: the next sync keeps the merged folder as it is");
+        var again = await f.Engine.MergeSeriesAsync(target, sources.Where(Directory.Exists).ToList(), plan.Token);
+        check(again.Refused != null, "merge: the same token does not merge twice");
+    }
+}

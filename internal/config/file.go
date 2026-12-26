@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -29,18 +30,19 @@ type FileCache struct {
 }
 
 type FileNetwork struct {
-	Mode               *string     `json:"mode,omitempty"`
-	PeerPort           *int        `json:"peer_port,omitempty"`
-	PortFile           *string     `json:"port_file,omitempty"`
-	UTP                *bool       `json:"utp,omitempty"`
-	DHT                *bool       `json:"dht,omitempty"`
-	PEX                *bool       `json:"pex,omitempty"`
-	LPD                *bool       `json:"lpd,omitempty"`
-	IPv6               *bool       `json:"ipv6,omitempty"`
-	ConnsPerTorrent    *int        `json:"conns_per_torrent,omitempty"`
-	UploadLimitBytes   *int64      `json:"upload_limit_bytes,omitempty"`
-	DownloadLimitBytes *int64      `json:"download_limit_bytes,omitempty"`
-	Tunnel             *FileTunnel `json:"tunnel,omitempty"`
+	Mode                *string     `json:"mode,omitempty"`
+	PeerPort            *int        `json:"peer_port,omitempty"`
+	PortFile            *string     `json:"port_file,omitempty"`
+	UTP                 *bool       `json:"utp,omitempty"`
+	DHT                 *bool       `json:"dht,omitempty"`
+	PEX                 *bool       `json:"pex,omitempty"`
+	LPD                 *bool       `json:"lpd,omitempty"`
+	IPv6                *bool       `json:"ipv6,omitempty"`
+	ConnsPerTorrent     *int        `json:"conns_per_torrent,omitempty"`
+	PrivateTrackerHosts []string    `json:"private_tracker_hosts,omitempty"`
+	UploadLimitBytes    *int64      `json:"upload_limit_bytes,omitempty"`
+	DownloadLimitBytes  *int64      `json:"download_limit_bytes,omitempty"`
+	Tunnel              *FileTunnel `json:"tunnel,omitempty"`
 }
 
 type FileTunnel struct {
@@ -54,16 +56,21 @@ type FileTunnel struct {
 }
 
 type FileSeeding struct {
+	Enabled                  *bool      `json:"enabled,omitempty"`
 	Ratio                    *float64   `json:"ratio,omitempty"`
 	Hours                    *float64   `json:"hours,omitempty"`
 	MaxActive                *int       `json:"max_active,omitempty"`
+	MaxIncomplete            *int       `json:"max_incomplete,omitempty"`
+	MinShare                 *float64   `json:"min_share,omitempty"`
+	MinBytes                 *int64     `json:"min_bytes,omitempty"`
 	LimitWhileStreamingBytes *int64     `json:"limit_while_streaming_bytes,omitempty"`
 	Resume                   *bool      `json:"resume,omitempty"`
-	Rules                    []SeedRule `json:"rules"`
+	Rules                    []SeedRule `json:"rules,omitempty"`
 }
 
 type FileStream struct {
 	ReadaheadBytes         *int64 `json:"readahead_bytes,omitempty"`
+	MaxConcurrent          *int   `json:"max_concurrent,omitempty"`
 	ProtectEdgesBytes      *int64 `json:"protect_edges_bytes,omitempty"`
 	LingerSeconds          *int   `json:"linger_seconds,omitempty"`
 	LingerMaxSeconds       *int   `json:"linger_max_seconds,omitempty"`
@@ -149,6 +156,14 @@ func (c *Config) Apply(f *File) {
 		set(&c.EnableLPD, x.LPD)
 		set(&c.EnableIPv6, x.IPv6)
 		set(&c.ConnsPerTorrent, x.ConnsPerTorrent)
+		if x.PrivateTrackerHosts != nil {
+			c.PrivateTrackerHosts = nil
+			for _, h := range x.PrivateTrackerHosts {
+				if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+					c.PrivateTrackerHosts = append(c.PrivateTrackerHosts, h)
+				}
+			}
+		}
 		if set(&c.UploadLimit, x.UploadLimitBytes) {
 			c.UploadLimitLocked = true
 		}
@@ -170,7 +185,11 @@ func (c *Config) Apply(f *File) {
 		}
 	}
 	if x := f.Seeding; x != nil {
+		set(&c.SeedEnabled, x.Enabled)
 		set(&c.SeedRatio, x.Ratio)
+		set(&c.SeedMaxIncomplete, x.MaxIncomplete)
+		set(&c.SeedMinShare, x.MinShare)
+		set(&c.SeedMinBytes, x.MinBytes)
 		if x.Hours != nil {
 			c.SeedTime = time.Duration(*x.Hours * float64(time.Hour))
 		}
@@ -183,6 +202,7 @@ func (c *Config) Apply(f *File) {
 	}
 	if x := f.Stream; x != nil {
 		set(&c.Readahead, x.ReadaheadBytes)
+		set(&c.MaxStreams, x.MaxConcurrent)
 		set(&c.ProtectEdges, x.ProtectEdgesBytes)
 		if x.LingerSeconds != nil {
 			c.Linger = time.Duration(*x.LingerSeconds) * time.Second
@@ -222,17 +242,18 @@ func (c *Config) ToFile() *File {
 			MinFreePercent: p(c.MinFreePercent),
 		},
 		Network: &FileNetwork{
-			Mode:               p(c.NetworkMode),
-			PeerPort:           p(c.PeerPort),
-			PortFile:           p(c.PortFile),
-			UTP:                p(c.EnableUTP),
-			DHT:                p(c.EnableDHT),
-			PEX:                p(c.EnablePEX),
-			LPD:                p(c.EnableLPD),
-			IPv6:               p(c.EnableIPv6),
-			ConnsPerTorrent:    p(c.ConnsPerTorrent),
-			UploadLimitBytes:   p(c.UploadLimit),
-			DownloadLimitBytes: p(c.DownloadLimit),
+			Mode:                p(c.NetworkMode),
+			PeerPort:            p(c.PeerPort),
+			PortFile:            p(c.PortFile),
+			UTP:                 p(c.EnableUTP),
+			DHT:                 p(c.EnableDHT),
+			PEX:                 p(c.EnablePEX),
+			LPD:                 p(c.EnableLPD),
+			IPv6:                p(c.EnableIPv6),
+			ConnsPerTorrent:     p(c.ConnsPerTorrent),
+			PrivateTrackerHosts: append([]string{}, c.PrivateTrackerHosts...),
+			UploadLimitBytes:    p(c.UploadLimit),
+			DownloadLimitBytes:  p(c.DownloadLimit),
 			Tunnel: &FileTunnel{
 				WireguardConf:         p(c.Tunnel.WireguardConf),
 				WireguardConfFile:     p(c.Tunnel.WireguardConfFile),
@@ -244,7 +265,11 @@ func (c *Config) ToFile() *File {
 			},
 		},
 		Seeding: &FileSeeding{
+			Enabled:                  p(c.SeedEnabled),
 			Ratio:                    p(c.SeedRatio),
+			MaxIncomplete:            p(c.SeedMaxIncomplete),
+			MinShare:                 p(c.SeedMinShare),
+			MinBytes:                 p(c.SeedMinBytes),
 			Hours:                    p(c.SeedTime.Hours()),
 			MaxActive:                p(c.SeedMaxActive),
 			LimitWhileStreamingBytes: p(c.SeedLimitWhileStreaming),
@@ -253,6 +278,7 @@ func (c *Config) ToFile() *File {
 		},
 		Stream: &FileStream{
 			ReadaheadBytes:         p(c.Readahead),
+			MaxConcurrent:          p(c.MaxStreams),
 			ProtectEdgesBytes:      p(c.ProtectEdges),
 			LingerSeconds:          p(int(c.Linger / time.Second)),
 			LingerMaxSeconds:       p(int(c.LingerMax / time.Second)),
@@ -271,6 +297,7 @@ func (c *Config) ToFile() *File {
 func (c *Config) Clone() *Config {
 	n := *c
 	n.SeedRules = append([]SeedRule(nil), c.SeedRules...)
+	n.PrivateTrackerHosts = append([]string(nil), c.PrivateTrackerHosts...)
 	return &n
 }
 
@@ -294,12 +321,16 @@ func MergePatch(target, patch map[string]any) map[string]any {
 	return target
 }
 
-// WriteFile writes config.json atomically, readable by the owner only (it may hold a WireGuard key).
+// WriteFile writes f as config.json, atomically and readable by the owner only.
 func WriteFile(path string, f *File) error {
 	buf, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
 		return err
 	}
+	return writeAtomic(path, append(buf, '\n'))
+}
+
+func writeAtomic(path string, buf []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
@@ -309,7 +340,7 @@ func WriteFile(path string, f *File) error {
 		tmp.Close()
 		return err
 	}
-	if _, err := tmp.Write(append(buf, '\n')); err != nil {
+	if _, err := tmp.Write(buf); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -317,4 +348,42 @@ func WriteFile(path string, f *File) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// ReadLayer reads config.json as decoded JSON (the explicitly set fields), checking it too.
+// A missing file is an empty layer.
+func ReadLayer(path string) (map[string]any, *File, error) {
+	buf, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return map[string]any{}, &File{}, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := DecodeFile(buf)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	var layer map[string]any
+	if err := json.Unmarshal(buf, &layer); err != nil || layer == nil {
+		return nil, nil, fmt.Errorf("%s: not a JSON object", path)
+	}
+	return layer, f, nil
+}
+
+// WriteLayer writes the explicitly set fields as config.json, atomically and readable by the owner
+// only (it may hold a WireGuard key).
+func WriteLayer(path string, layer map[string]any) error {
+	out := make(map[string]any, len(layer)+1)
+	for k, v := range layer {
+		out[k] = v
+	}
+	if _, ok := out["api_version"]; !ok {
+		out["api_version"] = 1
+	}
+	buf, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(path, append(buf, '\n'))
 }

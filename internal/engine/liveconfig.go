@@ -32,6 +32,7 @@ var configFields = []struct {
 	{"network.pex", true, func(c *config.Config) any { return c.EnablePEX }},
 	{"network.lpd", true, func(c *config.Config) any { return c.EnableLPD }},
 	{"network.ipv6", true, func(c *config.Config) any { return c.EnableIPv6 }},
+	{"network.private_tracker_hosts", false, func(c *config.Config) any { return c.PrivateTrackerHosts }},
 	{"network.conns_per_torrent", false, func(c *config.Config) any { return c.ConnsPerTorrent }},
 	{"network.upload_limit_bytes", false, func(c *config.Config) any { return c.UploadLimit }},
 	{"network.download_limit_bytes", false, func(c *config.Config) any { return c.DownloadLimit }},
@@ -42,12 +43,17 @@ var configFields = []struct {
 	{"network.tunnel.nat_pmp_interval_seconds", false, func(c *config.Config) any { return c.Tunnel.NATPMPInterval }},
 	{"network.tunnel.retry_seconds", false, func(c *config.Config) any { return c.Tunnel.RetryInterval }},
 	{"network.tunnel.fetch_links_via_tunnel", false, func(c *config.Config) any { return c.Tunnel.FetchLinksViaTunnel }},
+	{"seeding.enabled", false, func(c *config.Config) any { return c.SeedEnabled }},
+	{"seeding.max_incomplete", false, func(c *config.Config) any { return c.SeedMaxIncomplete }},
+	{"seeding.min_share", false, func(c *config.Config) any { return c.SeedMinShare }},
+	{"seeding.min_bytes", false, func(c *config.Config) any { return c.SeedMinBytes }},
 	{"seeding.ratio", false, func(c *config.Config) any { return c.SeedRatio }},
 	{"seeding.hours", false, func(c *config.Config) any { return c.SeedTime }},
 	{"seeding.max_active", false, func(c *config.Config) any { return c.SeedMaxActive }},
 	{"seeding.limit_while_streaming_bytes", false, func(c *config.Config) any { return c.SeedLimitWhileStreaming }},
 	{"seeding.resume", false, func(c *config.Config) any { return c.SeedResume }},
 	{"seeding.rules", false, func(c *config.Config) any { return c.SeedRules }},
+	{"stream.max_concurrent", false, func(c *config.Config) any { return c.MaxStreams }},
 	{"stream.readahead_bytes", false, func(c *config.Config) any { return c.Readahead }},
 	{"stream.protect_edges_bytes", false, func(c *config.Config) any { return c.ProtectEdges }},
 	{"stream.linger_seconds", false, func(c *config.Config) any { return c.Linger }},
@@ -63,11 +69,23 @@ var configFields = []struct {
 // liveConfig is the state of PATCH /t2j/config.
 type liveConfig struct {
 	mu sync.Mutex
-	// What config.json asks for, restart-only fields included.
-	desired *config.Config
+	// The fields set explicitly (config.json, then patches), as decoded JSON: only these are written
+	// back, and only these count as "set" (an untouched budget stays open to /settings CacheSize).
+	layer map[string]any
+	// Builds the whole configuration from a layer: defaults, environment, the layer, flags.
+	rebuild func(*config.File) (*config.Config, error)
 	pending map[string]bool
 	// Set by main: changes the log level.
 	SetLogLevel func(string)
+}
+
+// SetConfigLayer gives the engine the explicit layer read from config.json and the way to rebuild
+// the configuration from a layer. Without it (tests), the layer starts empty and is applied over
+// the configuration the engine was started with.
+func (e *Engine) SetConfigLayer(layer map[string]any, rebuild func(*config.File) (*config.Config, error)) {
+	e.lc.mu.Lock()
+	defer e.lc.mu.Unlock()
+	e.lc.layer, e.lc.rebuild = layer, rebuild
 }
 
 // ErrBadConfig wraps errors in a PATCH body.
@@ -114,41 +132,41 @@ func (e *Engine) PatchConfig(body []byte) (*PatchResult, error) {
 			_, reread = tn["wireguard_conf_file"]
 		}
 	}
-	cur := e.conf()
-	desired := e.lc.desired
-	if desired == nil {
-		desired = cur
-	}
-	base, _ := json.Marshal(desired.ToFile())
-	var target map[string]any
-	_ = json.Unmarshal(base, &target)
-	merged, _ := json.Marshal(config.MergePatch(target, patch))
+	layerJSON, _ := json.Marshal(e.lc.layer)
+	var layer map[string]any
+	_ = json.Unmarshal(layerJSON, &layer) // a deep copy
+	layer = config.MergePatch(layer, patch)
+	merged, _ := json.Marshal(layer)
 	f, err := config.DecodeFile(merged)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBadConfig, err)
 	}
-	next := desired.Clone()
-	next.Apply(f)
-	if err := next.Validate(); err != nil {
+	rebuild := e.lc.rebuild
+	if rebuild == nil {
+		base := e.cfg.Clone()
+		rebuild = func(f *config.File) (*config.Config, error) {
+			c := base.Clone()
+			c.Apply(f)
+			return c, c.Validate()
+		}
+	}
+	next, err := rebuild(f)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBadConfig, err)
 	}
-	// The running configuration takes the live fields only.
+	cur := e.conf()
 	run := next.Clone()
 	res := &PatchResult{Applied: []string{}, RestartRequired: []string{}}
-	if e.lc.pending == nil {
-		e.lc.pending = map[string]bool{}
-	}
+	e.lc.pending = map[string]bool{}
 	for _, fd := range configFields {
 		changed := !reflect.DeepEqual(fd.get(cur), fd.get(next))
-		if !fd.restart {
-			if changed {
-				res.Applied = append(res.Applied, fd.path)
-			}
+		if !changed {
 			continue
 		}
-		delete(e.lc.pending, fd.path)
-		if changed {
+		if fd.restart {
 			e.lc.pending[fd.path] = true
+		} else {
+			res.Applied = append(res.Applied, fd.path)
 		}
 	}
 	// Restart-only fields keep their running values.
@@ -167,11 +185,11 @@ func (e *Engine) PatchConfig(body []byte) (*PatchResult, error) {
 	sort.Strings(res.RestartRequired)
 
 	e.cfgp.Store(run)
-	e.lc.desired = next
+	e.lc.layer = layer
 	e.applyLive(cur, run, reread)
 
 	if path := next.ConfigPath; path != "" {
-		if err := config.WriteFile(path, next.ToFile()); err != nil {
+		if err := config.WriteLayer(path, layer); err != nil {
 			e.log.Error("writing config file", "path", path, "err", err)
 		}
 	}

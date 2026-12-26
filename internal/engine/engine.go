@@ -87,6 +87,7 @@ func New(cfg *config.Config, log *slog.Logger, st *store.Store) (*Engine, error)
 		stop:      make(chan struct{}),
 	}
 	e.cfgp.Store(cfg)
+	e.migrate()
 	var err error
 	e.cache, err = cache.New(cache.Options{
 		Dir:            cfg.CacheDir,

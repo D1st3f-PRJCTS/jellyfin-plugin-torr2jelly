@@ -29,6 +29,10 @@ type Active struct {
 	watched    bool // had a reader since it was loaded
 	files      []compat.File
 	seedOnly   bool
+	// Trackers left out because their host name did not resolve (tried again by housekeeping).
+	unresolved int
+	// The last piece write failed (disk floor): data download is off until the disk has room.
+	writeBlocked bool
 	// Stats already added to the record's totals.
 	persistedUp, persistedDown int64
 
@@ -53,14 +57,15 @@ func (e *Engine) load(h metainfo.Hash, reason string) (*Active, error) {
 		return nil, ErrNotFound
 	}
 	t, _ := e.cl.AddTorrentOpt(torrent.AddTorrentOpts{InfoHash: h, InfoBytes: info})
-	if trs := e.clientTrackers(rec.Trackers); len(trs) > 0 {
+	trs, unresolved := e.clientTrackers(rec, len(info) > 0)
+	if len(trs) > 0 {
 		t.AddTrackers(trs)
 	}
 	if rec.DisplayName != "" && len(info) == 0 {
 		t.SetDisplayName(rec.DisplayName)
 	}
 	t.SetMaxEstablishedConns(e.conns)
-	a := &Active{t: t, hash: h, hashStr: hash, reason: reason, loadedAt: time.Now(), lastSample: time.Now()}
+	a := &Active{t: t, hash: h, hashStr: hash, reason: reason, loadedAt: time.Now(), lastSample: time.Now(), unresolved: unresolved}
 	if t.Info() != nil {
 		a.files = compat.Files(t.Info())
 	}
@@ -108,6 +113,8 @@ func (e *Engine) awaitInfo(a *Active) {
 	if err := e.saveRecord(rec, mi.InfoBytes, persisted); err != nil {
 		e.log.Error("saving torrent info", "hash", a.hashStr, "err", err)
 	}
+	// Trackers are given only now that the size (and the private flag) is known.
+	e.retrack(a)
 	e.log.Info("torrent metadata received", "hash", a.hashStr, "name", rec.Name, "files", len(files), "private", rec.Private)
 }
 

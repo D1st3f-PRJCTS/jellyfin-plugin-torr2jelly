@@ -54,6 +54,8 @@ type Config struct {
 
 	// Peer connections per torrent (TorrServer ConnectionsLimit).
 	ConnsPerTorrent int
+	// When not empty, a private torrent announces only to trackers on these hosts (suffix match).
+	PrivateTrackerHosts []string
 
 	// Bytes per second; 0 is unlimited.
 	UploadLimit         int64
@@ -64,10 +66,17 @@ type Config struct {
 	// no extra limit.
 	SeedLimitWhileStreaming int64
 
-	// Seeding policy after a viewing: until the torrent's ratio reaches SeedRatio or SeedHours pass
-	// since the last reader, whichever comes first. SeedRatio 0 disables seeding after viewing.
-	SeedRatio float64
-	SeedTime  time.Duration
+	// Seeding after a viewing: until the torrent's ratio reaches SeedRatio or SeedTime passes since
+	// the last reader, whichever comes first. SeedRatio 0 means seed for the time only.
+	SeedEnabled bool
+	SeedRatio   float64
+	SeedTime    time.Duration
+	// Seeding starts only after a real viewing: at least this share of the torrent, or
+	// SeedMinBytes, downloaded (so probes and prefetches do not start it).
+	SeedMinShare float64
+	SeedMinBytes int64
+	// Most seeding torrents that are not complete (still leeching in the trackers' eyes).
+	SeedMaxIncomplete int
 	// Most torrents kept loaded for seeding at once (those with the nearest deadline stop first).
 	SeedMaxActive int
 	// Per-tracker overrides of SeedRatio and SeedTime.
@@ -82,6 +91,8 @@ type Config struct {
 
 	// Readahead of a stream reader, bytes.
 	Readahead int64
+	// Most streams at once (503 beyond); 0 is no limit.
+	MaxStreams int
 	// The first and last ProtectEdges bytes of a file being streamed are fetched early and never
 	// evicted while it is streamed (container indexes of MKV/MP4).
 	ProtectEdges int64
@@ -100,6 +111,9 @@ type Config struct {
 
 	// Optional ffprobe binary for /ffp.
 	FFProbePath string
+
+	// File holding the API token (also --api-token-file).
+	APITokenFile string
 
 	LogLevel  string
 	LogFormat string // json or text
@@ -140,19 +154,27 @@ func Load() (*Config, error) {
 		ConnsPerTorrent:         50,
 		UploadLimit:             5 << 20,
 		SeedLimitWhileStreaming: 1 << 20,
+		SeedEnabled:             true,
 		SeedRatio:               1.0,
 		SeedTime:                7 * 24 * time.Hour,
+		SeedMinShare:            0.10,
+		SeedMinBytes:            500 << 20,
 		SeedMaxActive:           30,
-		SeedResume:              true,
-		Linger:                  60 * time.Second,
-		LingerMax:               time.Hour,
-		Readahead:               64 << 20,
-		ProtectEdges:            16 << 20,
-		MetadataTimeout:         60 * time.Second,
-		StallThreshold:          2 * time.Second,
-		EchoVersion:             "t2j-stream/" + Version,
-		LogLevel:                "info",
-		LogFormat:               "json",
+		SeedMaxIncomplete:       10,
+		// UNIT3D trackers count a hit-and-run when a torrent is seeded for less than 7 days
+		// (UTOPIA): seed for the time there, whatever the ratio.
+		SeedRules:       []SeedRule{{TrackerHost: "utp.to", Ratio: 0, Hours: 168}},
+		MaxStreams:      32,
+		SeedResume:      true,
+		Linger:          60 * time.Second,
+		LingerMax:       time.Hour,
+		Readahead:       64 << 20,
+		ProtectEdges:    16 << 20,
+		MetadataTimeout: 60 * time.Second,
+		StallThreshold:  2 * time.Second,
+		EchoVersion:     "t2j-stream/" + Version,
+		LogLevel:        "info",
+		LogFormat:       "json",
 	}
 	var errs []string
 	str := func(key string, dst *string) {
@@ -246,7 +268,14 @@ func Load() (*Config, error) {
 	c.UploadLimitLocked = size("T2J_UPLOAD_LIMIT", &c.UploadLimit)
 	c.DownloadLimitLocked = size("T2J_DOWNLOAD_LIMIT", &c.DownloadLimit)
 	size("T2J_SEED_LIMIT_WHILE_STREAMING", &c.SeedLimitWhileStreaming)
+	boolean("T2J_SEED_ENABLED", &c.SeedEnabled)
 	float("T2J_SEED_RATIO", &c.SeedRatio)
+	integer("T2J_SEED_MAX_INCOMPLETE", &c.SeedMaxIncomplete)
+	integer("T2J_MAX_STREAMS", &c.MaxStreams)
+	str("T2J_API_TOKEN_FILE", &c.APITokenFile)
+	if v, ok := os.LookupEnv("T2J_PRIVATE_TRACKER_HOSTS"); ok {
+		c.PrivateTrackerHosts = splitHosts(v)
+	}
 	duration("T2J_SEED_TIME", &c.SeedTime)
 	integer("T2J_SEED_MAX_ACTIVE", &c.SeedMaxActive)
 	boolean("T2J_SEED_RESUME", &c.SeedResume)
@@ -283,6 +312,12 @@ func (c *Config) Validate() error {
 	if len(c.PeerIDPrefix) > 20 {
 		errs = append(errs, "T2J_PEER_ID_PREFIX: longer than 20 bytes")
 	}
+	if c.SeedRatio < 0 {
+		errs = append(errs, "seeding ratio must not be negative")
+	}
+	if c.SeedMaxIncomplete < 0 || c.MaxStreams < 0 {
+		errs = append(errs, "limits must not be negative")
+	}
 	if c.MinFreePercent < 0 || c.MinFreePercent > 90 {
 		errs = append(errs, "T2J_MIN_FREE_PERCENT: must be 0-90")
 	}
@@ -311,6 +346,16 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("configuration: %s", strings.Join(errs, "; "))
 	}
 	return nil
+}
+
+func splitHosts(s string) []string {
+	var out []string
+	for _, h := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == ';' }) {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // ParseSize reads "300G", "1.5T", "64MB", "1048576".

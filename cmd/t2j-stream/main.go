@@ -92,19 +92,39 @@ func serve(args []string) int {
 	if _, ok := os.LookupEnv("T2J_HTTP_ADDR"); !ok {
 		cfg.HTTPAddr = "127.0.0.1:8090"
 	}
+	// Precedence: defaults < environment < config.json < flags. base is the first two; the
+	// explicit layer of config.json is kept apart, so PATCH /t2j/config can rebuild from it.
+	base := cfg.Clone()
+	flagsApply := func(c *config.Config) {
+		for dst, v := range map[*string]string{&c.DataDir: *dataDir, &c.CacheDir: *cacheDir, &c.HTTPAddr: *listen,
+			&c.LogLevel: *logLevel, &c.LogFormat: *logFormat} {
+			if v != "" {
+				*dst = v
+			}
+		}
+		c.ConfigPath = *configFile
+	}
+	layer := map[string]any{}
 	if *configFile != "" {
-		if err := cfg.LoadFile(*configFile); err != nil {
+		l, f, err := config.ReadLayer(*configFile)
+		if err != nil {
 			return fail(exitBadConfig, "%v", err)
 		}
+		layer = l
+		cfg.Apply(f)
 	}
-	for dst, v := range map[*string]string{&cfg.DataDir: *dataDir, &cfg.CacheDir: *cacheDir, &cfg.HTTPAddr: *listen,
-		&cfg.LogLevel: *logLevel, &cfg.LogFormat: *logFormat} {
-		if v != "" {
-			*dst = v
-		}
-	}
+	flagsApply(cfg)
 	if err := cfg.Validate(); err != nil {
 		return fail(exitBadConfig, "%v", err)
+	}
+	rebuild := func(f *config.File) (*config.Config, error) {
+		c := base.Clone()
+		c.Apply(f)
+		flagsApply(c)
+		return c, c.Validate()
+	}
+	if *tokenFile == "" {
+		*tokenFile = cfg.APITokenFile
 	}
 	token := ""
 	if *tokenFile != "" {
@@ -116,6 +136,9 @@ func serve(args []string) int {
 		if token == "" {
 			return fail(exitBadConfig, "API token file is empty")
 		}
+	}
+	if token == "" && !loopbackAddr(cfg.HTTPAddr) {
+		return fail(exitBadConfig, "listening on %s needs an API token (--api-token-file or T2J_API_TOKEN_FILE): without one anyone who reaches the port controls the engine", cfg.HTTPAddr)
 	}
 	for _, d := range []string{cfg.DataDir, cfg.CacheDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -167,6 +190,7 @@ func serve(args []string) int {
 		return fail(exitError, "starting engine: %v", err)
 	}
 	e.SetLogLevelFunc(func(l string) { levelVar.Set(logging.ParseLevel(l)) })
+	e.SetConfigLayer(layer, rebuild)
 	e.Start()
 
 	started := time.Now()
@@ -215,6 +239,19 @@ func serve(args []string) int {
 	e.Close()
 	log.Info("stopped")
 	return exitOK
+}
+
+// loopbackAddr: the address only accepts connections from this machine.
+func loopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func instanceID(dir string) (string, error) {

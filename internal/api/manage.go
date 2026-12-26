@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -53,11 +54,19 @@ type Manage struct {
 	Shutdown   func()
 }
 
+func debugOnly(s *Server, h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.authorizedDebug(w, r) {
+			h(w, r)
+		}
+	}
+}
+
 // RegisterManage adds the /t2j endpoints.
 func (s *Server) RegisterManage(m *Manage) {
-	auth := func(h http.HandlerFunc) http.HandlerFunc {
+	admin := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if s.authorized(w, r) {
+			if s.authorizedAdmin(w, r) {
 				h(w, r)
 			}
 		}
@@ -88,12 +97,12 @@ func (s *Server) RegisterManage(m *Manage) {
 			"network":       h.Network,
 		})
 	})
-	s.mux.HandleFunc("POST /t2j/shutdown", auth(func(w http.ResponseWriter, r *http.Request) {
+	s.mux.HandleFunc("POST /t2j/shutdown", admin(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "shutting down"})
 		go m.Shutdown()
 	}))
-	s.mux.HandleFunc("POST /t2j/import/torrserver", auth(s.importTorrServer))
-	s.mux.HandleFunc("POST /t2j/import/torrserver-cache", auth(func(w http.ResponseWriter, r *http.Request) {
+	s.mux.HandleFunc("POST /t2j/import/torrserver", admin(s.importTorrServer))
+	s.mux.HandleFunc("POST /t2j/import/torrserver-cache", admin(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Path   string   `json:"path"`
 			Hashes []string `json:"hashes"`
@@ -118,7 +127,7 @@ func (s *Server) RegisterManage(m *Manage) {
 	s.mux.HandleFunc("GET /t2j/config", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.e.ConfigView())
 	})
-	s.mux.HandleFunc("PATCH /t2j/config", auth(func(w http.ResponseWriter, r *http.Request) {
+	s.mux.HandleFunc("PATCH /t2j/config", admin(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
@@ -136,7 +145,7 @@ func (s *Server) RegisterManage(m *Manage) {
 		writeJSON(w, http.StatusOK, res)
 	}))
 	// The BitTorrent client's own status dump (trackers, peers, pieces), for debugging.
-	s.mux.HandleFunc("GET /t2j/debug/client", auth(func(w http.ResponseWriter, r *http.Request) {
+	s.mux.HandleFunc("GET /t2j/debug/client", debugOnly(s, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		s.e.Client().WriteStatus(w)
 	}))
@@ -145,8 +154,8 @@ func (s *Server) RegisterManage(m *Manage) {
 // importTorrServer takes a copy of TorrServer's config.db as multipart field "db", or a JSON body
 // {"path": "/abs/config.db"} naming one the service can read.
 func (s *Server) importTorrServer(w http.ResponseWriter, r *http.Request) {
-	path := ""
-	if ct := r.Header.Get("Content-Type"); len(ct) >= 19 && ct[:19] == "multipart/form-data" {
+	path, trackersTxt := "", ""
+	if ct := r.Header.Get("Content-Type"); strings.HasPrefix(ct, "multipart/form-data") {
 		if err := r.ParseMultipartForm(64 << 20); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -158,6 +167,11 @@ func (s *Server) importTorrServer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer f.Close()
+		if tf, _, err := r.FormFile("trackers_txt"); err == nil {
+			b, _ := io.ReadAll(io.LimitReader(tf, 1<<20))
+			tf.Close()
+			trackersTxt = string(b)
+		}
 		tmp, err := os.CreateTemp(s.cfg.DataDir, "torrserver-import-*.db")
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -173,29 +187,54 @@ func (s *Server) importTorrServer(w http.ResponseWriter, r *http.Request) {
 		path = tmp.Name()
 	} else {
 		var req struct {
-			Path string `json:"path"`
+			Path            string `json:"path"`
+			TrackersTxtPath string `json:"trackers_txt_path"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil || !filepath.IsAbs(req.Path) {
 			writeError(w, http.StatusBadRequest, `body {"path": "/absolute/config.db"} or multipart field "db" is required`)
 			return
 		}
 		path = req.Path
+		if req.TrackersTxtPath != "" {
+			b, err := os.ReadFile(req.TrackersTxtPath)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "reading trackers_txt_path: "+err.Error())
+				return
+			}
+			trackersTxt = string(b)
+		}
 	}
-	res, err := importer.FromTorrServerDB(path, s.e.Store())
+	res, err := importer.FromTorrServerDBOpts(path, s.e.Store(), importer.Options{
+		TrackersTxt: trackersTxt,
+		OnDropped: func(hash string, dropped []string) {
+			s.log.Warn("import: TorrServer retrackers dropped from a private torrent", "hash", hash, "dropped", len(dropped))
+		},
+	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.log.Info("imported TorrServer database", "imported", res.Imported, "updated", res.Updated, "skipped", res.Skipped)
+	s.log.Info("imported TorrServer database", "imported", res.Imported, "updated", res.Updated, "skipped", res.Skipped,
+		"private_trackers_dropped", res.PrivateTrackersDropped)
 	writeJSON(w, http.StatusOK, res)
 }
 
 // authorized checks the token, writing 401 when it is wrong. Accepts Bearer, or Basic with any user
-// name and the token as password.
+// name and the token as password. Without a token everything passes: the engine then listens on
+// loopback only (main refuses anything else).
 func (s *Server) authorized(w http.ResponseWriter, r *http.Request) bool {
 	if s.Token == "" {
 		return true
 	}
+	if s.tokenOK(r) {
+		return true
+	}
+	w.Header().Set("WWW-Authenticate", `Basic realm="t2j-stream"`)
+	writeError(w, http.StatusUnauthorized, "unauthorized")
+	return false
+}
+
+func (s *Server) tokenOK(r *http.Request) bool {
 	got := ""
 	h := r.Header.Get("Authorization")
 	if strings.HasPrefix(h, "Bearer ") {
@@ -203,10 +242,36 @@ func (s *Server) authorized(w http.ResponseWriter, r *http.Request) bool {
 	} else if _, pass, ok := r.BasicAuth(); ok {
 		got = pass
 	}
-	if subtle.ConstantTimeCompare([]byte(got), []byte(s.Token)) == 1 {
+	return s.Token != "" && subtle.ConstantTimeCompare([]byte(got), []byte(s.Token)) == 1
+}
+
+// authorizedAdmin is for configuration, imports and shutdown: the token, or without a token a
+// client on this machine.
+func (s *Server) authorizedAdmin(w http.ResponseWriter, r *http.Request) bool {
+	if s.Token != "" {
+		return s.authorized(w, r)
+	}
+	if fromLoopback(r) {
 		return true
 	}
-	w.Header().Set("WWW-Authenticate", `Basic realm="t2j-stream"`)
-	writeError(w, http.StatusUnauthorized, "unauthorized")
+	writeError(w, http.StatusForbidden, "set an API token to use this from another machine")
 	return false
+}
+
+// authorizedDebug: the debug dump holds tracker URLs with passkeys, so it needs a token, always.
+func (s *Server) authorizedDebug(w http.ResponseWriter, r *http.Request) bool {
+	if s.Token == "" {
+		writeError(w, http.StatusForbidden, "the debug endpoints need an API token")
+		return false
+	}
+	return s.authorized(w, r)
+}
+
+func fromLoopback(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

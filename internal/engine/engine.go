@@ -298,6 +298,12 @@ func (e *Engine) SetPeerPort(port int, source string) error {
 	if port == old {
 		return nil
 	}
+	// With port forwarding in the tunnel the gateway decides the port; anything else would be
+	// undone at the next renewal (and is not reachable from outside anyway).
+	if c := e.conf(); source != "natpmp" && c.NetworkMode == "tunnel" && c.Tunnel.NATPMP {
+		e.log.Info("peer port change ignored: the tunnel's port forwarding sets it", "source", source, "port", port)
+		return nil
+	}
 	if err := e.socks.Change(port); err != nil {
 		e.M.PortChanges.WithLabelValues("error").Inc()
 		e.log.Error("peer port change failed", "from", old, "to", port, "source", source, "err", err)

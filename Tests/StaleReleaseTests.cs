@@ -282,7 +282,7 @@ public static class StaleReleaseTests
         check(!trackerOnce.Stale && trackerOnce.Suspect && trackerOnce.Signals.Contains(StaleSignals.SignalTrackerUnregistered), "verdict: the tracker not knowing it once is suspect");
         check(V(e => { e.MissingCount = 1; e.ReplacedCount = 1; e.TrackerVerdict = StaleSignals.Unregistered; e.TrackerFails = 1; }) is { Stale: false, Suspect: true }, "verdict: three weak signals at once are still not stale");
 
-        void Dead(StaleEntryDto e, string verdict, int fails, double hoursAgo) { e.TrackerVerdict = verdict; e.TrackerFails = fails; e.TrackerFirstFailUtc = now.AddHours(-hoursAgo); }
+        void Dead(StaleEntryDto e, string verdict, int fails, double hoursAgo, double? lastHoursAgo = null) { e.TrackerVerdict = verdict; e.TrackerFails = fails; e.TrackerFirstFailUtc = now.AddHours(-hoursAgo); e.TrackerAtUtc = now.AddHours(-(lastHoursAgo ?? 0)); }
         check(V(e => Dead(e, StaleSignals.Unregistered, 2, 7)) is { Stale: true } && V(e => Dead(e, StaleSignals.Frozen, 3, 30)).Stale, "verdict: the tracker saying it twice, hours apart, is stale (unregistered, frozen)");
         var tooSoon = V(e => Dead(e, StaleSignals.Unregistered, 2, 1));
         check(!tooSoon.Stale && tooSoon.Suspect, "verdict: twice within hours is a tracker hiccup, only suspect");
@@ -290,6 +290,13 @@ public static class StaleReleaseTests
         check(StaleSignals.TrackerConfirmed(Entry(e => Dead(e, StaleSignals.Unregistered, 2, 6)), now) && !StaleSignals.TrackerConfirmed(Entry(e => Dead(e, StaleSignals.Unregistered, 2, 5.9)), now)
               && !StaleSignals.TrackerConfirmed(Entry(e => Dead(e, StaleSignals.Unregistered, 1, 50)), now) && !StaleSignals.TrackerConfirmed(Entry(e => Dead(e, StaleSignals.Pending, 4, 50)), now),
             "verdict: TrackerConfirmed needs fails >= 2, six hours since the first one, and unregistered/frozen");
+        // the span that counts is from the first failure to the LAST answer, not to now
+        check(!StaleSignals.TrackerConfirmed(Entry(e => Dead(e, StaleSignals.Unregistered, 2, 10, 10 - 1.0 / 6)), now.AddHours(30)), "verdict: two answers ten minutes apart and then silence confirm nothing, however late it is");
+        var hiccup = StaleSignals.Evaluate(Entry(e => Dead(e, StaleSignals.Unregistered, 2, 10, 10 - 1.0 / 6)), now.AddHours(30));
+        check(!hiccup.Stale && hiccup.Suspect, "verdict: and the torrent is only suspect");
+        check(!StaleSignals.TrackerConfirmed(Entry(e => Dead(e, StaleSignals.Unregistered, 2, 10, 4.1)), now), "verdict: last answer 5.9 hours after the first is not confirmed");
+        check(StaleSignals.TrackerConfirmed(Entry(e => Dead(e, StaleSignals.Unregistered, 2, 10, 4)), now), "verdict: last answer exactly 6 hours after the first is confirmed");
+        check(StaleSignals.TrackerConfirmed(Entry(e => Dead(e, StaleSignals.Frozen, 2, 30, 0)), now.AddHours(100)) && !StaleSignals.TrackerConfirmed(Entry(e => { Dead(e, StaleSignals.Unregistered, 2, 10, 0); e.TrackerAtUtc = null; }), now), "verdict: a later 'now' changes nothing; without a last answer there is no confirmation");
         var pending = V(e => { e.TrackerVerdict = StaleSignals.Pending; e.TrackerFails = 9; e.TrackerFirstFailUtc = now.AddDays(-3); });
         check(!pending.Stale && !pending.Suspect && pending.Signals.Contains(StaleSignals.SignalTrackerPending), "verdict: a torrent in moderation is shown as a signal but is neither stale nor suspect");
         check(V(e => e.ReplacedCount = 2).Stale, "verdict: replaced in two checks is stale");

@@ -154,6 +154,18 @@ public sealed class StaleFixture : HttpMessageHandler, IHttpClientFactory, IDisp
 
     public static string Hash(string seed) => TorrentMetadata.Read(Encoding.UTF8.GetBytes("d4:infod6:lengthi1e4:name" + seed.Length + ":" + seed + "ee"))!.Hash;
 
+    /// <summary>The tracker said "no" for the first time seven hours ago (state written before the run), so that the list's answer of now is the second one.</summary>
+    public void PreFail(string hash)
+    {
+        var path = Path.Combine(Root, "data", "torr2jelly-stale.json");
+        var items = new List<StaleEntryDto>();
+        if (File.Exists(path)) items = JsonSerializer.Deserialize<StateShell>(File.ReadAllText(path))!.Items;
+        items.Add(new StaleEntryDto { Hash = hash, State = "ok", TrackerVerdict = "unregistered", TrackerFails = 1, TrackerFirstFailUtc = Now.AddHours(-7), TrackerAtUtc = Now.AddHours(-7) });
+        File.WriteAllText(path, JsonSerializer.Serialize(new StateShell { Items = items }));
+    }
+
+    private sealed class StateShell { public List<StaleEntryDto> Items { get; set; } = new(); }
+
     public TorrTrackerStatus Tracker(int fails, string error = "Torrent not registered with this tracker.", DateTime? at = null) =>
         new() { Host = "tracker.example", Ok = false, Error = error, Fails = fails, At = Unix(at ?? Now) };
 
@@ -446,7 +458,8 @@ public static class StaleReleaseFlowTests
         {
             f.Config.QualityUkrainianAudio = "required";
             var (oldHash, strm) = await f.AddMovie("Sample.Movie.2020.1080p.WEB-DL.UKR.mkv", 4 * Gb, OldMovie + " UKR");
-            f.Server[oldHash].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
+            f.PreFail(oldHash);
+            f.Server[oldHash].Trackers = new() { f.Tracker(2) };
             var other = f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.ENG.mkv", 4 * Gb, OldMovie + " ENG", StaleFixture.Page + "400", withHash: true);
 
             await f.Run();
@@ -459,7 +472,8 @@ public static class StaleReleaseFlowTests
         using (var f = new StaleFixture())
         {
             var (oldHash, strm) = await f.AddMovie("Sample.Movie.2020.1080p.WEB-DL.UKR.mkv", 4 * Gb, OldMovie + " UKR");
-            f.Server[oldHash].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
+            f.PreFail(oldHash);
+            f.Server[oldHash].Trackers = new() { f.Tracker(2) };
             var lower = f.OfferMovie("Sample.Movie.2020.720p.WEB-DL.mkv", 2 * Gb, "Sample Movie (2020) 720p WEB-DL", StaleFixture.Page + "401", withHash: true);
             await f.Run();
             var entry = f.Entry(oldHash);
@@ -470,7 +484,8 @@ public static class StaleReleaseFlowTests
         using (var f = new StaleFixture())
         {
             var (oldHash, _) = await f.AddMovie(OldFile, 4 * Gb, OldMovie);
-            f.Server[oldHash].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
+            f.PreFail(oldHash);
+            f.Server[oldHash].Trackers = new() { f.Tracker(2) };
             var ukr = f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.UKR.mkv", 4 * Gb + 10, OldMovie + " UKR", StaleFixture.Page + "402", withHash: true, seeders: 5);
             var plain = f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.ENG.mkv", 4 * Gb + 20, OldMovie + " ENG", StaleFixture.Page + "403", withHash: true, seeders: 9);
             await f.Run();
@@ -509,7 +524,8 @@ public static class StaleReleaseFlowTests
     {
         using var f = new StaleFixture();
         var (oldHash, strm) = await f.AddMovie(OldFile, 4 * Gb, OldMovie);
-        f.Server[oldHash].Trackers = new() { f.Tracker(3, "Torrent frozen and cannot be downloaded", f.Now.AddHours(-7)) };
+        f.PreFail(oldHash);
+        f.Server[oldHash].Trackers = new() { f.Tracker(3, "Torrent frozen and cannot be downloaded") };
 
         await f.Run();
         var entry = f.Entry(oldHash);
@@ -524,7 +540,8 @@ public static class StaleReleaseFlowTests
         using (var f = new StaleFixture())
         {
             var (oldHash, strm) = await f.AddMovie(OldFile, 4 * Gb, OldMovie);
-            f.Server[oldHash].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
+            f.PreFail(oldHash);
+            f.Server[oldHash].Trackers = new() { f.Tracker(2) };
             f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.v2.mkv", 4 * Gb + 1, OldMovie, StaleFixture.Page + "500", withHash: true);
             f.Playing.Add(oldHash);
             await f.Run();
@@ -541,7 +558,8 @@ public static class StaleReleaseFlowTests
         {
             f.Config.StaleReplacementsPerRun = 0;
             var (oldHash, strm) = await f.AddMovie(OldFile, 4 * Gb, OldMovie);
-            f.Server[oldHash].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
+            f.PreFail(oldHash);
+            f.Server[oldHash].Trackers = new() { f.Tracker(2) };
             f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.v2.mkv", 4 * Gb + 1, OldMovie, StaleFixture.Page + "500", withHash: true);
             await f.Run();
             var entry = f.Entry(oldHash);
@@ -553,8 +571,10 @@ public static class StaleReleaseFlowTests
             f.Config.StaleReplacementsPerRun = 1;
             var (a, strmA) = await f.AddMovie(OldFile, 4 * Gb, OldMovie);
             var (b, strmB) = await f.AddMovie("Second.Sample.2021.1080p.WEB-DL.mkv", 3 * Gb, "Second Sample (2021) 1080p WEB-DL");
-            f.Server[a].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
-            f.Server[b].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
+            f.PreFail(a);
+            f.Server[a].Trackers = new() { f.Tracker(2) };
+            f.PreFail(b);
+            f.Server[b].Trackers = new() { f.Tracker(2) };
             f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.v2.mkv", 4 * Gb + 1, OldMovie, StaleFixture.Page + "500", withHash: true);
             f.OfferMovie("Second.Sample.2021.1080p.WEB-DL.v2.mkv", 3 * Gb + 1, "Second Sample (2021) 1080p WEB-DL", StaleFixture.Page + "501", withHash: true);
             await f.Run();
@@ -678,7 +698,8 @@ public static class StaleReleaseFlowTests
         using var f = new StaleFixture();
         f.Service.IsPlayedByAll = _ => true;
         var (hash, strm) = await f.AddMovie(OldFile, 4 * Gb, OldMovie);
-        f.Server[hash].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
+        f.PreFail(hash);
+        f.Server[hash].Trackers = new() { f.Tracker(2) };
         f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.v2.mkv", 4 * Gb + 1, OldMovie, StaleFixture.Page + "800", withHash: true);
         await f.Run();
         var entry = f.Entry(hash);

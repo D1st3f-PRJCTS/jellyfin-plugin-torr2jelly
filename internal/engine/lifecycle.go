@@ -1,0 +1,373 @@
+package engine
+
+import (
+	"sort"
+	"sync/atomic"
+	"time"
+
+	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/bencode"
+	"github.com/anacrolix/torrent/metainfo"
+
+	"t2j-stream/internal/compat"
+	"t2j-stream/internal/store"
+)
+
+// Active is a torrent loaded in the client.
+type Active struct {
+	t        *torrent.Torrent
+	hash     metainfo.Hash
+	hashStr  string
+	reason   string
+	loadedAt time.Time
+
+	// Guarded by Engine.mu.
+	readers    int
+	lastReader time.Time
+	watched    bool // had a reader since it was loaded
+	files      []compat.File
+	seedOnly   bool
+	// Stats already added to the record's totals.
+	persistedUp, persistedDown int64
+
+	lastUp, lastDown   int64
+	downSpeed, upSpeed atomic.Int64
+	lastSample         time.Time
+}
+
+func decodeInfo(b []byte, info *metainfo.Info) error { return bencode.Unmarshal(b, info) }
+
+// load adds a known torrent to the client, or returns it if loaded.
+func (e *Engine) load(h metainfo.Hash, reason string) (*Active, error) {
+	hash := h.HexString()
+	e.mu.Lock()
+	if a := e.active[h]; a != nil {
+		e.mu.Unlock()
+		return a, nil
+	}
+	rec, info, _ := e.recordLocked(hash)
+	if rec == nil {
+		e.mu.Unlock()
+		return nil, ErrNotFound
+	}
+	t, _ := e.cl.AddTorrentOpt(torrent.AddTorrentOpts{InfoHash: h, InfoBytes: info})
+	if len(rec.Trackers) > 0 {
+		t.AddTrackers(rec.Trackers)
+	}
+	if rec.DisplayName != "" && len(info) == 0 {
+		t.SetDisplayName(rec.DisplayName)
+	}
+	t.SetMaxEstablishedConns(e.conns)
+	a := &Active{t: t, hash: h, hashStr: hash, reason: reason, loadedAt: time.Now(), lastSample: time.Now()}
+	if t.Info() != nil {
+		a.files = compat.Files(t.Info())
+	}
+	e.active[h] = a
+	e.mu.Unlock()
+
+	e.M.TorrentLoads.WithLabelValues(reason).Inc()
+	e.log.Info("torrent loaded", "hash", hash, "title", rec.Title, "reason", reason, "has_info", t.Info() != nil,
+		"private", rec.Private)
+	if t.Info() == nil {
+		go e.awaitInfo(a)
+	}
+	return a, nil
+}
+
+// awaitInfo stores the info of a torrent added without it, once it arrives.
+func (e *Engine) awaitInfo(a *Active) {
+	timeout := time.NewTimer(e.cfg.MetadataTimeout + time.Minute)
+	defer timeout.Stop()
+	select {
+	case <-a.t.GotInfo():
+	case <-a.t.Closed():
+		return
+	case <-e.stop:
+		return
+	case <-timeout.C:
+		e.log.Warn("no metadata for torrent", "hash", a.hashStr, "waited", e.cfg.MetadataTimeout+time.Minute)
+		return
+	}
+	info := a.t.Info()
+	files := compat.Files(info)
+	e.mu.Lock()
+	a.files = files
+	rec := e.metaLocked(a.hashStr)
+	persisted := e.store.Has(a.hashStr)
+	e.mu.Unlock()
+	if rec == nil {
+		return
+	}
+	fillFromInfo(rec, info)
+	if rec.Title == "" {
+		rec.Title = titleFallback(rec)
+	}
+	mi := a.t.Metainfo()
+	if err := e.saveRecord(rec, mi.InfoBytes, persisted); err != nil {
+		e.log.Error("saving torrent info", "hash", a.hashStr, "err", err)
+	}
+	e.log.Info("torrent metadata received", "hash", a.hashStr, "name", rec.Name, "files", len(files), "private", rec.Private)
+}
+
+func (e *Engine) unloadHash(h metainfo.Hash, reason string) {
+	e.mu.Lock()
+	a := e.active[h]
+	if a != nil {
+		delete(e.active, h)
+		e.persistStats(a)
+	}
+	e.mu.Unlock()
+	if a != nil {
+		e.dropActive(a, reason)
+	}
+}
+
+// dropActive drops a torrent that was removed from e.active.
+func (e *Engine) dropActive(a *Active, reason string) {
+	ts := a.t.Stats()
+	e.droppedUp.Add(ts.BytesWrittenData.Int64())
+	e.droppedDown.Add(ts.BytesReadUsefulData.Int64())
+	e.droppedHashBad.Add(ts.PiecesDirtiedBad.Int64())
+	a.t.Drop()
+	e.M.TorrentUnloads.WithLabelValues(reason).Inc()
+	e.log.Info("torrent unloaded", "hash", a.hashStr, "reason", reason, "loaded_for", time.Since(a.loadedAt).Round(time.Second).String(),
+		"uploaded", ts.BytesWrittenData.Int64(), "downloaded", ts.BytesReadUsefulData.Int64())
+}
+
+// persistStats adds the session's new traffic to the record's totals. e.mu is held.
+func (e *Engine) persistStats(a *Active) {
+	ts := a.t.Stats()
+	up, down := ts.BytesWrittenData.Int64(), ts.BytesReadUsefulData.Int64()
+	du, dd := up-a.persistedUp, down-a.persistedDown
+	if du == 0 && dd == 0 {
+		return
+	}
+	a.persistedUp, a.persistedDown = up, down
+	hash := a.hashStr
+	go e.updateRecord(hash, func(r *store.Record) {
+		r.Uploaded += du
+		r.Downloaded += dd
+	})
+}
+
+// readerOpened and readerClosed track the streams of a torrent.
+func (e *Engine) readerOpened(a *Active) {
+	e.mu.Lock()
+	a.readers++
+	a.watched = true
+	if a.seedOnly {
+		a.seedOnly = false
+		a.t.SetRateLimiters(nil, nil)
+	}
+	e.mu.Unlock()
+	e.streams.Add(1)
+}
+
+func (e *Engine) readerClosed(a *Active) {
+	now := time.Now()
+	e.mu.Lock()
+	a.readers--
+	a.lastReader = now
+	last := a.readers == 0
+	e.mu.Unlock()
+	e.streams.Add(-1)
+	if last {
+		var until int64
+		if e.cfg.SeedRatio > 0 && e.cfg.SeedTime > 0 {
+			until = now.Add(e.cfg.SeedTime).Unix()
+		}
+		e.updateRecord(a.hashStr, func(r *store.Record) {
+			r.LastWatched = now.Unix()
+			if until > r.SeedUntil {
+				r.SeedUntil = until
+			}
+		})
+	}
+}
+
+// housekeeping samples speeds and unloads torrents nobody needs any more.
+func (e *Engine) housekeeping() {
+	defer e.wg.Done()
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	persist := time.NewTicker(time.Minute)
+	defer persist.Stop()
+	for {
+		select {
+		case <-e.stop:
+			return
+		case <-persist.C:
+			e.mu.Lock()
+			for _, a := range e.active {
+				e.persistStats(a)
+			}
+			e.mu.Unlock()
+		case <-tick.C:
+			e.sample()
+			e.reap()
+		}
+	}
+}
+
+func (e *Engine) sample() {
+	now := time.Now()
+	var down, up int64
+	e.mu.Lock()
+	for _, a := range e.active {
+		ts := a.t.Stats()
+		u, d := ts.BytesWrittenData.Int64(), ts.BytesReadUsefulData.Int64()
+		dt := now.Sub(a.lastSample).Seconds()
+		if dt > 0 {
+			a.downSpeed.Store(int64(float64(d-a.lastDown) / dt))
+			a.upSpeed.Store(int64(float64(u-a.lastUp) / dt))
+		}
+		a.lastUp, a.lastDown, a.lastSample = u, d, now
+		down += a.downSpeed.Load()
+		up += a.upSpeed.Load()
+	}
+	e.mu.Unlock()
+	e.downSpeed.Store(down)
+	e.upSpeed.Store(up)
+	if e.streams.Load() > 0 && e.cfg.SeedLimitWhileStreaming > 0 {
+		e.seedLimiter.SetLimit(limitOf(e.cfg.SeedLimitWhileStreaming))
+	} else {
+		e.seedLimiter.SetLimit(limitOf(0))
+	}
+}
+
+// keepReason says why a loaded torrent without readers stays loaded, or "" when it can go.
+func (e *Engine) keepReason(a *Active, rec *store.Record, now time.Time) string {
+	if a.readers > 0 {
+		return "streaming"
+	}
+	if a.t.Info() == nil {
+		if now.Sub(a.loadedAt) < e.cfg.MetadataTimeout+time.Minute {
+			return "metadata"
+		}
+		return ""
+	}
+	idleSince := a.lastReader
+	if idleSince.IsZero() {
+		idleSince = a.loadedAt
+	}
+	if now.Sub(idleSince) < e.linger {
+		return "linger"
+	}
+	if e.seedOwed(a, rec, now) {
+		return "seeding"
+	}
+	return ""
+}
+
+// seedOwed: the torrent was watched and its policy has not run out (ratio below target, deadline
+// ahead).
+func (e *Engine) seedOwed(a *Active, rec *store.Record, now time.Time) bool {
+	if e.cfg.SeedRatio <= 0 || rec == nil || rec.SeedUntil == 0 || now.Unix() >= rec.SeedUntil {
+		return false
+	}
+	if e.cache.TorrentBytes(a.hash) == 0 {
+		return false
+	}
+	ts := a.t.Stats()
+	up := rec.Uploaded + ts.BytesWrittenData.Int64() - a.persistedUp
+	down := rec.Downloaded + ts.BytesReadUsefulData.Int64() - a.persistedDown
+	if down <= 0 {
+		// Nothing downloaded, ever: there is no ratio to reach. Seed for the time instead.
+		return true
+	}
+	return float64(up)/float64(down) < e.cfg.SeedRatio
+}
+
+func (e *Engine) reap() {
+	now := time.Now()
+	type seeder struct {
+		a     *Active
+		until int64
+	}
+	var drop []*Active
+	var reasons []string
+	var seeders []seeder
+	e.mu.Lock()
+	for _, a := range e.active {
+		rec := e.metaLocked(a.hashStr)
+		why := e.keepReason(a, rec, now)
+		switch why {
+		case "":
+			drop = append(drop, a)
+			if a.seedOnly {
+				reasons = append(reasons, "seed-done")
+			} else {
+				reasons = append(reasons, "idle")
+			}
+		case "seeding":
+			if !a.seedOnly {
+				a.seedOnly = true
+				a.t.SetRateLimiters(nil, e.seedLimiter)
+				e.log.Info("torrent seeding after viewing", "hash", a.hashStr, "until", time.Unix(rec.SeedUntil, 0).UTC().Format(time.RFC3339),
+					"target_ratio", e.cfg.SeedRatio)
+			}
+			seeders = append(seeders, seeder{a, rec.SeedUntil})
+		}
+	}
+	// Too many seeding: the ones whose deadline is nearest stop first.
+	if max := e.cfg.SeedMaxActive; max > 0 && len(seeders) > max {
+		sort.Slice(seeders, func(i, j int) bool { return seeders[i].until > seeders[j].until })
+		for _, s := range seeders[max:] {
+			drop = append(drop, s.a)
+			reasons = append(reasons, "seed-limit")
+		}
+	}
+	for _, a := range drop {
+		delete(e.active, a.hash)
+		e.persistStats(a)
+	}
+	e.mu.Unlock()
+	for i, a := range drop {
+		e.dropActive(a, reasons[i])
+	}
+}
+
+// resumeSeeding loads the torrents whose seeding policy was cut short by a restart.
+func (e *Engine) resumeSeeding() {
+	now := time.Now().Unix()
+	n := 0
+	for _, r := range e.store.List() {
+		if r.SeedUntil <= now || !r.HasInfo {
+			continue
+		}
+		h, ok := ParseHash(r.Hash)
+		if !ok || e.cache.TorrentBytes(h) == 0 {
+			continue
+		}
+		if r.Downloaded > 0 && float64(r.Uploaded)/float64(r.Downloaded) >= e.cfg.SeedRatio {
+			continue
+		}
+		if e.cfg.SeedMaxActive > 0 && n >= e.cfg.SeedMaxActive {
+			break
+		}
+		a, err := e.load(h, "seed-resume")
+		if err != nil {
+			continue
+		}
+		e.mu.Lock()
+		a.watched = true
+		a.lastReader = time.Now().Add(-e.linger)
+		e.mu.Unlock()
+		n++
+	}
+	if n > 0 {
+		e.log.Info("seeding resumed after restart", "torrents", n)
+	}
+}
+
+func (e *Engine) counts() (loaded, seeding int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, a := range e.active {
+		loaded++
+		if a.seedOnly {
+			seeding++
+		}
+	}
+	return
+}

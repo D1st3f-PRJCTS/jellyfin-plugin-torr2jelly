@@ -1,0 +1,319 @@
+// Package engine runs the BitTorrent client: which torrents are loaded and why, the seeding policy,
+// the peer port, the settings TorrServer clients send, and the streams.
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/metainfo"
+	"golang.org/x/time/rate"
+
+	"t2j-stream/internal/cache"
+	"t2j-stream/internal/compat"
+	"t2j-stream/internal/config"
+	"t2j-stream/internal/metrics"
+	"t2j-stream/internal/netswitch"
+	"t2j-stream/internal/store"
+)
+
+var (
+	ErrNotFound = errors.New("torrent not found")
+	ErrNoInfo   = errors.New("torrent connection timeout")
+)
+
+const limiterBurst = 1 << 20
+
+type Engine struct {
+	cfg   *config.Config
+	log   *slog.Logger
+	store *store.Store
+	cache *cache.Manager
+	cl    *torrent.Client
+	socks *netswitch.Set
+	M     *metrics.Metrics
+
+	upLimiter   *rate.Limiter
+	downLimiter *rate.Limiter
+	seedLimiter *rate.Limiter
+
+	mu        sync.Mutex
+	active    map[metainfo.Hash]*Active
+	ephemeral map[string]*ephemeralTorrent // torrents added with save_to_db=false
+	settings  compat.BTSets
+	portSrc   string
+	linger    time.Duration
+	conns     int
+
+	streams atomic.Int64
+
+	// Totals over torrents that were dropped, so the counters stay monotonic.
+	droppedUp, droppedDown, droppedHashBad atomic.Int64
+	downSpeed, upSpeed                     atomic.Int64
+
+	stop chan struct{}
+	wg   sync.WaitGroup
+}
+
+type ephemeralTorrent struct {
+	rec  store.Record
+	info []byte
+}
+
+func New(cfg *config.Config, log *slog.Logger, st *store.Store) (*Engine, error) {
+	e := &Engine{
+		cfg:       cfg,
+		log:       log,
+		store:     st,
+		active:    map[metainfo.Hash]*Active{},
+		ephemeral: map[string]*ephemeralTorrent{},
+		linger:    cfg.Linger,
+		conns:     cfg.ConnsPerTorrent,
+		stop:      make(chan struct{}),
+	}
+	var err error
+	e.cache, err = cache.New(cache.Options{
+		Dir:            cfg.CacheDir,
+		Budget:         cfg.CacheBudget,
+		MinFreeBytes:   cfg.MinFreeBytes,
+		MinFreePercent: cfg.MinFreePercent,
+		Logger:         log.With("component", "cache"),
+		OnPiecesGone:   e.onPiecesGone,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := e.cache.Scan(func(h metainfo.Hash) bool { return st.Has(h.HexString()) }); err != nil {
+		return nil, fmt.Errorf("scanning cache: %w", err)
+	}
+
+	e.upLimiter = rate.NewLimiter(limitOf(cfg.UploadLimit), limiterBurst)
+	e.downLimiter = rate.NewLimiter(limitOf(cfg.DownloadLimit), limiterBurst)
+	e.seedLimiter = rate.NewLimiter(rate.Inf, limiterBurst)
+
+	e.settings = e.defaultSettings()
+	e.loadSettings()
+
+	port := cfg.PeerPort
+	if p, ok := e.readPortFile(); ok {
+		port, e.portSrc = p, "port-file"
+	} else if e.settings.PeersListenPort > 0 && port == 0 {
+		port, e.portSrc = e.settings.PeersListenPort, "settings"
+	}
+	tcpNets, udpNets := []string{"tcp4"}, []string{"udp4"}
+	if cfg.EnableIPv6 {
+		tcpNets, udpNets = append(tcpNets, "tcp6"), append(udpNets, "udp6")
+	}
+	if !cfg.EnableUTP && !cfg.EnableDHT {
+		udpNets = nil
+	}
+	e.socks, err = netswitch.NewSet(tcpNets, udpNets, port)
+	if err != nil && port != 0 {
+		log.Warn("peer port is taken, using a random one", "port", port, "err", err)
+		e.socks, err = netswitch.NewSet(tcpNets, udpNets, 0)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("binding peer port: %w", err)
+	}
+	e.settings.PeersListenPort = e.socks.Port()
+
+	cc := torrent.NewDefaultClientConfig()
+	cc.DefaultStorage = e.cache.Storage()
+	cc.ListenPort = e.socks.Port()
+	cc.ListenPacket = func(network, _ string) (net.PacketConn, error) { return e.socks.PacketConn(network) }
+	// TCP is ours (netswitch), so the port can change without a new client.
+	cc.DisableTCP = true
+	cc.DisableUTP = !cfg.EnableUTP
+	cc.NoDHT = !cfg.EnableDHT
+	cc.DisablePEX = !cfg.EnablePEX
+	cc.DisableIPv6 = !cfg.EnableIPv6
+	cc.NoDefaultPortForwarding = true
+	cc.Seed = true
+	cc.EstablishedConnsPerTorrent = e.conns
+	cc.UploadRateLimiter = e.upLimiter
+	cc.DownloadRateLimiter = e.downLimiter
+	if cfg.EnableLPD {
+		cc.LocalServiceDiscovery = &torrent.LocalServiceDiscoveryConfig{Ip6: cfg.EnableIPv6}
+	}
+	if cfg.PeerIDPrefix != "" {
+		cc.Bep20 = cfg.PeerIDPrefix
+	}
+	cc.HTTPUserAgent = e.HTTPUserAgent()
+	if cfg.ClientVersion != "" {
+		cc.ExtendedHandshakeClientVersion = cfg.ClientVersion
+	} else {
+		cc.ExtendedHandshakeClientVersion = DefaultUserAgent()
+	}
+	cc.UpnpID = "t2j-stream " + config.Version
+	cc.Slogger = log.With("component", "anacrolix")
+	cc.Debug = cfg.Debug
+	e.cl, err = torrent.NewClient(cc)
+	if err != nil {
+		e.socks.Close()
+		return nil, fmt.Errorf("starting torrent client: %w", err)
+	}
+	for _, l := range e.socks.Listeners() {
+		e.cl.AddListener(l)
+		e.cl.AddDialer(netswitch.NewDialer(l.Network()))
+	}
+	e.M = metrics.New(e.gauges())
+	e.applyMappedSettings(e.settings, false)
+	log.Info("torrent client started",
+		"peer_port", e.socks.Port(), "peer_id_prefix", cc.Bep20, "user_agent", cc.HTTPUserAgent,
+		"client_version", cc.ExtendedHandshakeClientVersion, "dht", cfg.EnableDHT, "pex", cfg.EnablePEX,
+		"lpd", cfg.EnableLPD, "utp", cfg.EnableUTP, "upload_limit", cfg.UploadLimit,
+		"cache_budget", e.cache.Budget(), "min_free", e.cache.MinFree(), "cache_used", e.cache.Used())
+	e.cache.Start()
+	return e, nil
+}
+
+// Start runs the background loops and resumes seeding owed from before a restart.
+func (e *Engine) Start() {
+	e.wg.Add(1)
+	go e.housekeeping()
+	if e.cfg.PortFile != "" {
+		e.wg.Add(1)
+		go e.watchPortFile()
+	}
+	if e.cfg.SeedResume && e.cfg.SeedRatio > 0 {
+		go e.resumeSeeding()
+	}
+}
+
+func (e *Engine) Close() {
+	close(e.stop)
+	e.wg.Wait()
+	e.mu.Lock()
+	for h, a := range e.active {
+		e.persistStats(a)
+		delete(e.active, h)
+	}
+	e.mu.Unlock()
+	// Close sends "stopped" to the trackers of every torrent it drops.
+	done := make(chan struct{})
+	go func() {
+		e.cl.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		e.log.Warn("torrent client did not close in time")
+	}
+	e.cache.Close()
+	e.socks.Close()
+}
+
+func (e *Engine) Cache() *cache.Manager { return e.cache }
+
+func (e *Engine) Client() *torrent.Client { return e.cl }
+
+func limitOf(bytesPerSec int64) rate.Limit {
+	if bytesPerSec <= 0 {
+		return rate.Inf
+	}
+	return rate.Limit(bytesPerSec)
+}
+
+// onPiecesGone resyncs a loaded torrent after the cache dropped pieces.
+func (e *Engine) onPiecesGone(h metainfo.Hash, pieces []int) {
+	e.mu.Lock()
+	a := e.active[h]
+	e.mu.Unlock()
+	if a == nil || a.t.Info() == nil {
+		return
+	}
+	for _, i := range pieces {
+		if i < a.t.NumPieces() {
+			a.t.Piece(i).UpdateCompletion()
+		}
+	}
+}
+
+// SetPeerPort moves the peer sockets to the port without touching torrents or streams.
+func (e *Engine) SetPeerPort(port int, source string) error {
+	old := e.socks.Port()
+	if port == old {
+		return nil
+	}
+	if err := e.socks.Change(port); err != nil {
+		e.M.PortChanges.WithLabelValues("error").Inc()
+		e.log.Error("peer port change failed", "from", old, "to", port, "source", source, "err", err)
+		return err
+	}
+	e.M.PortChanges.WithLabelValues("ok").Inc()
+	e.mu.Lock()
+	e.settings.PeersListenPort = port
+	e.portSrc = source
+	ts := make([]*torrent.Torrent, 0, len(e.active))
+	for _, a := range e.active {
+		ts = append(ts, a.t)
+	}
+	e.mu.Unlock()
+	// Trackers learn the new port with the next announce; ask for it now.
+	for _, t := range ts {
+		t.Reannounce()
+	}
+	e.log.Info("peer port changed", "from", old, "to", port, "source", source, "torrents_reannounced", len(ts))
+	return nil
+}
+
+func (e *Engine) PeerPort() int { return e.socks.Port() }
+
+func (e *Engine) readPortFile() (int, bool) {
+	if e.cfg.PortFile == "" {
+		return 0, false
+	}
+	b, err := os.ReadFile(e.cfg.PortFile)
+	if err != nil || len(b) > 64 {
+		return 0, false
+	}
+	p, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || p <= 0 || p > 65535 {
+		return 0, false
+	}
+	return p, true
+}
+
+func (e *Engine) watchPortFile() {
+	defer e.wg.Done()
+	t := time.NewTicker(e.cfg.PortFileInterval)
+	defer t.Stop()
+	last, _ := e.readPortFile()
+	for {
+		select {
+		case <-e.stop:
+			return
+		case <-t.C:
+		}
+		p, ok := e.readPortFile()
+		if !ok || p == last {
+			continue
+		}
+		last = p
+		_ = e.SetPeerPort(p, "port-file")
+	}
+}
+
+// waitCtx is a context ending at the engine's shutdown or after d.
+func (e *Engine) waitCtx(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(parent, d)
+	go func() {
+		select {
+		case <-e.stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}

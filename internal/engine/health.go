@@ -1,0 +1,53 @@
+package engine
+
+import "t2j-stream/internal/store"
+
+// Health is the engine part of /t2j/health.
+type Health struct {
+	Status       string         `json:"status"`
+	StatusReason string         `json:"status_reason,omitempty"`
+	Streams      int64          `json:"streams"`
+	Torrents     map[string]int `json:"torrents"`
+	Cache        map[string]any `json:"cache"`
+	Network      map[string]any `json:"network"`
+}
+
+func (e *Engine) Health() Health {
+	loaded, seeding := e.counts()
+	h := Health{
+		Status:  "ok",
+		Streams: e.streams.Load(),
+		Torrents: map[string]int{
+			"stored":  len(e.store.List()),
+			"loaded":  loaded,
+			"seeding": seeding,
+		},
+		Cache: map[string]any{
+			"used":      e.cache.Used(),
+			"budget":    e.cache.Budget(),
+			"disk_free": e.cache.DiskFree(),
+			"min_free":  e.cache.MinFree(),
+		},
+		Network: map[string]any{
+			"mode":        "direct",
+			"peer_port":   e.socks.Port(),
+			"port_source": e.portSource(),
+		},
+	}
+	if e.cache.DiskFree() < e.cache.MinFree() {
+		h.Status, h.StatusReason = "degraded", "free disk space below the floor"
+	}
+	return h
+}
+
+func (e *Engine) portSource() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.portSrc == "" {
+		return "config"
+	}
+	return e.portSrc
+}
+
+// Store is the torrent database.
+func (e *Engine) Store() *store.Store { return e.store }

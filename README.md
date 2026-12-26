@@ -129,7 +129,7 @@ A scheduled task (**Torr2Jelly New Episodes**, every 3 hours by default) keeps t
 2. When the latest season in the library is behind, the trackers are searched for that season under the usual rules (tracker rules, freeleech). A release counts as this series when it carries the series' id, or, for trackers that file no ids, the series' exact title.
 3. The candidate's `.torrent` is read before anything is added: it must contain at least one missing episode.
 4. Single episodes, whole seasons and multi-season packs are all candidates. Trackers usually re-release a season under the same topic with one more episode, and the old torrent stops being tracked. So a torrent of the **same release** (same name, other counters) that contains everything the old torrent has **replaces** it: the episode files keep their names (the Jellyfin items and their watched state stay), and the old torrent leaves TorrServer. Any other release is **added next to** what is there; an episode it shares with the library becomes a second version of that episode, which Jellyfin shows as one episode with a version picker.
-5. Preference: the release the season already comes from (same name, other counters), then Ukrainian audio, then seeders.
+5. Preference: the release the season already comes from (same name, other counters), then the [quality profile](#quality-profile)'s score (Ukrainian audio, resolution, HDR, source, seeders). The release the season comes from is only checked for identity: the profile's limits never refuse it, so it keeps replacing the episodes in place.
 
 Nothing found is retried after 6 hours, and daily once the episode has been missing for a week. At most 10 series are searched per run (the others wait for the next run). Series that are only placeholders are left alone unless the switch for them is on.
 
@@ -140,6 +140,33 @@ Seasons older than the latest one in the library are not back-filled, and a full
 ### Placeholder movies (automatic)
 
 The same task looks for a release for every movie that is only a placeholder (5 per run by default). Each one goes through exactly the "Trending now" **Add**: the release must name the movie by id (or, with "allow releases without ids", by exact title and year), pass the tracker and freeleech rules and hold one movie file; then it takes the placeholder's place. A movie without a release is looked at again after a day, and weekly once it has waited two weeks. The admin page lists every placeholder movie with the reason it is still waiting.
+
+### Quality profile
+
+**Settings → New episodes** (`Quality*` settings) holds one profile for every automatic pick (new episodes, placeholder movies, **Trending now** Add, the switch to Ukrainian audio). Manual adds are never filtered by it.
+
+- Ukrainian audio: *required* (other releases are refused), *preferred* (default: ranked first) or *any*.
+- Highest resolution (a release whose name does not say is allowed), HDR / Dolby Vision preference, refusing Dolby Vision without an HDR10 layer, size limits for a movie and for one episode.
+- Limits refuse, preferences only rank. Identity is checked first and is never outweighed. Sizes are checked exactly on the files of the `.torrent`; before it is read, only "too small" (and "too large" past a 25 % margin) is decided from the release's size.
+- With Ukrainian audio required, a release whose Ukrainian audio is only a separate audio file (`.mka`, `.ac3`…) is refused: a `.strm` plays the video alone.
+
+Every automatic pick keeps, per item, the releases it looked at with their score or the reason each was refused (also the releases the search dropped as not freeleech). `GET /Plugins/Torr2Jelly/Episodes` returns them with the series and placeholder movies. A `.torrent` that was downloaded once is remembered for 30 days (by the indexer's id for the release and its size): a release refused for what its files showed is not downloaded again, and each scheduled run downloads a bounded number of `.torrent` files.
+
+### Ukrainian audio (automatic)
+
+The task **Torr2Jelly Ukrainian Audio** (every 12 hours) gives movies and episodes that are known to lack Ukrainian audio a Ukrainian version as soon as a release with one appears. "Known" means: the `.nfo` stream details or Jellyfin's streams list audio tracks and none is Ukrainian, or the plugin itself took the item from a release without Ukrainian audio in its name. A file nobody probed is never assumed to lack it. Movies everybody has watched and watched episodes are skipped.
+
+The Ukrainian release is added as one more version (Jellyfin groups versions); the old version is never removed, and the watched state of an item that is there stays as it is. A season is searched once for all its episodes without Ukrainian audio. When an added version turns out to have no Ukrainian audio either, the item needs attention and is not searched again on its own: `POST /Plugins/Torr2Jelly/UkrUpgrade/Reset?itemId=…` sends it back. `GET /Plugins/Torr2Jelly/UkrUpgrade` lists everything with the releases looked at.
+
+A movie is recognised by the plugin's file naming: the folder `{name}` with `{name}.strm` and its versions `{name} - ….strm`. A movie whose files are named otherwise (another file template, several movies in one folder) is skipped without a message.
+
+### Next-episode prewarm
+
+While an episode plays (on any client, the TV apps too), after two minutes TorrServer fetches the first 64 MB and the last 8 MB of the next episode's file, so it starts at once. At most two prewarms run at a time, each file at most once in six hours, nothing while TorrServer keeps its cache in memory. `GET /Plugins/Torr2Jelly/Prewarm` shows the latest ones.
+
+### Notifications (Telegram)
+
+Set a bot token and a chat id (both write-only, like the indexer keys) to get messages about new episodes, filled placeholders and added movies, Ukrainian versions, and failures: TorrServer unreachable for five minutes (and back), little free disk space, a failed Torr2Jelly task. Each kind has its own switch; `POST /Plugins/Torr2Jelly/Notifications/Test` sends a test message.
 
 ### Watched state of what the plugin adds
 
@@ -155,7 +182,7 @@ This row is an extension of Jellyfin Web; native clients do not show it. The ite
 
 1. The indexers are asked for the movie's IMDb id and, for indexers without id search, for its titles and year.
 2. A search result is only a candidate when it is freeleech, has at least one seeder, carries an IMDb or TMDB id that matches (a conflicting id always rejects it; a result without any id is not enough), and has a known title of the movie followed by its release year in its name. Episodes, collections and packs are rejected.
-3. Candidates are tried in this order: releases whose name lists Ukrainian audio first (`2xUkr/Eng`, `[UKR_ENG]`; "Sub Ukr" does not count), then by seeders. There is no size or resolution limit, so a Remux can win. Audio languages come from the release name, not from an inspection of the tracks.
+3. The [quality profile](#quality-profile) refuses what is outside its limits and orders the rest by its score (by default: releases whose name lists Ukrainian audio first, `2xUkr/Eng`, `[UKR_ENG]`; "Sub Ukr" does not count). Audio languages come from the release name, not from an inspection of the tracks.
 4. Only the `.torrent` metadata of a candidate is downloaded (up to 4 MiB). Its info-hash must match the search result, and it must contain exactly one identifiable movie file. Disc images, v2 / hybrid torrents, magnet-only results and links that need a redirect are left for a manual choice.
 5. After the upload, TorrServer's own file list and file index are compared with the metadata before the stream is written.
 

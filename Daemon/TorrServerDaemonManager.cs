@@ -178,9 +178,13 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
 
     // TorrServer's "/settings set" drops every torrent and restarts its client, which cuts off every running
     // playback. So it is only sent when a managed value really differs, and a desired state TorrServer did not take
-    // (an older version without the field, a value it normalises) is not re-sent every cycle: it waits until the
-    // plugin's desired values change.
+    // (an older version without the field, a value it normalises, a set that failed) is tried again at most once per
+    // StuckRetryAfter, or at once when the plugin's desired values change.
     private string? _stuckFingerprint;
+    private DateTime _stuckUntilUtc;
+
+    /// <summary>How long a desired state that TorrServer did not take waits before the next attempt.</summary>
+    internal static readonly TimeSpan StuckRetryAfter = TimeSpan.FromHours(1);
 
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
@@ -232,6 +236,13 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         => portFileFresh && targetPort.HasValue &&
            !TorrServerSettingsPlan.ValueEquals(current["PeersListenPort"], (long)targetPort.Value);
 
+    private void LogNoRetryBefore(DateTime untilUtc)
+    {
+        _logger.LogWarning(
+            "TorrServer settings will not be applied again before {Until:u} unless the plugin's TorrServer settings change",
+            untilUtc);
+    }
+
     private async Task PushSettingsAsync(PluginConfiguration config, CancellationToken cancellationToken)
     {
         var effectiveUrl = GetEffectiveUrl();
@@ -263,7 +274,7 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         }
 
         var fingerprint = TorrServerSettingsPlan.Fingerprint(desired);
-        if (string.Equals(fingerprint, _stuckFingerprint, StringComparison.Ordinal))
+        if (string.Equals(fingerprint, _stuckFingerprint, StringComparison.Ordinal) && now < _stuckUntilUtc)
         {
             return;
         }
@@ -271,6 +282,7 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         // Recorded before sending: a set that throws or times out must not be retried every cycle either. It is
         // cleared only when TorrServer reports the managed values (the "no mismatch" branch above).
         _stuckFingerprint = fingerprint;
+        _stuckUntilUtc = now + StuckRetryAfter;
 
         _logger.LogInformation(
             "TorrServer settings differ from the managed values ({Fields}); applying them (TorrServer restarts its torrents)",
@@ -287,26 +299,43 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
             sets = rootObj
         };
 
-        using var setResponse = await _settingsClient.PostAsJsonAsync(
-            $"{effectiveUrl}/settings",
-            payload,
-            cancellationToken);
-
-        if (!setResponse.IsSuccessStatusCode)
+        System.Collections.Generic.List<string>? still;
+        try
         {
-            // Do not hammer a TorrServer that refuses the payload: retry only after the desired values change.
-            _logger.LogWarning("Failed to apply TorrServer settings, status code: {Code}; not retrying until the plugin's TorrServer settings change", setResponse.StatusCode);
+            using var setResponse = await _settingsClient.PostAsJsonAsync(
+                $"{effectiveUrl}/settings",
+                payload,
+                cancellationToken);
+
+            if (!setResponse.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Failed to apply TorrServer settings, status code: {Code}", setResponse.StatusCode);
+                LogNoRetryBefore(_stuckUntilUtc);
+                return;
+            }
+
+            var after = await ReadServerSettingsAsync(effectiveUrl, cancellationToken);
+            // No answer right after the set (TorrServer may be restarting its client): the next cycle tells.
+            still = after == null ? null : TorrServerSettingsPlan.Mismatched(after, desired);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Applying the TorrServer settings failed");
+            LogNoRetryBefore(_stuckUntilUtc);
             return;
         }
 
-        var after = await ReadServerSettingsAsync(effectiveUrl, cancellationToken);
-        var still = after == null ? new System.Collections.Generic.List<string>() : TorrServerSettingsPlan.Mismatched(after, desired);
-        if (still.Count > 0)
+        if (still is { Count: > 0 })
         {
-            _logger.LogWarning(
-                "TorrServer did not keep {Fields} after the settings were applied; not re-applying until the plugin's TorrServer settings change",
-                string.Join(", ", still));
+            _logger.LogWarning("TorrServer did not keep {Fields} after the settings were applied", string.Join(", ", still));
+            LogNoRetryBefore(_stuckUntilUtc);
             return;
+        }
+
+        if (still != null)
+        {
+            // TorrServer reports the managed values: this is the "no mismatch" state, nothing is stuck.
+            _stuckFingerprint = null;
         }
 
         _logger.LogInformation(

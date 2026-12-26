@@ -499,6 +499,22 @@ public static partial class HotfixTests
             await mgr2.EnsureCacheSettingsSyncedAsync();
             check(server2.Sets == 3, "port file: a modification time in the future does not block the cycle");
 
+            server2.IgnoreSet = true; server2.Current["UploadRateLimit"] = 1L;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 4, "stuck: TorrServer does not keep the set");
+            now2 = now2.AddMinutes(30);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 4, "stuck: no retry within the hour");
+            now2 = now2.AddMinutes(31);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 5, "stuck: one retry after an hour");
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 5, "stuck: and then again not before the next hour");
+            server2.IgnoreSet = false; server2.ThrowOnSet = true;
+            now2 = now2.AddMinutes(61);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 6, "stuck: a set that throws is also tried once per hour");
             cfg.ForwardedPortFilePath = "";
 
             cfg.ManageTorrServerSettings = false; cfg.CacheSizeMb = 1;

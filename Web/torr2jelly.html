@@ -2074,7 +2074,8 @@
             tunnel: { up: 'connected', connecting: 'connecting', down: 'down', error: 'error' },
             freeOnDisk: 'free on the disk', engineCache: 'Engine cache', nothingWaits: 'Nothing waits.',
             ukrWaiting: 'wait for Ukrainian audio', ukrAttention: 'Ukrainian versions need a look',
-            engineOnline: 'Built-in engine works', engineOffline: 'Built-in engine does not run'
+            engineOnline: 'Built-in engine works', engineOffline: 'Built-in engine does not run',
+            torrentStates: { 0: 'added', 1: 'getting the torrent details', 2: 'preloading', 3: 'active', 4: 'closed', 5: 'saved, not active' }
         },
         uk: {
             tabOverview: 'Огляд', tabAdd: 'Додати', tabLibrary: 'Медіатека',
@@ -2098,10 +2099,21 @@
             tunnel: { up: 'підключено', connecting: 'підключається', down: 'не працює', error: 'помилка' },
             freeOnDisk: 'вільно на диску', engineCache: 'Кеш двигуна', nothingWaits: 'Нічого не чекає.',
             ukrWaiting: 'чекають на українську озвучку', ukrAttention: 'українських версій потребують уваги',
-            engineOnline: 'Вбудований двигун працює', engineOffline: 'Вбудований двигун не працює'
+            engineOnline: 'Вбудований двигун працює', engineOffline: 'Вбудований двигун не працює',
+            torrentStates: { 0: 'додано', 1: 'отримує дані торента', 2: 'попереднє завантаження', 3: 'активний', 4: 'закритий', 5: 'збережено, не активний' }
         }
     };
     function t2jUiText() { return T2J_UI_TEXT[getLang()] || T2J_UI_TEXT.en; }
+    // A torrent's state in the page's language: TorrServer and the built-in engine report the same codes (0-5) and
+    // English words ("Torrent in db"); an unknown state keeps the backend's own words.
+    var T2J_TORRENT_STATE_WORDS = { 'Torrent added': 0, 'Torrent getting info': 1, 'Torrent preload': 2, 'Torrent working': 3, 'Torrent closed': 4, 'Torrent in db': 5 };
+    function t2jTorrentState(item) {
+        var map = t2jUiText().torrentStates || {};
+        var text = String(item.stat_string || item.StatString || '');
+        var code = T2J_TORRENT_STATE_WORDS[text];
+        if (code === undefined) code = item.stat !== undefined ? item.stat : item.Stat;
+        return typeof map[code] === 'string' ? map[code] : text;
+    }
     function t2jUiApply(page) {
         if (!page) return;
         var t = t2jUiText();
@@ -3740,7 +3752,7 @@
             var title = item.title || item.Title || item.hash || item.Hash || 'Unknown';
             var hash = item.hash || item.Hash || '';
             var size = formatBytes(item.torrent_size || item.TorrentSize || 0);
-            var statusStr = item.stat_string || item.StatString || 'Active';
+            var statusStr = t2jTorrentState(item);
             var currentCat = item.category || item.Category || '';
             var matchedCat = cats.find(function (c) { return currentCat && c.Name.toLowerCase() === currentCat.toLowerCase(); });
             var meta = [currentCat, size, statusStr].filter(function (p) { return p; }).join(' · ');

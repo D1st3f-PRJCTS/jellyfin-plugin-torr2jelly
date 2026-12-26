@@ -659,6 +659,30 @@ func TestProbeScrubsTrackerTexts(t *testing.T) {
 	}
 }
 
+// A probe running: another is refused at once instead of waiting.
+func TestProbeBusy(t *testing.T) {
+	ft := newFakeHTTPTracker(t)
+	e, st, _ := probeEngine(t, nil)
+	old := probeAnnounceTimeout
+	probeAnnounceTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { probeAnnounceTimeout = old })
+	slow := putSynth(t, st, mkSynth(t, "Busy1.mkv", 1, 16384, false), [][]string{{ft.url("/block/announce")}}, false)
+	other := putSynth(t, st, mkSynth(t, "Busy2.mkv", 1, 16384, false), [][]string{{ft.url("/ok/announce")}}, false)
+	done := make(chan error, 1)
+	go func() { _, err := e.Probe(slow); done <- err }()
+	waitUntil(t, "the first probe to reach the tracker", func() bool { return len(ft.requests("/block/")) > 0 })
+	start := time.Now()
+	if _, err := e.Probe(other); !errors.Is(err, ErrProbeBusy) || time.Since(start) > 100*time.Millisecond {
+		t.Errorf("second probe: %v after %v", err, time.Since(start))
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if res, err := e.Probe(other); err != nil || !res.Probed {
+		t.Errorf("probe after the first ended: %+v %v", res, err)
+	}
+}
+
 // ---- UDP trackers (BEP 15) ----
 
 type udpAnnounce struct {

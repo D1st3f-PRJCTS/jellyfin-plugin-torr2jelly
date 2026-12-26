@@ -124,3 +124,38 @@ func TestProbeAction(t *testing.T) {
 		t.Errorf("second probe %d %s", code, body)
 	}
 }
+
+// A probe already running: the next request is refused at once with 429 and Retry-After.
+func TestProbeBusyAnswer(t *testing.T) {
+	release := make(chan struct{})
+	reached := make(chan struct{}, 1)
+	tr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("event") == "started" {
+			select {
+			case reached <- struct{}{}:
+			default:
+			}
+			<-release
+		}
+		b, _ := bencode.Marshal(map[string]any{"complete": 1, "incomplete": 0, "interval": 1800, "peers": ""})
+		w.Write(b)
+	}))
+	defer tr.Close()
+	v := newEnv(t, nil)
+	slow := putWithInfo(t, v, "Busy1.mkv", [][]string{{tr.URL + "/announce"}})
+	other := putWithInfo(t, v, "Busy2.mkv", [][]string{{tr.URL + "/announce"}})
+	done := make(chan int, 1)
+	go func() {
+		code, _ := v.postJSON("/torrents", map[string]any{"action": "probe", "hash": slow}, nil)
+		done <- code
+	}()
+	<-reached
+	code, hdr, body := v.do("POST", "/torrents", strings.NewReader(`{"action":"probe","hash":"`+other+`"}`), map[string]string{"Content-Type": "application/json"})
+	if code != http.StatusTooManyRequests || hdr.Get("Retry-After") != "10" || !strings.Contains(string(body), "probe busy") {
+		t.Errorf("busy answer %d %q %s", code, hdr.Get("Retry-After"), body)
+	}
+	close(release)
+	if code := <-done; code != 200 {
+		t.Errorf("first probe %d", code)
+	}
+}

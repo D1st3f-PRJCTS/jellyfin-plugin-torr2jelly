@@ -162,6 +162,7 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
     `T2J_PROBE_MIN_INTERVAL`, 10 хв; `retry_after` — секунди), `no info` (магнет без info),
     `no trackers` (немає трекерів, які можна питати: лише wss, або приватний торент без
     `private_tracker_hosts`), `network down` (тунель лежить: нічого не записується).
+  - Один probe за раз: поки триває інший — 429 `probe busy` з `Retry-After: 10`, без очікування.
   - `trackers: [{host, tier, ok, error, at, fails, seeders, leechers, lastOk}]`, `at`/`lastOk` —
     unix-секунди. `error` — failure reason трекера (HTTP) або його повідомлення (UDP), інакше
     короткий опис; з тексту вирізаються частини URL трекера, довші за 8 символів (passkey у шляху
@@ -170,8 +171,8 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
     базі.
   - Приватний торент питає лише трекери з `private_tracker_hosts`; решта отримують
     `error: "not in private_tracker_hosts"`. Без списку приватний торент не перевіряється зовсім.
-    wss пропускаються. Один probe за раз, запити до одного хоста щонайменше за 2 с. Режиму scrape
-    немає (`"mode"` лише `announce`).
+    wss пропускаються. Запити до одного хоста щонайменше за 2 с. Режиму scrape немає (`"mode"`
+    лише `announce`).
   - Невідомий хеш — 404. Вимагає токена, як add/set.
 - `GET /ffp/status`, `GET /ffp/<hash>/<id>` — ffprobe, якщо бінарник є (`T2J_FFPROBE` або в PATH).
 - `GET /metrics` — Prometheus.

@@ -205,6 +205,10 @@ func (s *Server) torrents(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, engine.ErrNotFound):
 			w.WriteHeader(http.StatusNotFound)
+		case errors.Is(err, engine.ErrProbeBusy):
+			// One probe at a time; the caller comes back rather than holding a request open.
+			w.Header().Set("Retry-After", strconv.Itoa(engine.ProbeBusyRetry))
+			writeError(w, http.StatusTooManyRequests, err.Error())
 		case err != nil:
 			writeError(w, http.StatusServiceUnavailable, err.Error())
 		default:

@@ -45,6 +45,9 @@ const (
 	ProbeNetworkDown = "network down"
 )
 
+// ProbeBusyRetry is the Retry-After, in seconds, of a probe refused because another runs.
+const ProbeBusyRetry = 10
+
 const (
 	probeStoppedTimeout = 5 * time.Second
 	probeTotalTimeout   = 90 * time.Second
@@ -61,6 +64,9 @@ var (
 	probeAnnounceTimeout = 15 * time.Second
 	// reannounce has the client announce the torrent now (a variable for the tests).
 	reannounce = func(a *Active) { a.t.Reannounce() }
+
+	ErrProbeBusy    = errors.New("probe busy")
+	errShuttingDown = errors.New("shutting down")
 )
 
 // ProbeResult is the answer to a probe request. RetryAfter is in seconds (with "too soon").
@@ -100,17 +106,19 @@ type probeOutcome struct {
 }
 
 // Probe announces a stored torrent to its trackers once (see above) and records the answers.
-// ErrNotFound for an unknown torrent.
+// ErrNotFound for an unknown torrent, ErrProbeBusy while another probe runs.
 func (e *Engine) Probe(hashStr string) (*ProbeResult, error) {
 	h, ok := ParseHash(hashStr)
 	if !ok {
 		return nil, ErrNotFound
 	}
 	hash := h.HexString()
-	e.probe.mu.Lock()
+	if !e.probe.mu.TryLock() {
+		return nil, ErrProbeBusy
+	}
 	defer e.probe.mu.Unlock()
 	if e.probe.closed {
-		return nil, errors.New("shutting down")
+		return nil, errShuttingDown
 	}
 	rec := e.meta(hash)
 	if rec == nil {
@@ -153,7 +161,7 @@ func (e *Engine) Probe(hashStr string) (*ProbeResult, error) {
 	e.probeAll(ctx, hash, rec, targets, outcomes)
 	if e.stopping() {
 		// Cut short by the shutdown: the answers say nothing about the trackers.
-		return nil, errors.New("shutting down")
+		return nil, errShuttingDown
 	}
 	var hosts []string
 	for i, o := range outcomes {
@@ -273,7 +281,7 @@ func (e *Engine) probeAll(ctx context.Context, hash string, rec *store.Record, t
 		}
 	}
 	if len(names) > 0 {
-		e.resolveNames(names)
+		e.resolveNames(ctx, names)
 	}
 	left := rec.Size - e.cache.TorrentBytes(mustHash(hash))
 	if left < 0 {

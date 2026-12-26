@@ -196,15 +196,9 @@ public sealed class PlaceholderMoviesService
             var streams = Directory.EnumerateFiles(placeholder.Folder, "*.strm")
                 .Where(path => TorrentHash.TryExtractFromStrm(File.ReadAllText(path), out _))
                 .ToList();
+            // The note for the switch to Ukrainian audio and the message come from the add itself (MovieDiscoveryService),
+            // which "Trending now" Add shares.
             _guard?.MarkFresh(streams);
-            var picked = result.Candidates.FirstOrDefault(c => c.Picked);
-            if (picked?.Labels?.Ukrainian != true)
-            {
-                // Taken without Ukrainian audio: the switch to a Ukrainian version looks for one later.
-                _ukr?.NoteAddedWithoutUkrainian(streams, result.ReleaseTitle);
-            }
-
-            _notifier?.Publish(NotificationKind.PlaceholderFilled, $"🎬 Заглушку заповнено: {state.Name}\n{ReleaseLabels.Summary(picked?.Labels)}\n{result.ReleaseTitle}".Replace("\n\n", "\n"));
             state.State = "added";
             state.ReleaseTitle = result.ReleaseTitle;
             state.AddedUtc = now;

@@ -1,5 +1,6 @@
 using Jellyfin.Plugin.Torr2Jelly.Api.Dtos;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using Jellyfin.Plugin.Torr2Jelly.Engine.Notifications;
 using Jellyfin.Plugin.Torr2Jelly.Search;
 using Jellyfin.Plugin.Torr2Jelly.Search.Models;
 using MediaBrowser.Controller.Entities;
@@ -11,7 +12,8 @@ namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 
 public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, StrmEngine engine,
     TorrentSearchService search, TorrClientService torr, TorrentLinkResolver links,
-    ILibraryManager library, ILogger<MovieDiscoveryService> logger)
+    ILibraryManager library, ILogger<MovieDiscoveryService> logger,
+    Notifier? notifier = null, UkrUpgradeService? ukr = null, TorrentGrabMemory? grabs = null)
 {
     private readonly SemaphoreSlim _addLock = new(1, 1);
     private int _lookupWarningLogged;
@@ -134,9 +136,25 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
             var candidates = verified.OrderByDescending(c => c.Score).ThenByDescending(c => c.Release.Seeders)
                 .ThenBy(c => c.Release.Title, StringComparer.Ordinal).Select(c => c.Release).DistinctBy(r => r.DownloadUrl).Take(8).ToList();
             var metadataFailed = false;
+            List<TorrTorrent>? serverList = null;
             foreach (var release in candidates)
             {
                 ct.ThrowIfCancellationRequested();
+                // A .torrent downloaded before (same link, same size) is judged on what it showed then: a download is a grab.
+                if (grabs?.Recall(release) is { } known)
+                {
+                    serverList ??= await torr.ListTorrentsAsync(ct);
+                    if ((serverList?.Any(t => TorrentHash.Equal(t.Hash, known.Hash)) ?? false) ||
+                        (engine.BuildStrmIndex().TryGetValue(known.Hash, out var used) && used.Any(File.Exists)))
+                    { Reject(result, "torrent_already_present"); recorder.Reject(release, "torrent_already_present"); continue; }
+                    if (known.Rejection != null)
+                    { Reject(result, known.Rejection); recorder.Reject(release, known.Rejection, "перевірено раніше"); continue; }
+                    if (known.ExternalUkrainianFile != null && profile.RequiresUkrainian)
+                    { Reject(result, "ukr_external_only"); recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(known.ExternalUkrainianFile)); continue; }
+                    if (known.MainBytes is { } knownBytes && profile.CheckSize(knownBytes, episode: false) is { } knownSize)
+                    { Reject(result, knownSize.Rejection!); recorder.Reject(release, knownSize.Rejection!, knownSize.Detail); continue; }
+                }
+
                 byte[]? bytes;
                 bool fetchFailed;
                 try { (bytes, fetchFailed) = await DownloadMetadataAsync(release.DownloadUrl, ct); }
@@ -147,9 +165,13 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
                 var metadata = bytes == null ? null : TorrentMetadata.Read(bytes);
                 if (metadata == null) { Reject(result, "metadata_unavailable"); recorder.Reject(release, "metadata_unavailable"); continue; }
                 if (!string.IsNullOrWhiteSpace(release.InfoHash) && !TorrentHash.Equal(metadata.Hash, release.InfoHash))
-                { Reject(result, "hash_mismatch"); recorder.Reject(release, "hash_mismatch"); continue; }
+                { grabs?.Remember(release, metadata, "hash_mismatch"); Reject(result, "hash_mismatch"); recorder.Reject(release, "hash_mismatch"); continue; }
                 var fileError = MovieReleaseVerifier.CheckFiles(movie, metadata, out var main);
+                grabs?.Remember(release, metadata, fileError, main?.Length);
                 if (fileError != null) { Reject(result, fileError); recorder.Reject(release, fileError, FileDetail(metadata, fileError)); continue; }
+                // Ukrainian audio only as a separate file: a .strm plays the video alone.
+                if (profile.RequiresUkrainian && ExternalAudio.UkrainianTrackFile(metadata) is { } externalUkr)
+                { Reject(result, "ukr_external_only"); recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(externalUkr)); continue; }
                 // The name may not say the size of the movie itself: the file does.
                 if (profile.CheckSize(main!.Length, episode: false) is { } sizeVerdict)
                 { Reject(result, sizeVerdict.Rejection!); recorder.Reject(release, sizeVerdict.Rejection!, sizeVerdict.Detail); continue; }
@@ -163,6 +185,7 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
                     result.Size = main!.Length;
                     result.ItemId = FindItem(id, movie.ImdbId);
                     recorder.Pick(release);
+                    Announce(movie, release, placeholder.Folder);
                     return Finish(result);
                 }
                 if (commitReason == "in_library") return new() { Status = "exists", Reason = "in_library", ItemId = FindItem(id, movie.ImdbId) };
@@ -325,6 +348,30 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
         IncludeItemTypes = new[] { Jellyfin.Data.Enums.BaseItemKind.Movie }, Recursive = true
     }).FirstOrDefault(item => item.GetProviderId(MetadataProvider.Tmdb) == tmdbId.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
         (imdbId != null && item.GetProviderId(MetadataProvider.Imdb) == imdbId))?.Id;
+
+    /// <summary>
+    /// After a movie got its release (a placeholder filled, or "Trending now" Add): a release without Ukrainian audio in
+    /// its name is noted for the switch to a Ukrainian version, and the user is told.
+    /// </summary>
+    private void Announce(DiscoveryMovieDto movie, TorrentSearchResult release, string folder)
+    {
+        try
+        {
+            var labels = release.Labels ??= ReleaseLabels.Parse(release);
+            if (!labels.Ukrainian && ukr != null)
+            {
+                ukr.NoteAddedWithoutUkrainian(Directory.EnumerateFiles(folder, "*.strm")
+                    .Where(path => TorrentHash.TryExtractFromStrm(File.ReadAllText(path), out _)).ToList(), release.Title);
+            }
+
+            var year = movie.Year is { } y ? $" ({y})" : string.Empty;
+            notifier?.Publish(NotificationKind.PlaceholderFilled, $"🎬 Фільм додано: {movie.Title}{year}\n{ReleaseLabels.Summary(labels)}\n{release.Title}".Replace("\n\n", "\n"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogDebug(ex, "Could not note the new movie's streams");
+        }
+    }
 
     // A few words for the "why is it not there" panel where the code alone does not tell enough.
     private static string? RejectionDetail(DiscoveryMovieDto movie, TorrentSearchResult release, string code) => code switch

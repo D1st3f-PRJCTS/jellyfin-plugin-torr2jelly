@@ -13,7 +13,7 @@ window._t2jCreateRequests = function (host) {
     var configCache = null;      // { user, at, promise }
     var searchSeq = 0, searchAbort = null, searchQuery = '', searchStates = {};
     var homeSection = null, homeCache = null, homeLoading = false, homeShowAll = false;
-    var why = { itemId: null, at: 0, data: null, loading: false, seq: 0, panel: null, polling: 0, takeStates: {}, showAll: false };
+    var why = { itemId: null, at: 0, data: null, loading: false, seq: 0, panel: null, polling: 0, takeStates: {}, showAll: false, version: 0 };
 
     function t(uk, en) { return host.lang() === 'uk' ? uk : en; }
     function icon(name, cls) { return host.icon(name, cls); }
@@ -459,6 +459,10 @@ window._t2jCreateRequests = function (host) {
             homeSection.className = 'verticalSection t2j-myreq';
         }
         placeHome(home);
+        // The page watcher calls this several times per view: the same list is not drawn again (focus stays put).
+        if (homeSection._t2jList === list && homeSection._t2jShowAll === homeShowAll && homeSection.firstChild) return;
+        homeSection._t2jList = list;
+        homeSection._t2jShowAll = homeShowAll;
         var visible = homeShowAll ? shown : shown.slice(0, 5);
         var rows = visible.map(function (r, idx) {
             var heading = (r.Title || '') + (r.Year ? ' (' + r.Year + ')' : '');
@@ -529,7 +533,7 @@ window._t2jCreateRequests = function (host) {
         if (!page || !itemId) { removeWhy(); return; }
         if (why.itemId !== itemId) {
             removeWhy();
-            why = { itemId: itemId, at: 0, data: null, loading: false, seq: why.seq + 1, panel: null, polling: 0, takeStates: {}, showAll: false };
+            why = { itemId: itemId, at: 0, data: null, loading: false, seq: why.seq + 1, panel: null, polling: 0, takeStates: {}, showAll: false, version: 0 };
         }
         if (!why.loading && Date.now() - why.at > 60000) loadWhy(itemId);
         else if (why.data) renderWhy(page);
@@ -542,9 +546,11 @@ window._t2jCreateRequests = function (host) {
             var data = await api('Items/' + encodeURIComponent(itemId) + '/Availability');
             if (mySeq !== why.seq || stopped) return;
             why.data = data;
+            why.version++;
         } catch (error) {
             if (mySeq !== why.seq) return;
             why.data = null;
+            why.version++;
         } finally {
             if (mySeq === why.seq) { why.loading = false; why.at = Date.now(); }
         }
@@ -572,6 +578,9 @@ window._t2jCreateRequests = function (host) {
         }
         if (why.panel.previousElementSibling !== anchor) anchor.parentNode.insertBefore(why.panel, anchor.nextSibling);
         why.panel.setAttribute('aria-label', t('Чому немає', 'Why it is not here'));
+        // Drawn again only after something changed: the page watcher calls this several times per view.
+        if (why.panel._t2jVersion === why.version && why.panel.firstChild) return;
+        why.panel._t2jVersion = why.version;
 
         var w = data.Watch || null;
         var lines = [];
@@ -669,7 +678,7 @@ window._t2jCreateRequests = function (host) {
                 if (act === 'check') checkNow(btn);
                 else if (act === 'manual') host.openItemDialog(data.Kind, data.ItemId, btn);
                 else if (act === 'request') requestFromItem(btn, data);
-                else if (act === 'more') { why.showAll = true; renderWhy(page); }
+                else if (act === 'more') { why.showAll = true; why.version++; renderWhy(page); }
             });
         });
         var list = panel.querySelector('.t2j-list');
@@ -714,6 +723,7 @@ window._t2jCreateRequests = function (host) {
         }
         // Follow the check until it is done (every 4 s, at most 4 minutes, only while this item is on screen).
         why.polling = 1;
+        why.version++;
         var page = host.itemPage();
         if (page) renderWhy(page);
         for (var i = 0; i < 60 && mySeq === why.seq && !stopped; i++) {
@@ -724,11 +734,13 @@ window._t2jCreateRequests = function (host) {
                 if (mySeq !== why.seq) return;
                 why.data = data;
                 why.at = Date.now();
+                why.version++;
                 if (!data || !data.Running) break;
             } catch (e) { break; }
         }
         if (mySeq !== why.seq) return;
         why.polling = 0;
+        why.version++;
         page = host.itemPage();
         if (!why.data) {
             removeWhy();
@@ -772,6 +784,7 @@ window._t2jCreateRequests = function (host) {
         try {
             var view = await api('Requests', { method: 'POST', body: JSON.stringify({ Kind: data.Kind, TmdbId: data.TmdbId }) });
             data.Request = view;
+            why.version++;
             host.toast(view && view.State === 'pending'
                 ? t('Запит надіслано. Чекає схвалення адміністратора.', 'Request sent. It waits for the administrator.')
                 : t('Запит прийнято: шукаємо роздачу.', 'Request accepted: looking for a release.'), true);

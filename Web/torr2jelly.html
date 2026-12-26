@@ -294,6 +294,20 @@
             <h3 class="sectionTitle" style="margin-top:1.2em;font-size:1.05em;" data-t2j-ep="moviesTitle">Placeholder movies</h3>
             <div id="t2jMoviesList"></div>
         </div>
+
+        <div class="verticalSection hidden" id="t2jUkrSection">
+            <h2 class="sectionTitle" data-t2j-p3="ukrTitle">Waiting for Ukrainian audio</h2>
+            <div style="display:flex;align-items:center;gap:1em;flex-wrap:wrap;margin:.4em 0 .8em;">
+                <button is="emby-button" type="button" class="raised" id="t2jUkrCheckBtn"><span data-t2j-p3="checkNow">Check now</span></button>
+                <span class="fieldDescription" id="t2jUkrNote"></span>
+            </div>
+            <div id="t2jUkrList"></div>
+        </div>
+
+        <div class="verticalSection hidden" id="t2jPrewarmSection">
+            <h2 class="sectionTitle" data-t2j-p3="prewarmTitle">Next-episode warm-up</h2>
+            <div id="t2jPrewarmList"></div>
+        </div>
     </div>
 
     <!-- ==================== TAB: REQUESTS ==================== -->
@@ -492,6 +506,25 @@
                 <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgUkrUpgradeCheck"><span data-t2j-p3="qUkrUpgrade">Add a Ukrainian-audio version once one appears (the old version stays)</span></label>
                 <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgPrewarmCheck"><span data-t2j-p3="qPrewarm">Warm up the next episode while one is playing</span></label>
                 <div class="inputContainer" style="max-width:16em;"><input is="emby-input" type="number" min="0" step="16" id="cfgPrewarmMbInput" label="Warm-up size (MB)"></div>
+            </div>
+
+            <!-- Telegram notifications (shown only when the server supports them) -->
+            <div class="verticalSection hidden" id="t2jTelegramSettings">
+                <h2 class="sectionTitle" data-t2j-p3="tgTitle">Telegram notifications</h2>
+                <div class="fieldDescription" data-t2j-p3="tgDesc">New episodes, filled placeholders, requests and failures go to a Telegram chat through your bot.</div>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgTelegramEnabledCheck"><span data-t2j-p3="tgEnabled">Send notifications</span></label>
+                <div class="inputContainer"><input is="emby-input" type="password" id="cfgTelegramTokenInput" label="Bot token" autocomplete="off"></div>
+                <div class="inputContainer"><input is="emby-input" type="password" id="cfgTelegramChatInput" label="Chat id" autocomplete="off"></div>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyEpisodesCheck"><span data-t2j-p3="tgEpisodes">New episodes</span></label>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyPlaceholdersCheck"><span data-t2j-p3="tgPlaceholders">Placeholder filled</span></label>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyUkrCheck"><span data-t2j-p3="tgUkr">Ukrainian version added</span></label>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyRequestsCheck"><span data-t2j-p3="tgRequests">Requests</span></label>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyFailuresCheck"><span data-t2j-p3="tgFailures">Failures (a job failed, TorrServer down)</span></label>
+                <div class="inputContainer" style="max-width:16em;"><input is="emby-input" type="number" min="0" step="5" id="cfgNotifyDiskInput" label="Warn when free space is below (GB)"></div>
+                <div class="t2j-testRow">
+                    <button type="button" is="emby-button" class="raised" id="t2jTelegramTestBtn"><span data-t2j-p3="tgTest">Send a test message</span></button>
+                    <span class="fieldDescription" id="t2jTelegramTestText"></span>
+                </div>
             </div>
 
             <!-- Indexers -->
@@ -1645,7 +1678,16 @@
             rejectPrompt: 'Why is it rejected? (the user sees this; optional)', removeConfirm: 'Remove this request? The library is not touched.',
             requestedBy: 'requested by', alsoBy: '+{n} more', approvedBy: 'approved by', rejectedBy: 'rejected by',
             rqStates: { pending: 'Waiting for approval', rejected: 'Rejected', searching: 'Looking for a release', ready: 'Ready', not_found: 'No release yet', error: 'Problem' },
-            nextCheck: 'next check', open: 'Open', savedWatch: 'Saved.', kindMovie: 'Movie', kindSeries: 'Series'
+            nextCheck: 'next check', open: 'Open', savedWatch: 'Saved.', kindMovie: 'Movie', kindSeries: 'Series',
+            tgTitle: 'Telegram notifications', tgDesc: 'New episodes, filled placeholders, requests and failures go to a Telegram chat through your bot.',
+            tgEnabled: 'Send notifications', tgToken: 'Bot token', tgChat: 'Chat id', tgEpisodes: 'New episodes', tgPlaceholders: 'Placeholder filled',
+            tgUkr: 'Ukrainian version added', tgRequests: 'Requests', tgFailures: 'Failures (a job failed, TorrServer down)', tgDisk: 'Warn when free space is below (GB)',
+            tgTest: 'Send a test message', tgTestOk: 'Sent. Check the chat.', tgTesting: 'Sending…',
+            tgCodes: { not_configured: 'Enter the bot token and the chat id, then save.', unauthorized: 'Telegram rejected the bot token.', chat_not_found: 'Telegram does not know this chat id (write to the bot first).', rate_limited: 'Telegram asks to wait; try again later.', timeout: 'Telegram did not answer in time.', failed: 'Sending failed.' },
+            ukrTitle: 'Waiting for Ukrainian audio', checkNow: 'Check now', ukrNone: 'Nothing waits for a Ukrainian version.', ukrOff: 'Off in the settings (Quality and audio profile).',
+            ukrStates: { waiting: 'waiting', added: 'added', error: 'error' }, ukrEvidence: { nfo: 'by the audio tracks', streams: 'by the audio tracks', release_name: 'by the release name' },
+            prewarmTitle: 'Next-episode warm-up', prewarmNone: 'Nothing warmed up yet.', prewarmOff: 'Off in the settings (Quality and audio profile).',
+            prewarmResults: { done: 'warmed up', failed: 'failed', skipped: 'skipped' }
         },
         uk: {
             tabStatus: 'Стан', tabRequests: 'Запити', statusTitle: 'Стан', refresh: 'Оновити', runsTitle: 'Останні прогони',
@@ -1683,7 +1725,16 @@
             rejectPrompt: 'Чому відхилено? (побачить користувач; необов\'язково)', removeConfirm: 'Прибрати цей запит? Медіатека не зміниться.',
             requestedBy: 'запит від', alsoBy: '+{n} ще', approvedBy: 'схвалив', rejectedBy: 'відхилив',
             rqStates: { pending: 'Чекає схвалення', rejected: 'Відхилено', searching: 'Шукаю роздачу', ready: 'Готово', not_found: 'Немає роздачі', error: 'Проблема' },
-            nextCheck: 'наступна перевірка', open: 'Відкрити', savedWatch: 'Збережено.', kindMovie: 'Фільм', kindSeries: 'Серіал'
+            nextCheck: 'наступна перевірка', open: 'Відкрити', savedWatch: 'Збережено.', kindMovie: 'Фільм', kindSeries: 'Серіал',
+            tgTitle: 'Сповіщення в Telegram', tgDesc: 'Нові серії, заповнені заглушки, запити й збої надходять у чат Telegram через вашого бота.',
+            tgEnabled: 'Надсилати сповіщення', tgToken: 'Токен бота', tgChat: 'Chat id', tgEpisodes: 'Нові серії', tgPlaceholders: 'Заглушку заповнено',
+            tgUkr: 'Додано версію з українською озвучкою', tgRequests: 'Запити', tgFailures: 'Збої (задача впала, TorrServer недоступний)', tgDisk: 'Попереджати, коли вільно менше (ГБ)',
+            tgTest: 'Надіслати тестове повідомлення', tgTestOk: 'Надіслано. Перевірте чат.', tgTesting: 'Надсилаємо…',
+            tgCodes: { not_configured: 'Введіть токен бота й chat id, потім збережіть.', unauthorized: 'Telegram відхилив токен бота.', chat_not_found: 'Telegram не знає цього chat id (спершу напишіть ботові).', rate_limited: 'Telegram просить зачекати; спробуйте пізніше.', timeout: 'Telegram не відповів вчасно.', failed: 'Не вдалося надіслати.' },
+            ukrTitle: 'Чекає на українську озвучку', checkNow: 'Перевірити зараз', ukrNone: 'Нічого не чекає на українську версію.', ukrOff: 'Вимкнено в налаштуваннях (профіль якості й озвучки).',
+            ukrStates: { waiting: 'чекає', added: 'додано', error: 'помилка' }, ukrEvidence: { nfo: 'за доріжками', streams: 'за доріжками', release_name: 'за назвою роздачі' },
+            prewarmTitle: 'Прогрів наступної серії', prewarmNone: 'Ще нічого не прогрівали.', prewarmOff: 'Вимкнено в налаштуваннях (профіль якості й озвучки).',
+            prewarmResults: { done: 'прогріто', failed: 'помилка', skipped: 'пропущено' }
         }
     };
     function p3Text() { return T2J_P3_TEXT[getLang()] || T2J_P3_TEXT.en; }
@@ -1710,7 +1761,7 @@
             cfgRequestsLimitInput: t.rqLimit, cfgRequestsDaysInput: t.rqDays, t2jRequestsFilter: t.rqFilterLabel,
             cfgQualityUkrSelect: t.qUkr, cfgQualityResSelect: t.qRes, cfgQualityHdrSelect: t.qHdr,
             cfgQualityMinMovieInput: t.qMinMovie, cfgQualityMaxMovieInput: t.qMaxMovie, cfgQualityMaxEpisodeInput: t.qMaxEpisode,
-            cfgPrewarmMbInput: t.qPrewarmMb
+            cfgPrewarmMbInput: t.qPrewarmMb, cfgTelegramTokenInput: t.tgToken, cfgTelegramChatInput: t.tgChat, cfgNotifyDiskInput: t.tgDisk
         };
         Object.keys(labels).forEach(function (id) {
             var el = page.querySelector('#' + id);
@@ -1899,6 +1950,9 @@
             } catch (e) { }
         }
         t2jEpisodesLoad(page);
+        t2jBindOptional(page);
+        t2jUkrLoad(page);
+        t2jPrewarmLoad(page);
         try {
             var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Overview'), { headers: getAuthHeaders() });
             if (!res.ok) throw new Error(await readHttpError(res));
@@ -1994,6 +2048,99 @@
                     }).join('') + '</tbody></table></div>';
             }
         }
+    }
+
+    // UKR upgrade and next-episode warm-up (newer servers): shown only when the server answers the route.
+    async function t2jOptionalJson(path) {
+        try {
+            var res = await fetch(getApiUrl(path), { headers: getAuthHeaders() });
+            return res.ok ? await res.json() : null;
+        } catch (e) { return null; }
+    }
+
+    async function t2jUkrLoad(page) {
+        var section = page.querySelector('#t2jUkrSection');
+        var data = await t2jOptionalJson('Plugins/Torr2Jelly/UkrUpgrade');
+        if (!section) return data;
+        section.classList.toggle('hidden', !data);
+        if (!data) return null;
+        var t = p3Text(), list = page.querySelector('#t2jUkrList');
+        var button = page.querySelector('#t2jUkrCheckBtn');
+        if (button) button.disabled = !!data.running || data.enabled === false;
+        var items = data.items || data.Items || [];
+        if (!list) return data;
+        if (data.enabled === false) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.ukrOff) + '</div>'; return data; }
+        if (!items.length) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.ukrNone) + '</div>'; return data; }
+        var tEp = t2jEpText();
+        list.innerHTML = '<div class="t2j-table-wrap"><table class="t2j-table"><thead><tr>'
+            + [tEp.movie + ' / ' + tEp.series, tEp.state, tEp.next].map(function (h) { return '<th>' + escapeHtml(h) + '</th>'; }).join('')
+            + '</tr></thead><tbody>' + items.map(function (u) {
+                var name = (u.Name || '') + (u.Kind === 'season' && u.Season ? ' · S' + (u.Season < 10 ? '0' : '') + u.Season : '');
+                var link = u.ItemId ? '<a is="emby-linkbutton" class="button-link" href="#/details?id=' + encodeURIComponent(u.ItemId) + '">' + escapeHtml(name) + '</a>' : escapeHtml(name);
+                var detail = [u.Message, (u.Episodes || []).join(', '), (t.ukrEvidence && t.ukrEvidence[u.Evidence]) || ''].filter(Boolean).join(' · ');
+                return '<tr><td data-label="' + escapeHtml(tEp.movie) + '">' + link + '</td>'
+                    + '<td data-label="' + escapeHtml(tEp.state) + '">' + escapeHtml((t.ukrStates && t.ukrStates[u.State]) || u.State || '')
+                    + (detail ? '<div class="fieldDescription">' + escapeHtml(detail) + '</div>' : '') + t2jWhyDetails(u) + '</td>'
+                    + '<td data-label="' + escapeHtml(tEp.next) + '" style="white-space:nowrap;">' + t2jEpDate(u.State === 'added' ? u.AddedUtc : u.NextCheckUtc) + '</td></tr>';
+            }).join('') + '</tbody></table></div>';
+        return data;
+    }
+
+    async function t2jPrewarmLoad(page) {
+        var section = page.querySelector('#t2jPrewarmSection');
+        var data = await t2jOptionalJson('Plugins/Torr2Jelly/Prewarm');
+        if (!section) return;
+        section.classList.toggle('hidden', !data);
+        if (!data) return;
+        var t = p3Text(), list = page.querySelector('#t2jPrewarmList');
+        var recent = data.recent || data.Recent || [];
+        if (!list) return;
+        if (data.enabled === false) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.prewarmOff) + '</div>'; return; }
+        if (!recent.length) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.prewarmNone) + '</div>'; return; }
+        list.innerHTML = '<div class="t2j-table-wrap"><table class="t2j-table"><tbody>' + recent.slice(0, 15).map(function (p) {
+            var result = (t.prewarmResults && t.prewarmResults[p.Result]) || p.Result || '';
+            var bits = [p.Bytes ? t2jFmtBytes(p.Bytes) : '', p.Seconds != null ? (Math.round(p.Seconds * 10) / 10) + ' s' : '', p.Detail].filter(Boolean).join(' · ');
+            return '<tr><td>' + escapeHtml((p.Series || '') + ' ' + (p.Episode || '')) + '</td>'
+                + '<td><span' + (p.Result === 'failed' ? ' class="t2j-error"' : '') + '>' + escapeHtml(result) + '</span>' + (bits ? '<div class="fieldDescription">' + escapeHtml(bits) + '</div>' : '') + '</td>'
+                + '<td style="white-space:nowrap;">' + t2jEpDate(p.StartedUtc) + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    }
+
+    function t2jBindOptional(page) {
+        if (page.dataset.t2jP3Bound) return;
+        page.dataset.t2jP3Bound = '1';
+        var ukrBtn = page.querySelector('#t2jUkrCheckBtn');
+        if (ukrBtn) ukrBtn.addEventListener('click', async function () {
+            ukrBtn.disabled = true;
+            var note = page.querySelector('#t2jUkrNote');
+            if (note) note.textContent = t2jEpText().running;
+            try {
+                var res = await fetch(getApiUrl('Plugins/Torr2Jelly/UkrUpgrade/Check'), { method: 'POST', headers: getAuthHeaders() });
+                if (!res.ok && res.status !== 409) throw new Error(await readHttpError(res));
+            } catch (e) { showToast(t2jEpText().failed + e.message); ukrBtn.disabled = false; if (note) note.textContent = ''; return; }
+            var polls = 0;
+            var timer = setInterval(async function () {
+                if (window.t2jState.currentTab !== 'status' || document.hidden) return;
+                var data = await t2jUkrLoad(page);
+                if (++polls > 150 || !data || !data.running) { clearInterval(timer); if (note) note.textContent = ''; }
+            }, 4000);
+        });
+        var tgBtn = page.querySelector('#t2jTelegramTestBtn');
+        if (tgBtn) tgBtn.addEventListener('click', async function () {
+            var t = p3Text(), out = page.querySelector('#t2jTelegramTestText');
+            tgBtn.disabled = true;
+            if (out) out.textContent = t.tgTesting;
+            try {
+                var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Notifications/Test'), { method: 'POST', headers: getAuthHeaders() });
+                var body = await res.json().catch(function () { return {}; });
+                var ok = res.ok && (body.ok === true || body.Ok === true);
+                var code = body.code || body.Code || '';
+                if (out) out.textContent = ok ? t.tgTestOk : ((t.tgCodes && t.tgCodes[code]) || (t.tgCodes.failed + (code ? ' (' + code + ')' : '')));
+            } catch (e) {
+                if (out) out.textContent = t.tgCodes.failed + ' ' + e.message;
+            }
+            tgBtn.disabled = false;
+        });
     }
 
     // ---- Requests tab -------------------------------------------------------------------------------------------
@@ -3536,6 +3683,26 @@
                 setVal('#cfgPrewarmMbInput', cfg.PrewarmMegabytes || 64);
             }
 
+            // Telegram: only when this server version has it. Token and chat id are write-only secrets.
+            var telegram = page.querySelector('#t2jTelegramSettings');
+            var hasTelegram = cfg.TelegramEnabled !== undefined;
+            if (telegram) telegram.classList.toggle('hidden', !hasTelegram);
+            window.t2jState.hasTelegram = hasTelegram;
+            if (hasTelegram) {
+                var setTg = function (id, v) { var el = page.querySelector(id); if (el) el.checked = !!v; };
+                setTg('#cfgTelegramEnabledCheck', cfg.TelegramEnabled !== false);
+                setSecretField(page.querySelector('#cfgTelegramTokenInput'), cfg.HasTelegramBotToken || !!cfg.TelegramBotToken);
+                setSecretField(page.querySelector('#cfgTelegramChatInput'), cfg.HasTelegramChatId || !!cfg.TelegramChatId);
+                setTg('#cfgNotifyEpisodesCheck', cfg.NotifyNewEpisodes !== false);
+                setTg('#cfgNotifyPlaceholdersCheck', cfg.NotifyPlaceholderFilled !== false);
+                setTg('#cfgNotifyUkrCheck', cfg.NotifyUkrUpgrade !== false);
+                setTg('#cfgNotifyRequestsCheck', cfg.NotifyRequests !== false);
+                setTg('#cfgNotifyFailuresCheck', cfg.NotifyFailures !== false);
+                var disk = page.querySelector('#cfgNotifyDiskInput');
+                if (disk) disk.value = cfg.NotifyLowDiskSpaceGb !== undefined ? cfg.NotifyLowDiskSpaceGb : 20;
+                t2jBindOptional(page);
+            }
+
             // Everything was read and applied: only now may the user save.
             window.t2jState.settingsLoaded = true;
             setSaveEnabled(true);
@@ -3713,6 +3880,17 @@
             putBool('PrewarmNextEpisodeEnabled', page.querySelector('#cfgPrewarmCheck'));
             putInt('PrewarmMegabytes', page.querySelector('#cfgPrewarmMbInput'));
         }
+        if (window.t2jState.hasTelegram) {
+            putBool('TelegramEnabled', page.querySelector('#cfgTelegramEnabledCheck'));
+            putSecret('TelegramBotToken', page.querySelector('#cfgTelegramTokenInput'));
+            putSecret('TelegramChatId', page.querySelector('#cfgTelegramChatInput'));
+            putBool('NotifyNewEpisodes', page.querySelector('#cfgNotifyEpisodesCheck'));
+            putBool('NotifyPlaceholderFilled', page.querySelector('#cfgNotifyPlaceholdersCheck'));
+            putBool('NotifyUkrUpgrade', page.querySelector('#cfgNotifyUkrCheck'));
+            putBool('NotifyRequests', page.querySelector('#cfgNotifyRequestsCheck'));
+            putBool('NotifyFailures', page.querySelector('#cfgNotifyFailuresCheck'));
+            putInt('NotifyLowDiskSpaceGb', page.querySelector('#cfgNotifyDiskInput'));
+        }
         if (trackerCardCount > 0) {
             payload.DisabledTrackers = disabledTrackers;
             payload.TrackerRules = trackerRules;
@@ -3737,17 +3915,17 @@
                 // Keep the cached copy of the stored configuration in sync with what was just saved.
                 var cachedCfg = window.t2jState.config || (window.t2jState.config = {});
                 Object.keys(payload).forEach(function (k) {
-                    if (k === 'ClearProwlarrApiKey' || k === 'ClearTorznabApiKey' || k === 'ClearTmdbApiKey') {
+                    var secretInputs = { ProwlarrApiKey: '#cfgProwlarrKeyInput', TorznabApiKey: '#cfgTorznabKeyInput', TmdbApiKey: '#cfgTmdbKeyInput', TelegramBotToken: '#cfgTelegramTokenInput', TelegramChatId: '#cfgTelegramChatInput' };
+                    if (k.indexOf('Clear') === 0 && secretInputs[k.substring(5)]) {
                         var name = k.substring(5);
                         cachedCfg['Has' + name] = false;
-                        setSecretField(page.querySelector(name === 'ProwlarrApiKey' ? '#cfgProwlarrKeyInput' : name === 'TorznabApiKey' ? '#cfgTorznabKeyInput' : '#cfgTmdbKeyInput'), false);
+                        setSecretField(page.querySelector(secretInputs[name]), false);
                         return;
                     }
-                    if (k === 'ProwlarrApiKey' || k === 'TorznabApiKey' || k === 'TmdbApiKey') {
+                    if (secretInputs[k]) {
                         // Never keep a secret in the page state; just remember that one is stored now.
                         cachedCfg['Has' + k] = true;
-                        var el = page.querySelector(k === 'ProwlarrApiKey' ? '#cfgProwlarrKeyInput' : k === 'TorznabApiKey' ? '#cfgTorznabKeyInput' : '#cfgTmdbKeyInput');
-                        setSecretField(el, true);
+                        setSecretField(page.querySelector(secretInputs[k]), true);
                     } else {
                         cachedCfg[k] = payload[k];
                     }

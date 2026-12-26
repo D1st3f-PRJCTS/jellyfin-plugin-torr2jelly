@@ -43,6 +43,14 @@ public static class SeriesMergeTests
     private static void Nfo(GoldenFixture f, string folder, string ids) =>
         File.WriteAllText(Path.Combine(f.Media, "shows", folder, "tvshow.nfo"), "<tvshow>" + ids + "</tvshow>");
 
+    // The series as Jellyfin lists it: its name and years (the years a title-only match needs).
+    private static void Jellyfin(GoldenFixture f, string folder, string name, int start, int? end = null) =>
+        f.JellyfinItems.Add(new MediaBrowser.Controller.Entities.TV.Series
+        {
+            Name = name, Path = Path.Combine(f.Media, "shows", folder), ProductionYear = start,
+            EndDate = end == null ? null : new DateTime(end.Value, 12, 31, 0, 0, 0, DateTimeKind.Utc)
+        });
+
     public static async Task RunAsync(Action<bool, string> check)
     {
         try
@@ -79,9 +87,11 @@ public static class SeriesMergeTests
                 "merge: a release with the series' TMDb id goes into that series' folder, named after it");
         }
 
-        // Without ids, by the exact title: the next single episode joins the series folder instead of a folder of its own.
+        // Without ids, by the exact title and a year within the series' years as Jellyfin knows them: the next single
+        // episode joins the series folder instead of a folder of its own.
         using (var f = new GoldenFixture(Library(layout, torrents)))
         {
+            Jellyfin(f, "Quiet Rivers (2026)", "Quiet Rivers", 2026);
             await f.Engine.FullSyncAsync(f.Torrents);
             var r = await f.Engine.SyncTorrentAsync(New(H('d'), "Quiet.Rivers.S01E02.2026.ATVP.WEB-DL.2160p", "Quiet.Rivers.S01E02.mkv"));
             check(r.Success && f.Engine.GetManifestEntry(H('d'))!.IsSeries && File.Exists(Path.Combine(f.Media, "shows", "Quiet Rivers (2026)", "Season 01", "Quiet Rivers - S01E02.strm")) &&
@@ -112,8 +122,10 @@ public static class SeriesMergeTests
         {
             Nfo(f, "Harbor (2010)", "<uniqueid type=\"tmdb\">1</uniqueid>");
             Nfo(f, "Harbor (2020)", "<uniqueid type=\"tmdb\">2</uniqueid>");
+            Jellyfin(f, "Harbor (2010)", "Harbor", 2010);
+            Jellyfin(f, "Harbor (2020)", "Harbor", 2020);
             await f.Engine.FullSyncAsync(f.Torrents);
-            var r = await f.Engine.SyncTorrentAsync(New(H('c'), "Harbor S02 WEB-DL", "Harbor.S02E01.mkv"));
+            var r = await f.Engine.SyncTorrentAsync(New(H('c'), "Harbor S02 2021 WEB-DL", "Harbor.S02E01.mkv"));
             check(r.Success && !f.Engine.GetManifestEntry(H('c'))!.IsSeries, "merge: two series of the same title make a release without ids ambiguous: it gets a folder of its own");
         }
     }

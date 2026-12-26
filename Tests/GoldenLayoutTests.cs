@@ -427,6 +427,9 @@ public sealed class GoldenFixture : HttpMessageHandler, IHttpClientFactory, IDis
     public readonly PluginConfiguration Config;
     public readonly StrmEngine Engine;
     public readonly List<TorrTorrent> Torrents = new();
+
+    /// <summary>The items Jellyfin's library lists (GetItemList, by the query's item types): none unless a test adds them.</summary>
+    public readonly List<MediaBrowser.Controller.Entities.BaseItem> JellyfinItems = new();
     public readonly IApplicationPaths Paths;
     public readonly List<string> Notified = new();
     public readonly List<string> HashedStrms = new();
@@ -487,9 +490,9 @@ public sealed class GoldenFixture : HttpMessageHandler, IHttpClientFactory, IDis
 
         var libraryFolders = Config.Categories.Select(c => new MediaBrowser.Model.Entities.VirtualFolderInfo { Name = c.Name, Locations = new[] { c.Folder } }).ToList();
         var lib = _lib = DispatchProxy.Create<ILibraryManager, Proxy>();
-        ((Proxy)(object)lib).Handler = (m, _) => m.Name switch
+        ((Proxy)(object)lib).Handler = (m, a) => m.Name switch
         {
-            "GetItemList" => new List<MediaBrowser.Controller.Entities.BaseItem>(),
+            "GetItemList" => JellyfinItems.Where(i => a?[0] is not MediaBrowser.Controller.Entities.InternalItemsQuery q || q.IncludeItemTypes.Length == 0 || q.IncludeItemTypes.Contains(i.GetBaseItemKind())).ToList(),
             "GetVirtualFolders" => libraryFolders,
             _ => null
         };

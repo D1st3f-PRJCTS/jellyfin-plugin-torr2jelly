@@ -664,6 +664,56 @@ public static class LibraryReviewTests
             check(f.Engine.IsTorrentReferenced(H('1')), "final review: a torrent played only from '#Phi (2020)' is still referenced (TorrServer keeps it)");
         }
 
+        // R1. Routing a release into a series folder by its title alone: only with a year within the years Jellyfin knows
+        // for that series, never without a year, and only inside the category the release goes to.
+        foreach (var withJellyfin in new[] { true, false })
+        {
+            using var f = new GoldenFixture(Small(
+                new object[] { new { p = "shows/Omega Office (2005)/Season 01/Omega Office - S01E01.strm", h = H('2'), i = 1 }, new { p = "shows/Omega Office (2005)/tvshow.nfo" } },
+                new[] { T(H('2'), "Omega Office (2005) S01", "Shows", "Omega.Office.S01E01.mkv") }));
+            if (withJellyfin)
+            {
+                f.JellyfinItems.Add(new MediaBrowser.Controller.Entities.TV.Series
+                {
+                    Name = "Omega Office", Path = Path.Combine(f.Media, "shows", "Omega Office (2005)"), ProductionYear = 2005,
+                    EndDate = new DateTime(2013, 5, 16, 0, 0, 0, DateTimeKind.Utc)
+                });
+            }
+
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var series = Path.Combine(f.Media, "shows", "Omega Office (2005)");
+            string? Routed(char h, string title)
+            {
+                var t = new TorrTorrent { Hash = H(h), Title = title, Category = "Shows", TorrentSize = 1, FileStats = new() { new() { Id = 1, Path = "Omega.Office.S03E01.mkv", Length = 1 } } };
+                var r = f.Engine.SyncTorrentAsync(t, "Shows", forceCategory: true, manualIntake: true).GetAwaiter().GetResult();
+                return r.Success && f.Engine.GetManifestEntry(H(h)) is { IsSeries: true } e ? e.Dir : null;
+            }
+
+            check(Routed('3', "Omega Office S03 1080p WEB") == null, $"final review: a release without ids and without a year gets a folder of its own (Jellyfin data: {withJellyfin})");
+            check(Routed('4', "Omega Office (2001) S03 1080p") == null, $"final review: a year before the series started is another series (Jellyfin data: {withJellyfin})");
+            check(Routed('5', "Omega Office (2014) S03 1080p") == null, $"final review: a year after the series ended is another series (Jellyfin data: {withJellyfin})");
+            check(withJellyfin ? Routed('6', "Omega Office (2007) S03 1080p") == series : Routed('6', "Omega Office (2007) S03 1080p") == null,
+                withJellyfin ? "final review: a year within the series' years joins its folder" : "final review: without Jellyfin's years a title is never enough");
+        }
+
+        // R1. The same series (by id) in another category's folder: a release added to this category stays here.
+        using (var f = new GoldenFixture(Write(new
+        {
+            categories = new[] { new { name = "Shows", folder = "shows", type = "show" }, new { name = "Anime", folder = "anime", type = "show" } },
+            streamBase = Base,
+            layout = new object[] { new { p = "anime/Iota (2015)/Season 01/Iota - S01E01.strm", h = H('7'), i = 1 }, new { p = "anime/Iota (2015)/tvshow.nfo" } },
+            alternateStreams = new Dictionary<string, object>(),
+            torrents = new[] { T(H('7'), "Iota (2015) S01", "Anime", "Iota.S01E01.mkv") }
+        })))
+        {
+            File.WriteAllText(Path.Combine(f.Media, "anime", "Iota (2015)", "tvshow.nfo"), "<tvshow><title>Iota</title><uniqueid type=\"tmdb\">5151</uniqueid></tvshow>");
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var t = new TorrTorrent { Hash = H('9'), Title = "Iota (2015) S02", Category = "Shows", TorrentSize = 1, FileStats = new() { new() { Id = 1, Path = "Iota.S02E01.mkv", Length = 1 } } };
+            var r = await f.Engine.SyncTorrentAsync(t, "Shows", tmdbId: 5151, forceCategory: true, manualIntake: true);
+            check(r.Success && f.Engine.GetManifestEntry(H('9')) is { IsSeries: false } e && e.Dir.StartsWith(Path.Combine(f.Media, "shows"), StringComparison.Ordinal),
+                "final review: a release is routed only into series folders of the category it goes to");
+        }
+
         // M-B. A merge never writes over another file of the same torrent; the same file already in the target is only
         // a copy to drop. The dry run says which.
         using (var f = new GoldenFixture(Small(

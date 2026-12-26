@@ -1027,7 +1027,9 @@ public partial class StrmEngine
         // One series, one folder: a release of a series already in the library goes into that series' folder.
         if (isShow)
         {
-            var existingSeries = FindSeriesFolderFor(hash, cleanTitle, originalTitle, extractedYear, tmdbId, imdbId, null, managedRoots);
+            var existingSeries = TryResolveCategoryRoot(chosenCat, out var routeRoot)
+                ? FindSeriesFolderFor(hash, cleanTitle, originalTitle, extractedYear, tmdbId, imdbId, null, managedRoots, routeRoot)
+                : null;
             if (existingSeries != null && (previous == null || !PathEquals(Canonicalize(previous.Dir) ?? previous.Dir, existingSeries)))
             {
                 var seriesRoot = FindContainingRoot(managedRoots, existingSeries);

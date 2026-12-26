@@ -90,7 +90,8 @@ public partial class StrmEngine
     // are only ever merged on request, after a dry run, with the plan confirmed by its token.
     // ------------------------------------------------------------------------------------------------------------
 
-    private sealed record LibrarySeries(string Dir, string Name, string? OriginalTitle, int? Year, int? EndYear, HashSet<string> Keys);
+    // Year and EndYear are Jellyfin's when FromJellyfin, otherwise only what a folder name says.
+    private sealed record LibrarySeries(string Dir, string Name, string? OriginalTitle, int? Year, int? EndYear, HashSet<string> Keys, bool FromJellyfin = false);
 
     /// <summary>The series folders of the library with their ids: Jellyfin's series and every show NFO the index knows.</summary>
     private List<LibrarySeries> ListLibrarySeries(IReadOnlyList<CategoryRoot> managedRoots)
@@ -182,7 +183,7 @@ public partial class StrmEngine
             if (!string.IsNullOrEmpty(tmdb) && tmdb.All(char.IsAsciiDigit)) keys.Add("tmdb:" + tmdb);
             if (!string.IsNullOrEmpty(tvdb) && tvdb.All(char.IsAsciiDigit)) keys.Add(LibraryIndex.KeyTvdb + tvdb);
             if (!string.IsNullOrEmpty(imdb) && PlaceholderRequestImdbRegex.IsMatch(imdb.ToLowerInvariant())) keys.Add(imdb.ToLowerInvariant());
-            list.Add(new LibrarySeries(item.Path, item.Name ?? Path.GetFileName(item.Path), item.OriginalTitle, item.ProductionYear, item.EndDate?.Year, keys));
+            list.Add(new LibrarySeries(item.Path, item.Name ?? Path.GetFileName(item.Path), item.OriginalTitle, item.ProductionYear, item.EndDate?.Year, keys, FromJellyfin: true));
         }
 
         return list;
@@ -201,20 +202,28 @@ public partial class StrmEngine
     private int EpisodeCount(string dir) => ListSeriesEpisodes(dir).Count(f => f.Hash != null);
 
     /// <summary>
-    /// The folder of a series already in the library that a new release of it belongs in: by TMDb, TVDB or IMDb id when
-    /// the release has one; without any id, by its exact title (the folder's, or Jellyfin's name or original title) and a
-    /// year that fits (not before the series started, not after it ended). Several folders of the same series: the one
-    /// with most episodes. Null when there is none.
+    /// The folder of a series already in the library that a new release of it belongs in, searched only in the folder of
+    /// the category the release goes to (<paramref name="categoryRoot"/>): by TMDb, TVDB or IMDb id when the release has
+    /// one; without any id, by its exact title (the folder's, or Jellyfin's name or original title) and a year within the
+    /// series' years as Jellyfin knows them (from its first year to its last, or to now while it runs). A release without
+    /// ids and without a year, or a series Jellyfin knows no years of, is never routed by its title. Several folders of the
+    /// same series: the one with most episodes. Null when there is none.
     /// </summary>
-    private string? FindSeriesFolderFor(string hash, string cleanTitle, string? originalTitle, int? year, int? tmdbId, string? imdbId, int? tvdbId, IReadOnlyList<CategoryRoot> managedRoots)
+    private string? FindSeriesFolderFor(string hash, string cleanTitle, string? originalTitle, int? year, int? tmdbId, string? imdbId, int? tvdbId,
+        IReadOnlyList<CategoryRoot> managedRoots, string categoryRoot)
     {
         var known = _manifest.TryGet(hash, out var entry) ? entry : null;
         var ids = IdKeys(tmdbId ?? known?.TmdbId, imdbId ?? known?.ImdbId, tvdbId ?? known?.TvdbId);
-        var series = ListLibrarySeries(managedRoots);
+        var series = ListLibrarySeries(managedRoots).Where(s => IsInsideOrEqual(categoryRoot, s.Dir) && !PathEquals(categoryRoot, s.Dir)).ToList();
         List<LibrarySeries> matches;
         if (ids.Count > 0)
         {
             matches = series.Where(s => s.Keys.Overlaps(ids)).ToList();
+        }
+        else if (year == null)
+        {
+            // A title alone may be another series of the same name.
+            return null;
         }
         else
         {
@@ -229,8 +238,9 @@ public partial class StrmEngine
                     return false;
                 }
 
-                // A remake of the same name is another series: the release must fall within the series' years.
-                return year == null || ((s.Year == null || year >= s.Year - 1) && (s.EndYear == null || year <= s.EndYear + 1));
+                // A remake of the same name is another series: the release must fall within the series' years, as Jellyfin
+                // knows them (a year in a folder name says nothing about when a series ended).
+                return s.FromJellyfin && s.Year is { } start && year >= start && year <= (s.EndYear ?? DateTime.UtcNow.Year);
             }).ToList();
 
             // Without ids two different series of the same name are ambiguous: nothing is chosen.

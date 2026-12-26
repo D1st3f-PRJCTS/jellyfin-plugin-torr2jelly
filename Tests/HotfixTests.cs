@@ -672,6 +672,38 @@ public static partial class HotfixTests
             check(server4.Sets == 3, "per field: wanting the value again after another value tries once more");
             await mgr4.EnsureCacheSettingsSyncedAsync();
             check(server4.Sets == 3, "per field: and stops again");
+
+            // TorrServer itself shows the value (set by hand there): it is no longer "not kept", so a later change by
+            // hand is corrected again
+            server4.Current["DisableDHT"] = true;
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 3, "per field: TorrServer showing the wanted value is no difference");
+            server4.IgnoreFields.Clear();
+            server4.Current["DisableDHT"] = false;
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 4 && Equals((bool?)server4.Current["DisableDHT"], true), "per field: a later change by hand is corrected again");
+
+            // a "not kept" port survives a moment in which the port file cannot be read
+            server4.IgnoreFields = new() { "PeersListenPort" };
+            File.WriteAllText(portFile4, "51420");
+            File.SetLastWriteTimeUtc(portFile4, now4.AddMinutes(-5));
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 5, "per field: a port TorrServer does not keep is set once");
+            File.WriteAllText(portFile4, "");
+            File.SetLastWriteTimeUtc(portFile4, now4.AddMinutes(-5));
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            File.WriteAllText(portFile4, "51420");
+            File.SetLastWriteTimeUtc(portFile4, now4.AddMinutes(-5));
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 5, "per field: an unreadable port file for a moment does not forget the port TorrServer does not keep");
+            File.WriteAllText(portFile4, "51421");
+            File.SetLastWriteTimeUtc(portFile4, now4.AddMinutes(-5));
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 6, "per field: another port is tried");
+            server4.IgnoreFields.Clear();
+            server4.Current["PeersListenPort"] = 51421L;
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 6, "per field: and nothing once TorrServer has it");
             cfg.ForwardedPortFilePath = "";
 
             // an older TorrServer without DisableDHT / UploadRateLimit: those are not managed and cause no set

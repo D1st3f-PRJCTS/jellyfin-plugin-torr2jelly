@@ -325,11 +325,14 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
                 _logger.LogInformation("This TorrServer has no {Field} setting (an older version?); the plugin does not manage it", field);
             }
         }
-        // A value TorrServer did not keep stays out of the comparison until the plugin wants another value there.
-        foreach (var field in _notKept.Keys.ToList())
+        // A value TorrServer did not keep stays out of the comparison until the plugin wants another value there, or
+        // TorrServer itself shows that value (then a later change by hand is corrected again). A field that is only
+        // missing from the desired state for a moment (an unreadable port file) stays.
+        foreach (var (field, value) in _notKept.ToList())
         {
             var want = desired.FirstOrDefault(p => p.Key == field);
-            if (want.Key == null || !Equals(want.Value, _notKept[field]))
+            if ((want.Key != null && !Equals(want.Value, value)) ||
+                TorrServerSettingsPlan.ValueEquals(rootObj[field], value))
             {
                 _notKept.Remove(field);
             }

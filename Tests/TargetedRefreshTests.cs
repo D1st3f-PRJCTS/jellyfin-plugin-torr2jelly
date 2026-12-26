@@ -60,7 +60,7 @@ public static class TargetedRefreshTests
         var filmStrm = $"{film}/Film (2020).strm";
         (t, u) = Plan(new[] { $"{film}/movie.nfo" }, Array.Empty<string>(), new() { [Movies] = rootMovies }, new() { [film] = new[] { filmStrm } });
         check(t.Count == 1 && t[0].ItemId == rootMovies && t[0].AnchorPath == Movies, "plan: movie.nfo in a folder without an item is refreshed through the library root");
-        check(Same(t[0].Paths, film, filmStrm) && !t[0].Paths.Contains(Movies), "plan: movie.nfo stands for its folder and its .strm files, the root is never listed");
+        check(Same(t[0].Paths, film, filmStrm) && !t[0].Paths.Contains(Movies), "plan: movie.nfo stands for its folder and its .strm files, the root itself is not among the paths");
 
         // A sidecar stands for the .strm it belongs to only.
         var e1 = $"{Alpha}/Season 01/Alpha Show - S01E01.strm";

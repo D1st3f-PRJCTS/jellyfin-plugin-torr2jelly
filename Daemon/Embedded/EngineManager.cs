@@ -619,7 +619,7 @@ public sealed class EngineManager : IHostedService, IDisposable
     {
         var dataDir = _paths.DataDirectory(engine);
         var configFile = _paths.ConfigFile(engine);
-        EnginePaths.WritePrivateFile(configFile, EngineConfigBuilder.Build(engine, _paths).ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        EnginePaths.WritePrivateFile(configFile, EngineConfigBuilder.WithoutNulls(EngineConfigBuilder.Build(engine, _paths)).ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
 
         var detached = engine.KeepRunningAcrossRestarts;
         var psi = BuildStartInfo(binary.Path, engine, detached);

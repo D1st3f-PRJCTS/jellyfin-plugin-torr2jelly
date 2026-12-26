@@ -239,6 +239,28 @@ public class EngineApiClient
         }
     }
 
+    /// <summary>
+    /// The registered domains of the trackers of the engine's private torrents (the real announce hosts, from their
+    /// metadata), as a suggestion for <c>PrivateTrackerHosts</c>. Null: this engine version has no such list.
+    /// </summary>
+    public async Task<JsonObject?> GetPrivateTrackerHostsAsync(string baseUrl, CancellationToken cancellationToken)
+    {
+        using var request = Request(HttpMethod.Get, baseUrl + "/t2j/trackers/private-hosts", authorize: true);
+        using var response = await SendAsync(request, TimeSpan.FromSeconds(15), cancellationToken);
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
+        {
+            return null;
+        }
+
+        var text = await ReadBoundedAsync(response, 1024 * 1024, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new EngineApiException($"The engine refused the tracker list: HTTP {(int)response.StatusCode} {Describe(text)}", response.StatusCode);
+        }
+
+        return TryParse(text) ?? new JsonObject();
+    }
+
     private async Task<JsonObject> ImportCallAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         using var response = await SendAsync(request, ImportTimeout, cancellationToken);

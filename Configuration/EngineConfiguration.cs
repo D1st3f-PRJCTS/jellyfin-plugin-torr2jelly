@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Configuration;
 
@@ -83,6 +84,13 @@ public class EngineConfiguration
     /// </summary>
     public bool Dht { get; set; } = false;
 
+    /// <summary>
+    /// Hosts of the private trackers, separated by commas (a host matches itself and its subdomains). When set, a
+    /// private torrent announces only to trackers on these hosts and skips any other tracker in its .torrent. Empty
+    /// (the default): no such filter.
+    /// </summary>
+    public string PrivateTrackerHosts { get; set; } = string.Empty;
+
     /// <summary>Route all swarm traffic through the stored WireGuard configuration (fail-closed).</summary>
     public bool VpnEnabled { get; set; } = false;
 
@@ -110,7 +118,70 @@ public class EngineConfiguration
         copy.PeerPort = PeerPort is >= 0 and <= 65535 ? PeerPort : 0;
         copy.BinaryPath = (BinaryPath ?? string.Empty).Trim();
         copy.NatPmpGateway = (NatPmpGateway ?? string.Empty).Trim();
+        copy.PrivateTrackerHosts = string.Join(", ", ParseHosts(PrivateTrackerHosts, out _));
         return copy;
+    }
+
+    /// <summary>
+    /// The host names in <paramref name="value"/> (separated by commas, spaces, semicolons or new lines), lower-case,
+    /// each once. A pasted URL counts by its host. Tokens that are no host name are left out and listed in
+    /// <paramref name="invalid"/>.
+    /// </summary>
+    public static List<string> ParseHosts(string? value, out List<string> invalid)
+    {
+        invalid = new List<string>();
+        var hosts = new List<string>();
+        foreach (var raw in (value ?? string.Empty).Split(new[] { ',', ';', ' ', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var token = raw.Trim();
+            var host = token;
+            if (token.Contains("://", StringComparison.Ordinal) && Uri.TryCreate(token, UriKind.Absolute, out var uri))
+            {
+                host = uri.Host;
+            }
+
+            host = host.Trim().TrimEnd('.').ToLowerInvariant();
+            if (IsHostName(host))
+            {
+                if (!hosts.Contains(host))
+                {
+                    hosts.Add(host);
+                }
+            }
+            else
+            {
+                invalid.Add(token);
+            }
+        }
+
+        return hosts;
+    }
+
+    // A DNS name with at least two labels: letters, digits and inner hyphens, each label 1-63 characters.
+    private static bool IsHostName(string host)
+    {
+        if (host.Length is 0 or > 253 || !host.Contains('.'))
+        {
+            return false;
+        }
+
+        foreach (var label in host.Split('.'))
+        {
+            if (label.Length is 0 or > 63 || label[0] == '-' || label[^1] == '-')
+            {
+                return false;
+            }
+
+            foreach (var c in label)
+            {
+                if (!(char.IsAsciiLetterOrDigit(c) || c == '-'))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     public bool IsEmbedded => string.Equals(Mode, ModeEmbedded, StringComparison.OrdinalIgnoreCase);

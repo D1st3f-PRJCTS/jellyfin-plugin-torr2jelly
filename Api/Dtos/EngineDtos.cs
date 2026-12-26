@@ -37,6 +37,9 @@ public class EngineSettingsDto
 
     public bool Dht { get; set; }
 
+    /// <summary>Private tracker hosts, comma-separated; empty: no filter.</summary>
+    public string PrivateTrackerHosts { get; set; } = string.Empty;
+
     public bool VpnEnabled { get; set; }
 
     public bool NatPmp { get; set; }

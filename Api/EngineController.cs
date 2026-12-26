@@ -109,6 +109,7 @@ public class EngineController : ControllerBase
         KeepRunningAcrossRestarts = e.KeepRunningAcrossRestarts,
         BinaryPath = e.BinaryPath,
         Dht = e.Dht,
+        PrivateTrackerHosts = e.PrivateTrackerHosts,
         VpnEnabled = e.VpnEnabled,
         NatPmp = e.NatPmp,
         NatPmpGateway = e.NatPmpGateway
@@ -145,6 +146,12 @@ public class EngineController : ControllerBase
         if (!double.IsFinite(dto.SeedRatio) || dto.SeedRatio < 0 || dto.SeedRatio > 100)
         {
             return "The seeding ratio must be between 0 and 100.";
+        }
+
+        EngineConfiguration.ParseHosts(dto.PrivateTrackerHosts, out var badHosts);
+        if (badHosts.Count > 0)
+        {
+            return "Not a host name: " + string.Join(", ", badHosts.Take(5)) + ". List the private trackers' hosts, separated by commas (for example tracker.example.org).";
         }
 
         if (dto.VpnEnabled && !hasWireGuard)
@@ -197,6 +204,7 @@ public class EngineController : ControllerBase
             engine.KeepRunningAcrossRestarts = dto.KeepRunningAcrossRestarts;
             engine.BinaryPath = dto.BinaryPath ?? string.Empty;
             engine.Dht = dto.Dht;
+            engine.PrivateTrackerHosts = dto.PrivateTrackerHosts ?? string.Empty;
             engine.VpnEnabled = dto.VpnEnabled;
             engine.NatPmp = dto.NatPmp;
             engine.NatPmpGateway = dto.NatPmpGateway ?? string.Empty;
@@ -450,6 +458,34 @@ public class EngineController : ControllerBase
             }
 
             return Accepted(result);
+        }
+        catch (EngineApiException ex)
+        {
+            return StatusCode(PassThroughStatus(ex), new { error = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// A suggestion for the private tracker hosts: the registered domains of the trackers of the engine's private
+    /// torrents. Nothing is saved; the admin checks the list and saves the settings.
+    /// </summary>
+    [HttpGet("PrivateTrackerHosts")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status501NotImplemented)]
+    public async Task<ActionResult> SuggestPrivateTrackerHosts(CancellationToken cancellationToken)
+    {
+        if (!_engine.IsAvailable)
+        {
+            return Conflict(new { error = "The embedded engine is not running." });
+        }
+
+        try
+        {
+            var result = await _api.GetPrivateTrackerHostsAsync(EngineApiClient.BaseUrl(Settings()), cancellationToken);
+            return result == null
+                ? StatusCode(StatusCodes.Status501NotImplemented, new { error = "This engine version cannot list the trackers of its private torrents yet." })
+                : Ok(result);
         }
         catch (EngineApiException ex)
         {

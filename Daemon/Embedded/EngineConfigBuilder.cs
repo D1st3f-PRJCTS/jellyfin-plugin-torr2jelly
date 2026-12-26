@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Linq;
 using System.Text.Json.Nodes;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
 
@@ -17,6 +18,37 @@ public static class EngineConfigBuilder
 
     public static string ListenAddress(EngineConfiguration engine) =>
         "127.0.0.1:" + engine.ApiPort.ToString(CultureInfo.InvariantCulture);
+
+    private static JsonArray? PrivateTrackerHosts(EngineConfiguration e)
+    {
+        var hosts = EngineConfiguration.ParseHosts(e.PrivateTrackerHosts, out _);
+        return hosts.Count == 0 ? null : new JsonArray(hosts.Select(h => (JsonNode?)JsonValue.Create(h)).ToArray());
+    }
+
+    /// <summary>
+    /// A copy without null members, for config.json: there a missing member means "not set", while in a merge-patch
+    /// null is what removes a member the engine has.
+    /// </summary>
+    public static JsonObject WithoutNulls(JsonObject source)
+    {
+        var copy = new JsonObject();
+        foreach (var (key, value) in source)
+        {
+            switch (value)
+            {
+                case null:
+                    continue;
+                case JsonObject child:
+                    copy[key] = WithoutNulls(child);
+                    break;
+                default:
+                    copy[key] = value.DeepClone();
+                    break;
+            }
+        }
+
+        return copy;
+    }
 
     public static JsonObject Build(EngineConfiguration engine, EnginePaths paths)
     {
@@ -49,6 +81,9 @@ public static class EngineConfigBuilder
                 // DHT only for public torrents, and only when the admin wants it: the engine never uses it for a
                 // private torrent (BEP 27). PEX and LSD are left to the engine, which never runs them for private ones.
                 ["dht"] = e.Dht,
+                // Only set when the admin named hosts: an empty list would leave private torrents without any
+                // tracker. Null removes it from the engine's explicit settings (see WithoutNulls for config.json).
+                ["private_tracker_hosts"] = PrivateTrackerHosts(e),
                 ["upload_limit_bytes"] = e.UploadLimitKbps * KiB,
                 ["download_limit_bytes"] = e.DownloadLimitKbps * KiB,
                 ["tunnel"] = tunnel

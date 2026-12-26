@@ -436,6 +436,15 @@
             <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="t2jeDht"><span data-t2je="dht">DHT for public torrents</span></label>
             <div class="fieldDescription checkboxFieldDescription" data-t2je="dhtDesc">Private torrents never use DHT, whatever this says. Off by default: releases from private trackers do not need it. Applied when the engine restarts.</div>
 
+            <div class="inputContainer">
+                <input is="emby-input" type="text" id="t2jePrivateHosts" label="Private tracker hosts (comma-separated)">
+                <div class="fieldDescription" data-t2je="privateHostsDesc">When set, a private torrent announces only to trackers on these domains (a domain also covers its subdomains, e.g. example.org covers bt.example.org). Empty: every tracker of the torrent.</div>
+            </div>
+            <div class="t2j-testRow">
+                <button type="button" is="emby-button" class="raised" id="t2jePrivateHostsBtn"><span data-t2je="privateHostsSuggest">Fill in from the engine's private torrents</span></button>
+                <span class="fieldDescription" id="t2jePrivateHostsResult"></span>
+            </div>
+
             <!-- VPN -->
             <h3 class="sectionTitle" style="font-size:1.05em;margin-top:1em;" data-t2je="vpnTitle">VPN (WireGuard)</h3>
             <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="t2jeVpn"><span data-t2je="vpn">Route all torrent traffic through WireGuard</span></label>
@@ -5288,6 +5297,7 @@
             seedRatio: 'Seed after viewing up to ratio (0 = no seeding)', seedHours: '...or for at most (hours)',
             seedWhileStreaming: 'Seeding limit while a stream plays (KiB/s, 0 = none)', peerPort: 'Peer port (0 = automatic; with VPN and NAT-PMP the VPN assigns it)',
             keepRunning: 'Keep the engine running across Jellyfin restarts', keepRunningDesc: 'Works when Jellyfin restarts itself (Dashboard → Restart, after a plugin update): playback goes on and the plugin picks the engine up again. Does not work when the Docker container or the system service is restarted: those stop every process, the engine included. Off: the engine stops with Jellyfin.',
+            privateHosts: 'Private tracker hosts (comma-separated)', privateHostsDesc: 'When set, a private torrent announces only to trackers on these domains (a domain also covers its subdomains, e.g. example.org covers bt.example.org). Empty: every tracker of the torrent.', privateHostsSuggest: 'Fill in from the engine\'s private torrents', privateHostsFound: '{count} domain(s) from {torrents} private torrent(s); check them and save.', privateHostsNone: 'The engine has no private torrents with trackers yet.',
             dht: 'DHT for public torrents', dhtDesc: 'Private torrents never use DHT, whatever this says. Off by default: releases from private trackers do not need it. Applied when the engine restarts.',
             advanced: 'Advanced', dataDir: 'Data folder', dataDirDesc: 'Engine database and state. Empty:',
             binaryPath: 'Engine binary (development)', binaryDesc: 'Empty: the engine of this release, downloaded from GitHub and checked against the checksum built into the plugin.',
@@ -5326,6 +5336,7 @@
             seedRatio: 'Сідувати після перегляду до ратіо (0 = не сідувати)', seedHours: '...або не довше (годин)',
             seedWhileStreaming: 'Ліміт сідування під час перегляду (КіБ/с, 0 = без)', peerPort: 'Порт для пірів (0 = автоматично; з VPN і NAT-PMP його призначає VPN)',
             keepRunning: 'Не зупиняти двигун при перезапуску Jellyfin', keepRunningDesc: 'Працює, коли Jellyfin перезапускається сам (Панель → Перезапуск, після оновлення плагіна): перегляд триває, плагін знову підхоплює двигун. Не працює при перезапуску контейнера Docker чи системної служби: вони зупиняють усі процеси, і двигун теж. Вимкнено: двигун зупиняється разом із Jellyfin.',
+            privateHosts: 'Хости приватних трекерів (через кому)', privateHostsDesc: 'Якщо задано, приватний торент анонсує лише на трекери цих доменів (домен охоплює й піддомени: example.org охоплює bt.example.org). Порожньо — на всі трекери торента.', privateHostsSuggest: 'Підставити з приватних торентів двигуна', privateHostsFound: 'Доменів: {count} з приватних торентів: {torrents}. Перевірте й збережіть.', privateHostsNone: 'У двигуні ще немає приватних торентів із трекерами.',
             dht: 'DHT для публічних торентів', dhtDesc: 'Приватні торенти DHT не використовують ніколи, хоч би що тут стояло. За замовчуванням вимкнено: релізам із приватних трекерів він не потрібен. Застосовується після перезапуску двигуна.',
             advanced: 'Додатково', dataDir: 'Тека даних', dataDirDesc: 'База і стан двигуна. Порожньо:',
             binaryPath: 'Бінарник двигуна (для розробки)', binaryDesc: 'Порожньо: двигун цього релізу, завантажений з GitHub і перевірений за контрольною сумою, вшитою в плагін.',
@@ -5405,7 +5416,7 @@
         setLabel('t2jeMinFree', tr.minFree); setLabel('t2jeUpload', tr.upload); setLabel('t2jeDownload', tr.download);
         setLabel('t2jeSeedRatio', tr.seedRatio); setLabel('t2jeSeedHours', tr.seedHours); setLabel('t2jeSeedWhileStreaming', tr.seedWhileStreaming);
         setLabel('t2jePeerPort', tr.peerPort); setLabel('t2jeDataDir', tr.dataDir); setLabel('t2jeBinaryPath', tr.binaryPath);
-        setLabel('t2jeNatPmpGateway', tr.natPmpGateway); setLabel('t2jeImportPath', tr.importPathLabel); setLabel('t2jeCachePath', tr.cachePath);
+        setLabel('t2jeNatPmpGateway', tr.natPmpGateway); setLabel('t2jePrivateHosts', tr.privateHosts); setLabel('t2jeImportPath', tr.importPathLabel); setLabel('t2jeCachePath', tr.cachePath);
         appliedLang = lang();
         if (lastStatus) { renderStatus(lastStatus, false); }
     }
@@ -5436,6 +5447,7 @@
         q('t2jeKeepRunning').checked = !!s.KeepRunningAcrossRestarts;
         q('t2jeBinaryPath').value = s.BinaryPath || '';
         q('t2jeDht').checked = !!s.Dht;
+        q('t2jePrivateHosts').value = s.PrivateTrackerHosts || '';
         q('t2jeVpn').checked = !!s.VpnEnabled;
         q('t2jeNatPmp').checked = !!s.NatPmp;
         q('t2jeNatPmpGateway').value = s.NatPmpGateway || '';
@@ -5459,6 +5471,7 @@
             KeepRunningAcrossRestarts: q('t2jeKeepRunning').checked,
             BinaryPath: q('t2jeBinaryPath').value.trim(),
             Dht: q('t2jeDht').checked,
+            PrivateTrackerHosts: q('t2jePrivateHosts').value.trim(),
             VpnEnabled: q('t2jeVpn').checked,
             NatPmp: q('t2jeNatPmp').checked,
             NatPmpGateway: q('t2jeNatPmpGateway').value.trim()
@@ -5622,6 +5635,20 @@
                 }
                 if (window.t2jCheckStatus) { try { window.t2jCheckStatus(); } catch (e) { } }
                 await refresh(true);
+            });
+        });
+
+        q('t2jePrivateHostsBtn').addEventListener('click', function () {
+            busy(q('t2jePrivateHostsBtn'), async function () {
+                var tr = t();
+                q('t2jePrivateHostsResult').textContent = tr.working;
+                var r = await call('GET', 'PrivateTrackerHosts');
+                if (!r.ok || !r.data) { q('t2jePrivateHostsResult').textContent = errorOf(r); return; }
+                var hosts = (r.data.hosts || []).map(function (h) { return h && h.host; }).filter(function (h) { return !!h; });
+                if (hosts.length === 0) { q('t2jePrivateHostsResult').textContent = tr.privateHostsNone; return; }
+                // Only shown in the field: the admin checks the list and saves the settings.
+                q('t2jePrivateHosts').value = hosts.join(', ');
+                q('t2jePrivateHostsResult').textContent = fmt(tr.privateHostsFound, { count: hosts.length, torrents: r.data.private_torrents || 0 });
             });
         });
 

@@ -350,6 +350,10 @@ public partial class StrmEngine
 
         using var tx = BeginTransaction("sync " + hash);
         var before = _manifest.TryGet(hash, out var saved) ? saved : null;
+
+        // "Change category" lays the torrent out again under new paths: what every user had on its files goes to their
+        // new items (see WatchedStateGuard.CarryOver). Read before anything moves; remembered with the new paths once done.
+        var carried = relayout && before != null && _watchedGuard != null ? _watchedGuard.ReadForMove(before.AllFiles().Select(p => (p, p))) : null;
         try
         {
             // A torrent whose files are on disk but that the manifest does not know (yet) is recorded where it is.
@@ -374,12 +378,14 @@ public partial class StrmEngine
                 if (outcome != null)
                 {
                     Complete(tx, managedRoots);
+                    RememberMovedFiles(carried, hash, before);
                     return outcome;
                 }
             }
 
             var placed = await PlaceNewAsync(entry, torrent, hash, category, customTitle, posterFile, tmdbId, imdbId, forceCategory, roots, managedRoots, snapshot, relayout, addedBy, result, tx, ct);
             Complete(tx, managedRoots);
+            RememberMovedFiles(carried, hash, before);
             return placed;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -397,6 +403,27 @@ public partial class StrmEngine
             result.ErrorMessage = "Failed to write STRM files; see the Jellyfin log for details.";
             return result;
         }
+    }
+
+    // After a committed relayout: each file whose path the manifest now records elsewhere (same torrent file id) gets
+    // what its old item had; a file that stayed where it was gets nothing.
+    private void RememberMovedFiles(WatchedStateGuard.CarryBatch? carried, string hash, ManifestEntry? before)
+    {
+        if (carried == null || carried.Count == 0 || before == null || !_manifest.TryGet(hash, out var after))
+        {
+            return;
+        }
+
+        var moved = new Dictionary<string, string>(PathComparer);
+        foreach (var (key, recorded) in before.Files)
+        {
+            if (after.Files.TryGetValue(key, out var now))
+            {
+                moved[Path.GetFullPath(before.ResolveFile(recorded))] = after.ResolveFile(now);
+            }
+        }
+
+        _watchedGuard!.Remember(carried.MovedTo(old => moved.TryGetValue(old, out var to) ? to : null));
     }
 
     /// <summary>

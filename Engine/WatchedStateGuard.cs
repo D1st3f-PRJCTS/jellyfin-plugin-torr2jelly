@@ -125,6 +125,9 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
     {
         public string? Path { get; set; }
 
+        /// <summary>Where the file was read (its path before the move).</summary>
+        public string? From { get; set; }
+
         public Guid? ItemId { get; set; }
 
         public DateTime AddedAt { get; set; }
@@ -435,7 +438,7 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
                     continue;
                 }
 
-                batch.Entries.Add(new CarryEntry { Path = Normalize(to), AddedAt = now, Users = carried });
+                batch.Entries.Add(new CarryEntry { Path = Normalize(to), From = Normalize(from), AddedAt = now, Users = carried });
             }
         }
         catch (Exception ex)
@@ -502,6 +505,29 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
 
         /// <summary>How many of the files had anything to carry.</summary>
         public int Count => Entries.Count;
+
+        /// <summary>
+        /// The same data for files whose new paths are only known after the move (a relayout): each file goes to
+        /// <paramref name="newPathOf"/> of the path it was read from. A file without a new path, or with the same one, is
+        /// dropped.
+        /// </summary>
+        public CarryBatch MovedTo(Func<string, string?> newPathOf)
+        {
+            ArgumentNullException.ThrowIfNull(newPathOf);
+            var moved = new CarryBatch();
+            foreach (var entry in Entries)
+            {
+                var to = entry.From == null ? null : newPathOf(entry.From);
+                if (string.IsNullOrWhiteSpace(to) || string.Equals(Normalize(to), entry.From, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                moved.Entries.Add(new CarryEntry { From = entry.From, Path = Normalize(to), AddedAt = entry.AddedAt, Users = entry.Users });
+            }
+
+            return moved;
+        }
     }
 
     // A file the plugin has just added of its own at a path waiting for carried data is another file: it gets nothing.

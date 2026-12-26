@@ -1086,6 +1086,38 @@ public static class LibraryReviewTests
         failGuard.Process();
         check(phiDone.Refused != null && !File.Exists(Path.Combine(dir, "failing", "watched-carry.json")) && !Data("alice", later.Id).Played,
             "carry: a merge that is taken back remembers nothing");
+
+        // "Change category" (relayout) moves a torrent's files too: their new items get what the old ones had.
+        using var moving = new GoldenFixture(Write(new
+        {
+            categories = new[] { new { name = "Movies", folder = "movies", type = "movie" }, new { name = "Kids", folder = "kids", type = "movie" } },
+            streamBase = Base,
+            layout = new object[] { new { p = "movies/Gamma (2010)/Gamma (2010).strm", h = H('7'), i = 1 } },
+            alternateStreams = new Dictionary<string, object>(),
+            torrents = new[] { T(H('7'), "Gamma (2010) 1080p", "Movies", "Gamma.2010.1080p.mkv") }
+        }));
+        var moveState = Path.Combine(dir, "relayout", "watched-guard.json");
+        var moveGuard = new WatchedStateGuard(library, userData, users, NullLogger<WatchedStateGuard>.Instance) { StatePath = moveState, Clock = () => now };
+        var moveEngine = moving.NewEngine(moveGuard);
+        await moveEngine.FullSyncAsync(moving.Torrents);
+        var oldFilm = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Path = Path.Combine(moving.Media, "movies", "Gamma (2010)", "Gamma (2010).strm") };
+        items[oldFilm.Path] = oldFilm;
+        Data("alice", oldFilm.Id).Played = true;
+        Data("bob", oldFilm.Id).IsFavorite = true;
+
+        var same = await moveEngine.SyncTorrentAsync(moving.Torrents[0], "Movies", customTitle: "Gamma (2010)", forceCategory: true, manualIntake: true, relayout: true);
+        check(same.Success && !File.Exists(Path.Combine(dir, "relayout", "watched-carry.json")), "carry: a relayout that lands where the files were remembers nothing");
+
+        var relaid = await moveEngine.SyncTorrentAsync(moving.Torrents[0], "Kids", forceCategory: true, manualIntake: true, relayout: true);
+        var newFilmPath = moveEngine.GetManifestEntry(H('7'))!.AllFiles().Single();
+        var newFilm = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Path = newFilmPath };
+        items.Remove(oldFilm.Path);
+        items[newFilmPath] = newFilm;
+        moveGuard.Enqueue(newFilm);
+        now = now.AddSeconds(61);
+        moveGuard.Process();
+        check(relaid.Success && newFilmPath.StartsWith(Path.Combine(moving.Media, "kids"), StringComparison.Ordinal) && Data("alice", newFilm.Id).Played && Data("bob", newFilm.Id).IsFavorite,
+            "carry: a torrent moved to another category gives its new items the watched state they had");
     }
 
     private static object? Saved(List<string> saved, string user)

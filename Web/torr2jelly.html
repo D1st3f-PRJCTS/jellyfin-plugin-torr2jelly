@@ -3,6 +3,10 @@
 /* Layout glue only (flex, gaps, widths, visibility). Everything visual comes from Jellyfin's own classes and
    theme variables; the few colors below are theme variables with a fallback. */
 #torr2jellyPage .hidden { display: none !important; }
+/* Jellyfin gives a checkbox label a fixed height: a long label that wraps (narrow screens) would overflow onto the text
+   around it. Let it grow instead. */
+#torr2jellyPage .emby-checkbox-label { height: auto; min-height: 1.8em; }
+#torr2jellyPage .emby-checkbox-label .checkboxLabel { padding: .25em 0; }
 /* emby-textarea is not registered on a cold dashboard load, so its stylesheet is missing: give the textareas the same
    look as the native text input (same theme variables) */
 #torr2jellyPage .textareaLabel { display: block; margin: 0 0 .35em; font-size: .9em; color: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7)); }

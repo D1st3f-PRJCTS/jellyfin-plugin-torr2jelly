@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text;
@@ -178,14 +179,20 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
     }
 
     // TorrServer's "/settings set" drops every torrent and restarts its client, which cuts off every running
-    // playback. So it is only sent when a managed value really differs. A set that did not reach TorrServer (an
-    // exception, a timeout, an HTTP error) is tried again at most once per StuckRetryAfter. A set that reached it but
-    // whose values it does not keep (a value it normalises or moves, like a ".tsc" folder inside the cache path) is
-    // not sent again at all until the plugin's desired values change or Jellyfin restarts: every attempt would cut
-    // off all playback again for nothing.
+    // playback. So it is only sent when a managed value really differs. A set that did not reach TorrServer is tried
+    // again at most once per StuckRetryAfter. A value that TorrServer does not keep after a set reached it (one it
+    // normalises or moves, like a ".tsc" folder inside the cache path) is remembered per field and no longer counts
+    // as a difference until the plugin wants another value for that field (or Jellyfin restarts): every attempt
+    // would cut off all playback again for nothing, whatever else in the desired state changes meanwhile.
     private string? _stuckFingerprint;
-    private DateTime _stuckUntilUtc;          // DateTime.MaxValue: the set reached TorrServer
-    private bool _notKeptLogged;
+    private DateTime _stuckUntilUtc;
+
+    // The values of the last set that reached TorrServer, until a cycle finds no difference. A field of it that
+    // TorrServer reports otherwise later (no read-back answer, or a change it made on its own) is not kept.
+    private Dictionary<string, object>? _lastDelivered;
+
+    // Field -> the desired value TorrServer did not keep.
+    private readonly Dictionary<string, object> _notKept = new(StringComparer.Ordinal);
 
     // Fields the connected TorrServer has no setting for; each is logged once.
     private readonly HashSet<string> _unsupportedLogged = new(StringComparer.Ordinal);
@@ -243,12 +250,25 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         => portFileFresh && targetPort.HasValue &&
            !TorrServerSettingsPlan.ValueEquals(current["PeersListenPort"], (long)targetPort.Value);
 
-    private void LogNotKept(IEnumerable<string> fields)
+    private void MarkNotKept(IReadOnlyCollection<string> fields, IReadOnlyList<KeyValuePair<string, object>> desired)
     {
-        _notKeptLogged = true;
-        _logger.LogWarning(
-            "TorrServer did not keep {Fields} after the settings were applied; they will not be applied again until the plugin's TorrServer settings change or Jellyfin restarts",
-            string.Join(", ", fields));
+        var added = new List<string>();
+        foreach (var field in fields)
+        {
+            var value = desired.FirstOrDefault(p => p.Key == field);
+            if (value.Key != null && !_notKept.ContainsKey(field))
+            {
+                _notKept[field] = value.Value;
+                added.Add(field);
+            }
+        }
+
+        if (added.Count > 0)
+        {
+            _logger.LogWarning(
+                "TorrServer did not keep {Fields} after the settings were applied; the plugin will not apply these values again until its setting for them changes or Jellyfin restarts",
+                string.Join(", ", added));
+        }
     }
 
     private void LogNoRetryBefore(DateTime untilUtc)
@@ -288,44 +308,50 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
                 _logger.LogInformation("This TorrServer has no {Field} setting (an older version?); the plugin does not manage it", field);
             }
         }
-        var mismatched = TorrServerSettingsPlan.Mismatched(rootObj, desired);
+        // A value TorrServer did not keep stays out of the comparison until the plugin wants another value there.
+        foreach (var field in _notKept.Keys.ToList())
+        {
+            var want = desired.FirstOrDefault(p => p.Key == field);
+            if (want.Key == null || !Equals(want.Value, _notKept[field]))
+            {
+                _notKept.Remove(field);
+            }
+        }
+
+        var raw = TorrServerSettingsPlan.Mismatched(rootObj, desired);
+        if (_lastDelivered != null)
+        {
+            // TorrServer reports a field of the last delivered set otherwise now: it did not keep that value.
+            MarkNotKept(raw.Where(k => _lastDelivered.TryGetValue(k, out var sent) &&
+                                       desired.Any(p => p.Key == k && Equals(p.Value, sent))).ToList(), desired);
+        }
+
+        var mismatched = raw.Where(k => !_notKept.ContainsKey(k)).ToList();
         if (mismatched.Count == 0)
         {
             _stuckFingerprint = null;
+            _lastDelivered = null;
             return;
         }
 
-        var fingerprint = TorrServerSettingsPlan.Fingerprint(desired);
-        if (string.Equals(fingerprint, _stuckFingerprint, StringComparison.Ordinal))
+        // What is set: every managed value except those TorrServer does not keep (it keeps its own there).
+        var effective = desired.Where(p => !_notKept.ContainsKey(p.Key)).ToList();
+        var fingerprint = TorrServerSettingsPlan.Fingerprint(effective);
+        if (string.Equals(fingerprint, _stuckFingerprint, StringComparison.Ordinal) && now < _stuckUntilUtc)
         {
-            if (_stuckUntilUtc == DateTime.MaxValue)
-            {
-                // The set reached TorrServer and it still reports other values: it does not keep them.
-                if (!_notKeptLogged)
-                {
-                    LogNotKept(mismatched);
-                }
-
-                return;
-            }
-
-            if (now < _stuckUntilUtc)
-            {
-                return;
-            }
+            return;
         }
 
-        // Recorded before sending: a set that throws or times out must not be retried every cycle either. It is
-        // cleared only when TorrServer reports the managed values (the "no mismatch" branch above).
+        // Recorded before sending: a set that does not reach TorrServer is not retried every cycle either. It is
+        // cleared when the set reaches TorrServer or a cycle finds no difference.
         _stuckFingerprint = fingerprint;
         _stuckUntilUtc = now + StuckRetryAfter;
-        _notKeptLogged = false;
 
         _logger.LogInformation(
             "TorrServer settings differ from the managed values ({Fields}); applying them (TorrServer restarts its torrents)",
             TorrServerSettingsPlan.Describe(rootObj, desired, mismatched));
 
-        foreach (var (key, value) in desired)
+        foreach (var (key, value) in effective)
         {
             rootObj[key] = TorrServerSettingsPlan.ToNode(value);
         }
@@ -351,18 +377,20 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
                 return;
             }
 
-            // The set reached TorrServer (it has dropped its torrents): it is not sent again for this state.
-            _stuckUntilUtc = DateTime.MaxValue;
+            // The set reached TorrServer (it has dropped its torrents). What it does not keep is found by the
+            // read-back, or by the next cycle when the read-back gets no answer (TorrServer restarting its client).
+            _stuckFingerprint = null;
+            _lastDelivered = effective.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
 
             var after = await ReadServerSettingsAsync(effectiveUrl, cancellationToken);
-            // No answer right after the set (TorrServer may be restarting its client): the next cycle tells.
-            still = after == null ? null : TorrServerSettingsPlan.Mismatched(after, desired);
+            still = after == null ? null : TorrServerSettingsPlan.Mismatched(after, effective);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Applying the TorrServer settings failed");
-            if (_stuckUntilUtc != DateTime.MaxValue)
+            if (_stuckFingerprint != null)
             {
+                // The set did not reach TorrServer.
                 LogNoRetryBefore(_stuckUntilUtc);
             }
 
@@ -371,7 +399,7 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
 
         if (still is { Count: > 0 })
         {
-            LogNotKept(still);
+            MarkNotKept(still, effective);
             return;
         }
 

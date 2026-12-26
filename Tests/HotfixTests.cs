@@ -317,6 +317,9 @@ public static partial class HotfixTests
         public JsonObject Current = new();
         public int Sets, Gets;
         public bool IgnoreSet, ThrowOnSet, ErrorOnSet, FailGetAfterSet;
+        // Fields a set does not change (TorrServer does not keep them).
+        public HashSet<string> IgnoreFields = new();
+        public JsonObject? LastSet;
         private bool failNextGet;
         // Runs on the first "get" after a set: a change TorrServer makes on its own after its read-back.
         public Action<JsonObject>? AfterSet;
@@ -338,10 +341,20 @@ public static partial class HotfixTests
                 return answer;
             }
             Sets++;
+            LastSet = (JsonObject)doc["sets"]!.DeepClone();
             if (ThrowOnSet) throw new HttpRequestException("connection reset");
             if (ErrorOnSet) return new(HttpStatusCode.InternalServerError);
             failNextGet = FailGetAfterSet;
-            if (!IgnoreSet) Current = (JsonObject)doc["sets"]!.DeepClone();
+            if (!IgnoreSet)
+            {
+                var next = (JsonObject)doc["sets"]!.DeepClone();
+                foreach (var field in IgnoreFields)
+                {
+                    if (Current.ContainsKey(field)) next[field] = Current[field]!.DeepClone(); else next.Remove(field);
+                }
+
+                Current = next;
+            }
             pendingAfterSet = AfterSet;
             return new(HttpStatusCode.OK) { Content = new StringContent("{}") };
         }
@@ -582,6 +595,52 @@ public static partial class HotfixTests
             now2 = now2.AddMinutes(61);
             await mgr2.EnsureCacheSettingsSyncedAsync();
             check(server2.Sets == 12 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4200L), "not delivered: the hourly retry gets through once TorrServer accepts it");
+            cfg.ForwardedPortFilePath = "";
+
+            // ---- 1.2.4.2: a value TorrServer does not keep is remembered per field: a flickering port file or a new
+            // port does not resend it
+            var portDir4 = Path.Combine(root, "port4");
+            Directory.CreateDirectory(portDir4);
+            var portFile4 = Path.Combine(portDir4, "forwarded_port");
+            var now4 = new DateTime(2030, 2, 1, 12, 0, 0, DateTimeKind.Utc);
+            var server4 = new SettingsServer { IgnoreFields = new() { "DisableDHT" } };
+            var mgr4 = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, server4, paths) { Clock = () => now4 };
+            cfg.ForwardedPortFilePath = portFile4; cfg.DisableDht = true; cfg.UploadRateLimitKbps = 5120;
+            File.WriteAllText(portFile4, "51413");
+            File.SetLastWriteTimeUtc(portFile4, now4.AddMinutes(-5));
+            server4.Current = Obj(Full(cfg, 51413)); server4.Current["TorrentsSavePath"] = "/server/own/path"; server4.Current["DisableDHT"] = false;
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 1 && Equals((bool?)server4.Current["DisableDHT"], false), "per field: DisableDHT is set once and TorrServer does not keep it");
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 1, "per field: not sent again");
+            File.WriteAllText(portFile4, ""); // the VPN script truncates the file with '>' before writing it
+            File.SetLastWriteTimeUtc(portFile4, now4.AddMinutes(-5));
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            File.WriteAllText(portFile4, "51413");
+            File.SetLastWriteTimeUtc(portFile4, now4.AddMinutes(-5));
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 1, "per field: a port file that is empty for a moment does not resend the value TorrServer does not keep");
+            server4.Current["PeersListenPort"] = 51414L; // the VPN script set a new port itself
+            File.WriteAllText(portFile4, "51414");
+            File.SetLastWriteTimeUtc(portFile4, now4.AddMinutes(-5));
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 1, "per field: a new port the VPN script already set causes no set");
+            File.WriteAllText(portFile4, "51415");
+            File.SetLastWriteTimeUtc(portFile4, now4.AddMinutes(-5));
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 2 && TorrServerSettingsPlan.ValueEquals(server4.Current["PeersListenPort"], 51415L), "per field: a port only the plugin knows is set");
+            var lastSet = server4.LastSet!;
+            check(Equals((bool?)lastSet["DisableDHT"], false), "per field: that set leaves TorrServer's own DisableDHT as it is");
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 2, "per field: and nothing more");
+            cfg.DisableDht = false;
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 2, "per field: wanting TorrServer's own value is no difference");
+            cfg.DisableDht = true;
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 3, "per field: wanting the value again after another value tries once more");
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 3, "per field: and stops again");
             cfg.ForwardedPortFilePath = "";
 
             // an older TorrServer without DisableDHT / UploadRateLimit: those are not managed and cause no set

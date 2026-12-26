@@ -40,6 +40,7 @@ public sealed class StaleFixture : HttpMessageHandler, IHttpClientFactory, IDisp
     public ReleaseOrigins Origins;
     public TorrentGrabMemory Grabs;
     public StaleReleaseService Service;
+    public WatchedStateGuard? Guard;
     public IApplicationPaths Paths;
     public string SeriesDir, MoviesRoot;
     public int Downloads, Uploads, Probes, ProbeHookCalls;
@@ -107,7 +108,7 @@ public sealed class StaleFixture : HttpMessageHandler, IHttpClientFactory, IDisp
         Service = NewService();
     }
 
-    public StaleReleaseService NewService() => new(Engine, Search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), _lib, Paths, NullLogger<StaleReleaseService>.Instance, Origins, Grabs)
+    public StaleReleaseService NewService() => new(Engine, Search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), _lib, Paths, NullLogger<StaleReleaseService>.Instance, Origins, Grabs, Guard)
     {
         SearchDelay = TimeSpan.Zero,
         PollDelay = TimeSpan.FromMilliseconds(1),
@@ -239,6 +240,9 @@ public sealed class StaleFixture : HttpMessageHandler, IHttpClientFactory, IDisp
 
     public string OfferSeries(string seed, string title, int season, int from, int to, string? page, long listedSize, bool withHash = false, int seeders = 5, DateTime? published = null, string indexer = "Example")
         => Offer(SeriesBytes(seed, (season, from, to)), title, page, listedSize, withHash, true, seeders, published, indexer, null, null, SeriesTvdb);
+
+    public string OfferSeriesParts(string seed, string title, string? page, long listedSize, DateTime? published, params (int Season, int From, int To)[] parts)
+        => Offer(SeriesBytes(seed, parts), title, page, listedSize, false, true, 5, published, "Example", null, null, SeriesTvdb);
 
     /// <summary>A release of some other title on the same indexer (the answer then shows the indexer is answering).</summary>
     public void OfferFiller(string page, string indexer = "Example")

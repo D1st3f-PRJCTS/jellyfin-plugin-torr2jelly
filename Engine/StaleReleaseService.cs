@@ -347,6 +347,7 @@ public sealed class StaleReleaseService
             _origins.Prune(h => live.ContainsKey(h));
 
             var playing = Playing();
+            await RemoveReplacedAsync(live, playing, ct);
             await ProbeAsync(targets, playing, only, report, now, ct);
 
             List<List<(StaleEntryDto Entry, Target Target)>> groups;
@@ -785,7 +786,7 @@ public sealed class StaleReleaseService
                 continue;
             }
 
-            if (playing.Contains(entry.Hash))
+            if (playing.Contains(entry.Hash) || StartedPlaying(entry.Hash))
             {
                 lock (_stateLock)
                 {
@@ -1301,6 +1302,12 @@ public sealed class StaleReleaseService
         }
 
         var hash = TorrentHash.Normalize(metadata.Hash);
+        if (StartedPlaying(target.Hash))
+        {
+            await RemoveIfUnreferencedAsync(hash, ct);
+            return Postpone(release, outcome);
+        }
+
         if (candidate.InPlace)
         {
             // In place: the old .strm plays the new torrent (same item, same watched state).
@@ -1338,7 +1345,7 @@ public sealed class StaleReleaseService
                 return false;
             }
 
-            await RemoveIfUnreferencedAsync(target.Hash, ct);
+            await RemoveOldTorrentAsync(target.Hash, ct);
             outcome.Kind = OutcomeKind.Replaced;
         }
         else
@@ -1384,6 +1391,45 @@ public sealed class StaleReleaseService
         outcome.Recorder.Reject(release, "same_torrent", "сторінка досі роздає цей самий торент");
         outcome.SameTorrentSeen = true;
         return false;
+    }
+
+    // Whether a torrent is being played right now (asked again at the moment it matters, not from the run's start).
+    private bool StartedPlaying(string hash) => Playing().Contains(TorrentHash.Normalize(hash));
+
+    // The replacement waits: something started playing the stale torrent while its replacement was being fetched.
+    private static bool Postpone(TorrentSearchResult release, Outcome outcome)
+    {
+        outcome.Recorder.Reject(release, "playing", "стара роздача зараз відтворюється");
+        outcome.Transient = true;
+        outcome.Reason = "стара роздача зараз відтворюється — замінимо пізніше";
+        outcome.Stop = true;
+        return false;
+    }
+
+    // The replaced torrent leaves the engine once nothing plays it; while it is being played it stays, and a later run
+    // removes it (see RemoveReplacedAsync).
+    private async Task RemoveOldTorrentAsync(string hash, CancellationToken ct)
+    {
+        if (!StartedPlaying(hash))
+        {
+            await RemoveIfUnreferencedAsync(hash, ct);
+        }
+    }
+
+    /// <summary>Old torrents a replacement left in the engine because they were being played: removed now, when unused.</summary>
+    private async Task RemoveReplacedAsync(IReadOnlyDictionary<string, TorrTorrent> live, IReadOnlySet<string> playing, CancellationToken ct)
+    {
+        List<string> leftovers;
+        lock (_stateLock)
+        {
+            leftovers = LoadState().Items.Where(i => i.State == "replaced" && i.NewHash != null && live.ContainsKey(i.Hash) && !playing.Contains(i.Hash))
+                .Select(i => i.Hash).ToList();
+        }
+
+        foreach (var hash in leftovers)
+        {
+            await RemoveIfUnreferencedAsync(hash, ct);
+        }
     }
 
     // The refusals of ReplaceMovieStreamAsync that may pass on a later try (recovery of an interrupted write, a write error).
@@ -1523,6 +1569,12 @@ public sealed class StaleReleaseService
             return false;
         }
 
+        if (StartedPlaying(target.Hash))
+        {
+            await RemoveIfUnreferencedAsync(hash, ct);
+            return Postpone(release, outcome);
+        }
+
         SeriesTorrentResultDto added;
         if (torrent.GetEffectiveFiles().Count == 0)
         {
@@ -1566,7 +1618,7 @@ public sealed class StaleReleaseService
 
         if (candidate.InPlace)
         {
-            await RemoveIfUnreferencedAsync(target.Hash, ct);
+            await RemoveOldTorrentAsync(target.Hash, ct);
         }
 
         recorder.Pick(release);
@@ -1724,6 +1776,12 @@ public sealed class StaleReleaseService
             else
             {
                 moves.AddRange(target.Files.Select(f => (f, newFiles[0])));
+            }
+
+            // Looked at again right before anything goes: playback may have started since the run began.
+            if (StartedPlaying(entry.Hash) || StartedPlaying(entry.NewHash!))
+            {
+                continue;
             }
 
             _guard?.CarryOver(moves);

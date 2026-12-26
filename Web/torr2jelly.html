@@ -28,6 +28,10 @@
 /* Tabs */
 #torr2jellyPage .t2j-tabs { display: flex; overflow-x: auto; scrollbar-width: none; margin: 0 0 1em; }
 #torr2jellyPage .t2j-tabs .emby-tab-button { flex: none; }
+/* On a narrow screen the tab row scrolls: its edge fades out where more tabs are hidden */
+#torr2jellyPage .t2j-tabs.is-more-right { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 3.5em), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 3.5em), transparent); }
+#torr2jellyPage .t2j-tabs.is-more-left { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 3.5em), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 3.5em), transparent); }
+#torr2jellyPage .t2j-tabs.is-more-left.is-more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 3.5em, #000 calc(100% - 3.5em), transparent); mask-image: linear-gradient(to right, transparent, #000 3.5em, #000 calc(100% - 3.5em), transparent); }
 
 /* Section header rows and toolbars */
 #torr2jellyPage .t2j-sectionHeader { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5em 1em; margin-bottom: .5em; }
@@ -1905,6 +1909,7 @@
         }
         if (window.t2jState.overviewData) t2jStatusRender(page, window.t2jState.overviewData);
         t2jUiApply(page);
+        t2jTabEdges(page);
     }
     window.t2jApplyTranslations = applyTranslations;
 
@@ -5366,6 +5371,7 @@
             }
         }
 
+        t2jTabEdges(page);
         var contents = page.querySelectorAll('.t2j-tab-content');
         for (var j = 0; j < contents.length; j++) {
             contents[j].classList.add('hidden');
@@ -5399,6 +5405,16 @@
         }
     };
 
+    // Marks the edges of the tab row behind which more tabs are hidden (narrow screens).
+    function t2jTabEdges(page) {
+        var row = page && page.querySelector('.t2j-tabs');
+        if (!row) return;
+        var left = row.scrollLeft > 1;
+        var right = row.scrollLeft + row.clientWidth < row.scrollWidth - 1;
+        row.classList.toggle('is-more-left', left);
+        row.classList.toggle('is-more-right', right);
+    }
+
     // The three ways to add on the Add tab.
     window.t2jSwitchAddMode = function (mode) {
         var page = getPage();
@@ -5424,6 +5440,12 @@
         view.querySelectorAll('.t2j-nav-btn').forEach(function (btn) {
             btn.addEventListener('click', function () { window.t2jSwitchTab(btn.getAttribute('data-tab')); });
         });
+        var tabRow = q('.t2j-tabs');
+        if (tabRow) {
+            tabRow.addEventListener('scroll', function () { t2jTabEdges(view); }, { passive: true });
+            window.addEventListener('resize', function () { t2jTabEdges(getPage()); });
+            setTimeout(function () { t2jTabEdges(view); }, 0);
+        }
         view.querySelectorAll('.t2j-seg-btn[data-addmode]').forEach(function (btn) {
             btn.addEventListener('click', function () { window.t2jSwitchAddMode(btn.getAttribute('data-addmode')); });
         });

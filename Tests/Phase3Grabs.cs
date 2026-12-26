@@ -21,6 +21,7 @@ public static partial class Phase3Tests
         await RefreshTests(check);
         await BudgetTests(check);
         await ResetTests(check);
+        await FetchFailureTests(check);
     }
 
 
@@ -489,6 +490,49 @@ public static partial class Phase3Tests
             var method = typeof(UkrUpgradeController).GetMethod("Reset")!;
             var post = method.GetCustomAttribute<HttpPostAttribute>();
             check(post != null && post.Template == "Reset" && typeof(UkrUpgradeController).GetCustomAttribute<AuthorizeAttribute>()?.Policy == "RequiresElevation" && method.GetCustomAttribute<AllowAnonymousAttribute>() == null, "reset/api: POST UkrUpgrade/Reset, under the administrators' policy");
+        }
+    }
+
+    // ---------------------------------------------------------------- a failed .torrent download
+    private static async Task FetchFailureTests(Action<bool, string> check)
+    {
+        // Ukrainian-audio upgrade
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 1080p", 2, 1, 2);
+            var grabs = Memory(f);
+            var svc = f.NewUpgrade(grabs: grabs);
+            svc.ListLibrary = () => new[] { SeriesEntry(f.SeriesDir) };
+            svc.NoteAddedWithoutUkrainian(StrmPaths(f), "Show S02E01-02 1080p");
+            f.Offer("N", "Show S02E01-02 1080p UKR", 2, 1, 2, withHash: false);
+            f.DownloadFails = true;
+            var uploads = f.Uploads;
+            await svc.RunAsync(true, default);
+            var entry = svc.Status().Single();
+            check(entry.Candidates.Single().Rejection == "metadata_unavailable", "fetch/upgrade: a failed download is metadata_unavailable, not a release without a torrent");
+            check(entry.State == "waiting" && entry.NextCheckUtc == f.Now.AddHours(1) && entry.AddedHash == null && f.Uploads == uploads, "fetch/upgrade: waiting, retried in an hour, nothing added");
+            check(!File.Exists(Path.Combine(f.AppPaths.DataPath, "torr2jelly-grabs.json")) || grabs.Recall(new TorrentSearchResult { Title = "Show S02E01-02 1080p UKR", Indexer = "Test", Size = 1000 }) == null, "fetch/upgrade: nothing is remembered about the release");
+            f.DownloadFails = false;
+            f.Now = f.Now.AddHours(1);
+            await svc.RunAsync(true, default);
+            check(svc.Status().Single().State == "added", "fetch/upgrade: the next run, with the download working, adds it");
+        }
+
+        // new episodes
+        using (var f = new SeriesFixture())
+        {
+            var svc = f.NewService(grabs: Memory(f));
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            f.Offer("B", "Show S02E03 1080p UKR", 2, 3, 3, withHash: false);
+            f.DownloadFails = true;
+            await svc.RunAsync(true, null, default);
+            var state = svc.Status().Single();
+            check(state.Candidates.Single().Rejection == "metadata_unavailable" && state.NextCheckUtc == f.Now.AddHours(1), "fetch/episodes: a failed download is recorded as metadata_unavailable, retried in an hour");
+            f.DownloadFails = false;
+            f.Now = f.Now.AddHours(1);
+            await svc.RunAsync(true, null, default);
+            check(svc.Status().Single().State == "added", "fetch/episodes: the next run adds it");
         }
     }
 }

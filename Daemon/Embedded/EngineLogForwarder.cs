@@ -244,8 +244,15 @@ public sealed class EngineLogForwarder : IDisposable
         return a.AsSpan(0, n).SequenceEqual(b.AsSpan(0, n));
     }
 
+    private int _disposed;
+
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _cts.Cancel();
         try
         {

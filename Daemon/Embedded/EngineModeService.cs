@@ -510,8 +510,16 @@ public sealed class EngineModeService : IHostedService, IDisposable
         return report;
     }
 
+    private int _disposed;
+
     public void Dispose()
     {
+        // The host disposes a service registered under several types more than once (seen on 12.4 at shutdown).
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _cts?.Cancel();
         _cts?.Dispose();
         _gate.Dispose();

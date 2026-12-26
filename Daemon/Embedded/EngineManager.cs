@@ -888,8 +888,16 @@ public sealed class EngineManager : IHostedService, IDisposable
 
     private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
 
+    private int _disposed;
+
     public void Dispose()
     {
+        // The host can dispose a service more than once; a second Cancel on a disposed source throws.
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         _cts?.Cancel();
         _cts?.Dispose();
         _wake.Dispose();

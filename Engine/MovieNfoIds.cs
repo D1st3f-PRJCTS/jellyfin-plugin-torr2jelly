@@ -21,6 +21,30 @@ public static class MovieNfoIds
         @"<uniqueid\b[^>]*\btype\s*=\s*[""']imdb[""'][^>]*>\s*tt\d+\s*</uniqueid>|<(imdbid|imdb_id|id)>\s*tt\d+\s*</\1>",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex ImdbId = new(@"^tt\d{5,10}$", RegexOptions.Compiled);
+    private static readonly Regex Comment = new(@"<!--.*?-->", RegexOptions.Singleline | RegexOptions.Compiled);
+    private static readonly Regex FileInfoElement = new(@"<fileinfo(?=[\s>/])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex DeclaredEncoding = new(@"^\s*<\?xml[^>]*\bencoding\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
+    /// True when <paramref name="nfoXml"/> (as read as UTF-8) can be written back unchanged apart from the plugin's
+    /// additions: no bytes that were not UTF-8 (U+FFFD after decoding) and no declaration of another encoding.
+    /// </summary>
+    public static bool IsUtf8(string nfoXml)
+    {
+        if (nfoXml.Contains('\uFFFD', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var declared = DeclaredEncoding.Match(nfoXml);
+        return !declared.Success || declared.Groups[1].Value.Trim().ToLowerInvariant() is "utf-8" or "utf8";
+    }
+
+    /// <summary>True when the NFO already has a <c>&lt;fileinfo&gt;</c> (outside comments), whoever wrote it.</summary>
+    public static bool HasFileInfo(string nfoXml) => FileInfoElement.IsMatch(WithoutComments(nfoXml));
+
+    // The text with comments blanked out (same length, so positions stay valid).
+    private static string WithoutComments(string text) => Comment.Replace(text, m => new string(' ', m.Length));
 
     /// <summary>
     /// <paramref name="nfoXml"/> with the TMDb and IMDb ids it lacks added, or null when nothing is to be added (both
@@ -28,26 +52,33 @@ public static class MovieNfoIds
     /// </summary>
     public static string? AddMissing(string? nfoXml, int? tmdbId, string? imdbId)
     {
-        if (string.IsNullOrEmpty(nfoXml) || !MovieRoot.IsMatch(nfoXml))
+        if (string.IsNullOrEmpty(nfoXml))
+        {
+            return null;
+        }
+
+        // Ids and the closing tag count only outside comments (Jellyfin reads none of a comment).
+        var text = WithoutComments(nfoXml);
+        if (!MovieRoot.IsMatch(text))
         {
             return null;
         }
 
         var lines = new List<string>();
-        if (tmdbId is > 0 && !Tmdb.IsMatch(nfoXml))
+        if (tmdbId is > 0 && !Tmdb.IsMatch(text))
         {
             var tmdb = tmdbId.Value.ToString(CultureInfo.InvariantCulture);
             lines.Add($"<uniqueid type=\"tmdb\">{tmdb}</uniqueid>");
             lines.Add($"<tmdbid>{tmdb}</tmdbid>");
         }
 
-        if (imdbId != null && ImdbId.IsMatch(imdbId) && !Imdb.IsMatch(nfoXml))
+        if (imdbId != null && ImdbId.IsMatch(imdbId) && !Imdb.IsMatch(text))
         {
             lines.Add($"<uniqueid type=\"imdb\">{imdbId}</uniqueid>");
             lines.Add($"<imdbid>{imdbId}</imdbid>");
         }
 
-        var closing = Closing.Matches(nfoXml);
+        var closing = Closing.Matches(text);
         if (lines.Count == 0 || closing.Count == 0)
         {
             return null;

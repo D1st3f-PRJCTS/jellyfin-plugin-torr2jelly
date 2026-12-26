@@ -25,6 +25,16 @@ public static class NfoWriterTests
         var crlf = Rich.Replace("\n", "\r\n", StringComparison.Ordinal);
         check(MovieNfoIds.AddMissing(crlf, 990030, null) is { } c && c.Contains("<tmdbid>990030</tmdbid>\r\n</movie>", StringComparison.Ordinal) && !c.Contains("imdb", StringComparison.Ordinal),
             "nfo ids: the file's line ends are kept; an unknown id is not written");
+        // Comments: an id or a closing tag inside one does not count, and the comment stays as it was.
+        var commented = "<movie>\n  <title>Lumen</title>\n  <!-- <tmdbid>5</tmdbid> -->\n</movie>\n<!-- </movie> written by some tool -->\n";
+        check(MovieNfoIds.AddMissing(commented, 990030, null) is { } withComment && withComment.Contains("  <tmdbid>990030</tmdbid>\n</movie>\n<!-- </movie> written by some tool -->", StringComparison.Ordinal) &&
+              withComment.Contains("<!-- <tmdbid>5</tmdbid> -->", StringComparison.Ordinal),
+            "nfo ids: ids and the closing tag count only outside comments; comments stay as they were");
+        check(MovieNfoIds.IsUtf8(Rich) && MovieNfoIds.IsUtf8("<?xml version=\"1.0\" encoding=\"UTF8\"?><movie/>") && !MovieNfoIds.IsUtf8("<?xml version=\"1.0\" encoding=\"windows-1251\"?><movie/>") &&
+              !MovieNfoIds.IsUtf8("<movie><title>\uFFFD\uFFFD</title></movie>"),
+            "nfo ids: a file is written back only when it is UTF-8 (no other declared encoding, nothing undecodable)");
+        check(MovieNfoIds.HasFileInfo("<movie><fileinfo><streamdetails/></fileinfo></movie>") && !MovieNfoIds.HasFileInfo(Rich) && !MovieNfoIds.HasFileInfo("<movie><!-- <fileinfo> --></movie>"),
+            "nfo ids: an existing <fileinfo> is recognised (not inside a comment)");
         check(MovieNfoIds.AddMissing("<episodedetails><title>x</title></episodedetails>", 1, null) == null && MovieNfoIds.AddMissing("<movie/>", 1, null) == null &&
               MovieNfoIds.AddMissing(Rich, null, null) == null && MovieNfoIds.AddMissing(Rich, null, "not-an-id") == null && MovieNfoIds.AddMissing(null, 1, null) == null,
             "nfo ids: no movie NFO, nothing to close, or nothing known: nothing to add");
@@ -60,6 +70,19 @@ public static class NfoWriterTests
         File.WriteAllText(movieNfo, other);
         await f.Engine.SyncTorrentAsync(movie, "Movies", tmdbId: 990030, imdbId: "tt0990030", forceCategory: true);
         check(File.ReadAllText(movieNfo) == other, "nfo writer: a movie.nfo with other ids is left as it is");
+
+        // Files the plugin could not write back exactly are left alone: too large for an NFO, another encoding declared,
+        // bytes that are not UTF-8.
+        var huge = Rich.Replace("</movie>", "  <!-- " + new string('x', 1024 * 1024 + 10) + " -->\n</movie>", StringComparison.Ordinal);
+        var cp1251 = System.Text.Encoding.Latin1.GetBytes("<?xml version=\"1.0\" encoding=\"windows-1251\"?>\n<movie>\n  <title>") .Concat(new byte[] { 0xCB, 0xFE, 0xEC, 0xE5, 0xED })
+            .Concat(System.Text.Encoding.ASCII.GetBytes("</title>\n</movie>\n")).ToArray();
+        var undeclared = new byte[] { 0x3C, 0x6D, 0x6F, 0x76, 0x69, 0x65, 0x3E, 0xCB, 0xFE, 0xEC, 0xE5, 0xED, 0x3C, 0x2F, 0x6D, 0x6F, 0x76, 0x69, 0x65, 0x3E, 0x0A };
+        foreach (var (name, content) in new[] { ("too large", System.Text.Encoding.UTF8.GetBytes(huge)), ("windows-1251", cp1251), ("not UTF-8", undeclared) })
+        {
+            File.WriteAllBytes(movieNfo, content);
+            await f.Engine.SyncTorrentAsync(movie, "Movies", tmdbId: 990030, imdbId: "tt0990030", forceCategory: true);
+            check(File.ReadAllBytes(movieNfo).SequenceEqual(content), $"nfo writer: a movie.nfo the plugin cannot write back exactly is left alone ({name})");
+        }
 
         // A collection (several movies in one folder) keeps one NFO per movie, as before.
         var pack = LibFixture.Torrent(LibFixture.Hash("nfo-writer-pack"), "Synthetic Duology 2001-2002", "Movies", (1, "Pack/Alpha.2001.mkv"), (2, "Pack/Beta.2002.mkv"));

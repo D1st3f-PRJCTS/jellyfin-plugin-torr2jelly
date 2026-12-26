@@ -338,6 +338,13 @@ public static class PlaybackProbeTests
         var stamp = before.ToDictionary(kv => kv.Key, kv => File.GetLastWriteTimeUtc(kv.Key));
         await Sync(engine);
         check(stamp.All(kv => File.GetLastWriteTimeUtc(kv.Key) == kv.Value), "second sync does not even rewrite the NFO files");
+        // Jellyfin's NFO saver writes stream details of its own into movie.nfo: the sync never replaces them (otherwise
+        // the two would take turns rewriting the file).
+        var jellyfinOwn = File.ReadAllText(movieNfo!).Replace("<runtime>90</runtime>", "<runtime>91</runtime>", StringComparison.Ordinal);
+        File.WriteAllText(movieNfo!, jellyfinOwn);
+        var ownBytes = File.ReadAllBytes(movieNfo!);
+        await Sync(engine);
+        check(File.ReadAllBytes(movieNfo!).SequenceEqual(ownBytes), "an existing <fileinfo> in movie.nfo (Jellyfin's own) is not replaced by the plugin's details");
         }
         finally
         {

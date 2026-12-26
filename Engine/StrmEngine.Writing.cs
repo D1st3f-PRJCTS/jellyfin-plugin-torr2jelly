@@ -208,13 +208,28 @@ public partial class StrmEngine
                 return false;
             }
 
+            // Only a file the plugin can write back exactly as it was, apart from its additions: the size of an NFO, in
+            // UTF-8 (as the plugin writes it). Anything else is left as it is.
+            if (new FileInfo(movieNfoPath).Length > MaxNfoBytes)
+            {
+                _logger.LogDebug("Not adding ids to {File}: it is larger than an .nfo should be", movieNfoPath);
+                return false;
+            }
+
             var current = LibraryIndex.ReadText(movieNfoPath, MaxNfoBytes);
-            if (current == null)
+            if (current == null || !MovieNfoIds.IsUtf8(current))
             {
                 return false;
             }
 
-            var updated = StreamDetailsNfo.Merge(MovieNfoIds.AddMissing(current, tmdb, imdb) ?? current, streamDetails);
+            // The ids it lacks; stream details only when it has none of its own (Jellyfin's NFO saver writes its own,
+            // and replacing them on every sync would make the two take turns rewriting the file).
+            var updated = MovieNfoIds.AddMissing(current, tmdb, imdb) ?? current;
+            if (streamDetails != null && !MovieNfoIds.HasFileInfo(updated))
+            {
+                updated = StreamDetailsNfo.Merge(updated, streamDetails);
+            }
+
             return !string.Equals(updated, current, StringComparison.Ordinal) && await tx.WriteTextIfChangedAsync(movieNfoPath, updated, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

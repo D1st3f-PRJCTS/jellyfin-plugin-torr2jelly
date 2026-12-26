@@ -66,8 +66,9 @@ public sealed class MediaProbeService : IHostedService, IDisposable
     private static readonly Regex IndexParameter = new(@"[?&]index=(\d{1,6})(?=[&#\s]|$)", RegexOptions.Compiled);
     private static readonly MethodInfo? GetMediaStreamsMethod = typeof(BaseItem).GetMethod("GetMediaStreams", Type.EmptyTypes);
     private static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan AfterItemAdded = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan WithoutItemAdded = TimeSpan.FromSeconds(90);
+    // Leaves time for the refresh Jellyfin itself queues for a new item, so the two rarely overlap.
+    private static readonly TimeSpan AfterItemAdded = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan WithoutItemAdded = TimeSpan.FromSeconds(120);
     private static readonly TimeSpan PendingLifetime = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan TorrentListMaxAge = TimeSpan.FromSeconds(20);

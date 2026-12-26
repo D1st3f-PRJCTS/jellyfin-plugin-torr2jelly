@@ -477,12 +477,13 @@ func (l *Listener) acceptLoop(s net.Listener, nw Network) {
 			continue
 		}
 		delay = 0
-		if l.current() != s {
+		// Track first, then check: a network change between the two would otherwise miss it.
+		c = l.set.track(c, nw)
+		if l.current() != s || l.set.Network() != nw {
 			// Accepted just as the socket was replaced: it belongs to the old network.
 			c.Close()
 			return
 		}
-		c = l.set.track(c, nw)
 		select {
 		case l.conns <- c:
 		case <-l.closed:

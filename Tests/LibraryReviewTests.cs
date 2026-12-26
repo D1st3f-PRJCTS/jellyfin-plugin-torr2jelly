@@ -804,6 +804,41 @@ public static class LibraryReviewTests
                 "final review: the merge deletes exactly what the dry run listed " + Describe(diff));
         }
 
+        // A merge that fails halfway (a target season folder that cannot be written) is taken back entirely.
+        using (var f = new GoldenFixture(Small(
+            new object[]
+            {
+                new { p = "shows/Kappa2 (2010)/Season 01/Kappa2 - S01E01.strm", h = H('a'), i = 1 },
+                new { p = "shows/Kappa2 (2010)/Season 02/Kappa2 - S02E01.strm", h = H('a'), i = 3 },
+                new { p = "shows/Kappa2 Dup/Season 01/K S01E02.strm", h = H('b'), i = 2 },
+                new { p = "shows/Kappa2 Dup/Season 02/K S02E02.strm", h = H('b'), i = 4 },
+            },
+            new[] { T(H('a'), "Kappa2 (2010) S01-S02", "Shows", "x1", "x2", "S02E01.mkv"), T(H('b'), "Kappa2 (2010) extra", "Shows", "x1", "S01E02.mkv", "x3", "S02E02.mkv") })))
+        {
+            foreach (var dir in new[] { "Kappa2 (2010)", "Kappa2 Dup" })
+            {
+                File.WriteAllText(Path.Combine(f.Media, "shows", dir, "tvshow.nfo"), "<tvshow><title>Kappa2</title><uniqueid type=\"tmdb\">6262</uniqueid></tvshow>");
+            }
+
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var target = Path.Combine(f.Media, "shows", "Kappa2 (2010)");
+            var plan = f.Engine.PlanSeriesMerge(target, new[] { Path.Combine(f.Media, "shows", "Kappa2 Dup") });
+            var before = f.Snapshot();
+            var s2 = Path.Combine(target, "Season 02");
+            File.SetUnixFileMode(s2, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            try
+            {
+                var done = await f.Engine.MergeSeriesAsync(target, plan.Sources, plan.Token);
+                var journal = Path.Combine(f.Root, "data", "torr2jelly", "journal");
+                check(plan.Refused == null && done.Refused != null && f.Diff(before).Count == 0 && (!Directory.Exists(journal) || !Directory.EnumerateFiles(journal).Any()),
+                    "final review: a merge that fails halfway is taken back entirely " + Describe(f.Diff(before)));
+            }
+            finally
+            {
+                File.SetUnixFileMode(s2, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+
         // A merge only of folders that share an id, directly or through another folder of the merge.
         using (var f = new GoldenFixture(Small(
             new object[]

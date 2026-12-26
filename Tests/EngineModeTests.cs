@@ -32,12 +32,12 @@ public static class EngineModeTests
 
     // ------------------------------------------------------------------------------------------ a tiny HTTP server
 
-    private sealed class Seen
+    internal sealed class Seen
     {
         public string Method = "", Path = "", Auth = "", ContentType = "", Body = "";
     }
 
-    private sealed class TestServer : IDisposable
+    internal sealed class TestServer : IDisposable
     {
         private readonly HttpListener _listener = new();
         private readonly Task _loop;
@@ -91,7 +91,7 @@ public static class EngineModeTests
 
     // ------------------------------------------------------------------------------------------ plugin + stack
 
-    private static IApplicationPaths AppPaths(string root)
+    internal static IApplicationPaths AppPaths(string root)
     {
         var paths = DispatchProxy.Create<IApplicationPaths, Proxy>();
         ((Proxy)(object)paths).Handler = (m, _) => m.Name.StartsWith("get_") ? m.Name switch
@@ -105,7 +105,7 @@ public static class EngineModeTests
         return paths;
     }
 
-    private static Plugin NewPlugin(IApplicationPaths paths)
+    internal static Plugin NewPlugin(IApplicationPaths paths)
     {
         var plugin = new Plugin(paths, DispatchProxy.Create<IXmlSerializer, Proxy>());
         if (plugin.Configuration == null)
@@ -114,7 +114,7 @@ public static class EngineModeTests
         return plugin;
     }
 
-    private sealed class Stack
+    internal sealed class Stack
     {
         public IApplicationPaths AppPaths = null!;
         public EnginePaths Paths = null!;
@@ -123,6 +123,7 @@ public static class EngineModeTests
         public EngineModeService Modes = null!;
         public EngineController Controller = null!;
         public int Scans;
+        public List<string> LibraryLocations = new();
 
         public static Stack Create(string root, PluginConfiguration cfg)
         {
@@ -136,7 +137,7 @@ public static class EngineModeTests
             ((Proxy)(object)lib).Handler = (m, _) =>
             {
                 if (m.Name == "QueueLibraryScan") s.Scans++;
-                return m.Name == "GetVirtualFolders" ? new List<MediaBrowser.Model.Entities.VirtualFolderInfo>() : null;
+                return m.Name == "GetVirtualFolders" ? s.LibraryLocations.Select(l => new MediaBrowser.Model.Entities.VirtualFolderInfo { Locations = new[] { l } }).ToList() : null;
             };
             var daemon = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, http, s.AppPaths);
             var strm = new StrmEngine(NullLogger<StrmEngine>.Instance, lib, DispatchProxy.Create<ILibraryMonitor, Proxy>(), s.AppPaths, daemon, http);
@@ -146,9 +147,9 @@ public static class EngineModeTests
         }
     }
 
-    private static string Strm(string baseUrl, string hash, int index = 1) => $"{baseUrl}/stream?link={hash}&index={index}&play";
+    internal static string Strm(string baseUrl, string hash, int index = 1) => $"{baseUrl}/stream?link={hash}&index={index}&play";
 
-    private static string WriteStrm(string media, string name, string content, bool bom = false)
+    internal static string WriteStrm(string media, string name, string content, bool bom = false)
     {
         var dir = Path.Combine(media, "movies", name);
         Directory.CreateDirectory(dir);
@@ -158,13 +159,13 @@ public static class EngineModeTests
         return path;
     }
 
-    private static string Read(string path)
+    internal static string Read(string path)
     {
         var b = File.ReadAllBytes(path);
         return Encoding.UTF8.GetString(b, b.Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF }) ? 3 : 0, b.Length - (b.Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF }) ? 3 : 0));
     }
 
-    private static bool HasBom(string path) => File.ReadAllBytes(path).Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF });
+    internal static bool HasBom(string path) => File.ReadAllBytes(path).Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF });
 
     private static string Key() => Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 

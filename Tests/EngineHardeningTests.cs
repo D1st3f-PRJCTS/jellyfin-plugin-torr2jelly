@@ -1,0 +1,430 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using Jellyfin.Plugin.Torr2Jelly;
+using Jellyfin.Plugin.Torr2Jelly.Api;
+using Jellyfin.Plugin.Torr2Jelly.Api.Dtos;
+using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using Jellyfin.Plugin.Torr2Jelly.Daemon.Embedded;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
+
+/// <summary>Review findings: one file set for the switch, routing, background switch, private files, held binaries, signals, token reload.</summary>
+public static class EngineHardeningTests
+{
+    private const string H1 = "1111111111111111111111111111111111111111";
+    private const string H3 = "3333333333333333333333333333333333333333";
+    private const string TsBase = "http://ts.test:8090";
+
+    public static async Task RunAsync(Action<bool, string> check)
+    {
+        PathsTests(check);
+        ConfigTests(check);
+        await AuthTokenAsync(check);
+        await HoldVerifiedAsync(check);
+        await InstanceAsync(check);
+        await SwitchAsync(check);
+    }
+
+    private static bool UnixWithPython => OperatingSystem.IsLinux() && new[] { "/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3" }.Any(File.Exists);
+
+    // ------------------------------------------------------------------------------------------ EnginePaths
+
+    private static void PathsTests(Action<bool, string> check)
+    {
+        var root = EngineTests.Temp();
+        try
+        {
+            var paths = new EnginePaths(root);
+            check(!paths.HasWireGuardConfig && paths.TryReadToken() == null, "paths: nothing exists at first");
+            var token = paths.GetOrCreateToken();
+            check(token.Length == 64 && token.All(Uri.IsHexDigit) && File.Exists(paths.TokenFile) && paths.TryReadToken() == token, "paths: a missing token is created (32 random bytes, hex)");
+            check(paths.GetOrCreateToken() == token, "paths: an existing token is never replaced");
+            if (!OperatingSystem.IsWindows())
+            {
+                check(File.GetUnixFileMode(paths.TokenFile) == (UnixFileMode.UserRead | UnixFileMode.UserWrite), "paths: the token file is 0600");
+                check(File.GetUnixFileMode(paths.Root) == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute), "paths: a new engine root is 0700");
+            }
+
+            File.WriteAllText(paths.TokenFile, "short\n");
+            var damaged = Assert<IOException>(() => paths.GetOrCreateToken());
+            check(damaged != null && damaged.Message.Contains("damaged") && File.ReadAllText(paths.TokenFile) == "short\n", "paths: a damaged token is an IOException and the file is not changed");
+            check(paths.TryReadToken() == null, "paths: TryReadToken ignores a damaged token");
+
+            if (!OperatingSystem.IsWindows())
+            {
+                var open = new EnginePaths(Path.Combine(root, "open"));
+                Directory.CreateDirectory(open.Root);
+                File.SetUnixFileMode(open.Root, (UnixFileMode)0b111101101);
+                open.EnsureRoot();
+                check(File.GetUnixFileMode(open.Root) == (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute), "paths: an existing 0755 engine root is made 0700");
+                open.EnsureRoot();
+                check(File.GetUnixFileMode(open.Root) == (UnixFileMode)0b111000000, "paths: EnsureRoot on a private root changes nothing");
+                Console.WriteLine("SKIP paths: the Windows ACL branch (WindowsPrivateFolder) cannot be tested on Unix");
+            }
+            else
+            {
+                Console.WriteLine("SKIP paths: the Unix permission checks need a Unix host");
+            }
+        }
+        finally { EngineTests.Rm(root); }
+    }
+
+    private static T? Assert<T>(Action action) where T : Exception
+    {
+        try { action(); } catch (T ex) { return ex; }
+        return null;
+    }
+
+    // ------------------------------------------------------------------------------------------ settings
+
+    private static void ConfigTests(Action<bool, string> check)
+    {
+        var root = EngineTests.Temp();
+        var previous = Plugin.Instance;
+        try
+        {
+            var plugin = EngineModeTests.NewPlugin(EngineModeTests.AppPaths(root));
+            plugin.Configuration.TmdbApiKey = "";
+            var incoming = new PluginConfiguration { TmdbApiKey = "synthetic-key" };
+            incoming.Engine.Mode = "Embedded"; incoming.Engine.Enabled = true; incoming.Engine.ApiPort = 9555;
+            plugin.UpdateConfiguration(incoming);
+            check(plugin.Configuration.TmdbApiKey == "synthetic-key", "updateConfiguration: the rest of the configuration is applied");
+            check(plugin.Configuration.Engine.Mode == "External" && !plugin.Configuration.Engine.Enabled && plugin.Configuration.Engine.ApiPort == EngineConfiguration.DefaultApiPort, "updateConfiguration: a replacing client cannot flip the engine mode or settings");
+            plugin.Configuration.Engine.Mode = "Embedded"; plugin.Configuration.Engine.ApiPort = 9100;
+            var replaced = new PluginConfiguration();
+            replaced.Engine.Mode = "External";
+            plugin.UpdateConfiguration(replaced);
+            check(plugin.Configuration.Engine.Mode == "Embedded" && plugin.Configuration.Engine.ApiPort == 9100, "updateConfiguration: an embedded setup stays embedded");
+
+            var paths = new EnginePaths(root);
+            var e = new EngineConfiguration();
+            check(EngineConfigBuilder.Build(e, paths)["network"]!["dht"]!.GetValue<bool>() == false && !e.Dht, "builder: DHT is off by default");
+            e.Dht = true;
+            check(EngineConfigBuilder.Build(e, paths)["network"]!["dht"]!.GetValue<bool>() == true, "builder: DHT follows Engine.Dht");
+
+            var health = EngineHealth.Parse("{\"status\":\"ok\",\"data_dir\":\"/d\",\"cache_dir\":\"/c\"}");
+            check(health!.DataDir == "/d" && health.CacheDir == "/c" && EngineHealth.Parse("{\"status\":\"ok\"}")!.DataDir == null, "health: data_dir and cache_dir are read");
+        }
+        finally
+        {
+            typeof(Plugin).GetProperty(nameof(Plugin.Instance))!.SetValue(null, previous);
+            EngineTests.Rm(root);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------ token reload
+
+    private sealed class Capture : HttpMessageHandler
+    {
+        public string? Auth;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Auth = request.Headers.Authorization?.ToString();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        }
+    }
+
+    private static async Task AuthTokenAsync(Action<bool, string> check)
+    {
+        var root = EngineTests.Temp();
+        var previous = Plugin.Instance;
+        try
+        {
+            var plugin = EngineModeTests.NewPlugin(EngineModeTests.AppPaths(root));
+            plugin.Configuration.Engine.Enabled = true; plugin.Configuration.Engine.ApiPort = 9000;
+            var paths = new EnginePaths(root);
+            paths.EnsureRoot();
+            string A = new('a', 40), B = new('b', 48);
+            EnginePaths.WritePrivateFile(paths.TokenFile, A + "\n");
+            var capture = new Capture();
+            using var invoker = new HttpMessageInvoker(new EngineAuthHandler(paths) { InnerHandler = capture });
+            async Task<string?> Call(string url)
+            {
+                capture.Auth = null;
+                using var request = new HttpRequestMessage(HttpMethod.Post, url);
+                using var response = await invoker.SendAsync(request, CancellationToken.None);
+                return capture.Auth;
+            }
+
+            check(await Call("http://127.0.0.1:9000/torrents") == "Bearer " + A, "authHandler: the engine token is added to a call to the engine");
+            check(await Call("http://ts.test:8090/torrents") == null && await Call("http://127.0.0.1:9001/torrents") == null, "authHandler: other addresses get no token");
+            EnginePaths.WritePrivateFile(paths.TokenFile, B + "\n");
+            File.SetLastWriteTimeUtc(paths.TokenFile, DateTime.UtcNow.AddMinutes(5));
+            check(await Call("http://127.0.0.1:9000/torrents") == "Bearer " + B, "authHandler: a changed token file is read again");
+            File.Delete(paths.TokenFile);
+            check(await Call("http://127.0.0.1:9000/torrents") == null, "authHandler: without a token file no header is sent");
+        }
+        finally
+        {
+            typeof(Plugin).GetProperty(nameof(Plugin.Instance))!.SetValue(null, previous);
+            EngineTests.Rm(root);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------ HoldVerifiedAsync
+
+    private static async Task HoldVerifiedAsync(Action<bool, string> check)
+    {
+        if (OperatingSystem.IsWindows() || !File.Exists("/bin/sh") || EnginePlatform.Current == null)
+        {
+            Console.WriteLine("SKIP held binary: needs a Unix host with /bin/sh");
+            return;
+        }
+
+        var dir = EngineTests.Temp();
+        try
+        {
+            var platform = EnginePlatform.Current!;
+            var payload = Encoding.UTF8.GetBytes(EngineTests.VersionScript());
+            var sha = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+            var manifest = EngineAssetManifest.Parse(
+                "{\"version\":\"9.9.9-test\",\"api\":1,\"repository\":\"owner/repo\",\"tag\":\"v9.9.9.0\",\"assets\":{\"" + platform + "\":{\"name\":\"" + EnginePlatform.AssetName(platform) + "\",\"sha256\":\"" + sha + "\"}}}");
+            var provider = new EngineBinaryProvider(NullLogger.Instance, new EngineTests.DownloadFactory { Payload = payload }, new EnginePaths(dir), manifest);
+            var binary = await provider.GetAsync(new EngineConfiguration(), null, CancellationToken.None);
+
+            using (var hold = await provider.HoldVerifiedAsync(binary, CancellationToken.None))
+                check(hold != null, "hold: a verified release binary gives a handle");
+            File.AppendAllText(binary.Path, "# changed after the install\n");
+            var ex = (EngineBinaryException?)null;
+            try { (await provider.HoldVerifiedAsync(binary, CancellationToken.None)).Dispose(); } catch (EngineBinaryException e) { ex = e; }
+            check(ex != null && ex.Message.Contains("checksum"), "hold: a binary changed after GetAsync is refused (it would not be run)");
+
+            var manual = Path.Combine(dir, "manual-engine");
+            File.WriteAllText(manual, EngineTests.VersionScript());
+            var manualBinary = new EngineBinary(manual, binary.Info, IsManual: true);
+            File.AppendAllText(manual, "# any content\n");
+            using (var hold = await provider.HoldVerifiedAsync(manualBinary, CancellationToken.None))
+                check(hold != null, "hold: a manual binary is held without a checksum");
+        }
+        finally { EngineTests.Rm(dir); }
+    }
+
+    // ------------------------------------------------------------------------------------------ EngineInstance, signals
+
+    private static Process Sleep()
+    {
+        var psi = new ProcessStartInfo("/bin/sleep") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        psi.ArgumentList.Add("300");
+        return Process.Start(psi)!;
+    }
+
+    private static async Task InstanceAsync(Action<bool, string> check)
+    {
+        if (!OperatingSystem.IsLinux() || !File.Exists("/bin/sleep"))
+        {
+            Console.WriteLine("SKIP engine instance and signals: needs Linux with /bin/sleep");
+            return;
+        }
+
+        var root = EngineTests.Temp();
+        var procs = new List<Process>();
+        try
+        {
+            check(!UnixSignal.Terminate(0) && !UnixSignal.Terminate(-5) && !UnixSignal.Terminate(2_000_000_000), "signal: pid 0, a negative and a non-existent pid are refused");
+            var victim = Sleep(); procs.Add(victim);
+            check(UnixSignal.Terminate(victim.Id), "signal: SIGTERM is sent through libc");
+            check(victim.WaitForExit(5000) && victim.HasExited, "signal: the process ends on SIGTERM");
+
+            var paths = new EnginePaths(root);
+            var engine = new EngineConfiguration { ApiPort = EngineTests.FreePort() };
+            var health = new EngineHealth { DataDir = paths.DataDirectory(engine), CacheDir = paths.CacheDirectory(engine) };
+            var p = Sleep(); procs.Add(p);
+            var instance = EngineInstance.Adopt(p, EngineApiClient.BaseUrl(engine), "iid", health, engine, paths, null!);
+            check(instance.Adopted && instance.Detached && instance.Pid == p.Id && instance.IsSameProcess(), "instance: an adopted instance is detached and names the live process");
+            check(!instance.StartedWith(engine, paths), "instance: a picked-up engine does not match settings that stop it with Jellyfin");
+            engine.KeepRunningAcrossRestarts = true;
+            check(instance.StartedWith(engine, paths), "instance: with KeepRunningAcrossRestarts the picked-up engine matches the settings");
+            var other = new EngineConfiguration { ApiPort = engine.ApiPort, KeepRunningAcrossRestarts = true, DataDirectory = Path.Combine(root, "elsewhere-data") };
+            check(!instance.StartedWith(other, paths), "instance: other data folder in the settings than the engine reports means a restart");
+            other = new EngineConfiguration { ApiPort = engine.ApiPort, KeepRunningAcrossRestarts = true, CacheDirectory = Path.Combine(root, "elsewhere-cache") };
+            check(!instance.StartedWith(other, paths), "instance: other cache folder means a restart");
+            engine.ApiPort = EngineTests.FreePort();
+            check(!instance.StartedWith(engine, paths), "instance: another port means a restart");
+            engine.ApiPort = int.Parse(instance.BaseUrl[(instance.BaseUrl.LastIndexOf(':') + 1)..]);
+            health.DataDir = health.DataDir + Path.DirectorySeparatorChar;
+            var trailing = EngineInstance.Adopt(Sleep().Also(procs), EngineApiClient.BaseUrl(engine), "iid", health, engine, paths, null!);
+            check(trailing.StartedWith(engine, paths), "instance: a trailing slash in the reported folder is the same folder");
+            var noFolders = EngineInstance.Adopt(Sleep().Also(procs), EngineApiClient.BaseUrl(engine), "iid", new EngineHealth(), engine, paths, null!);
+            check(noFolders.StartedWith(engine, paths), "instance: an engine that reports no folders is judged by the settings");
+
+            check(instance.SendTerminate(), "instance: SendTerminate reaches its own process");
+            check(p.WaitForExit(5000), "instance: the process ended");
+            check(!instance.IsSameProcess() && !instance.SendTerminate(), "instance: after it ended, IsSameProcess is false and no signal is sent");
+            instance.Kill(); instance.Kill();
+            check(true, "instance: Kill on a dead process does nothing");
+
+            var q = Sleep(); procs.Add(q);
+            var killable = EngineInstance.Adopt(q, EngineApiClient.BaseUrl(engine), "iid", health, engine, paths, null!);
+            killable.Kill();
+            check(q.WaitForExit(5000) && !killable.IsSameProcess(), "instance: Kill ends its own live process");
+            await Task.CompletedTask;
+        }
+        finally
+        {
+            foreach (var proc in procs) { try { if (!proc.HasExited) proc.Kill(); } catch { /* gone */ } }
+            EngineTests.Rm(root);
+        }
+    }
+
+    private static T Also<T>(this T value, List<T> list) { list.Add(value); return value; }
+
+    // ------------------------------------------------------------------------------------------ the switch
+
+    private sealed class Env : IDisposable
+    {
+        public readonly string Root = EngineTests.Temp();
+        public readonly Plugin? Previous = Plugin.Instance;
+        public readonly TestServerAlias Ts = new();
+        public readonly PluginConfiguration Cfg;
+        public readonly EngineModeTests.Stack Stack;
+        public readonly string Media, Script, EngineBase, EngineData;
+        public readonly int Port = EngineTests.FreePort();
+        public readonly List<int> Pids = new();
+
+        public Env()
+        {
+            Media = Path.Combine(Root, "media");
+            Directory.CreateDirectory(Media);
+            var plugin = EngineModeTests.NewPlugin(EngineModeTests.AppPaths(Root));
+            Cfg = plugin.Configuration;
+            Cfg.MediaRootPath = Media;
+            Cfg.Categories = new() { new("Movies", "movies", "movie", new() { 2000 }, true) };
+            Cfg.ExternalTorrServerUrl = Ts.Url;
+            Cfg.TorrServerStreamUrl = TsBase;
+            Script = Path.Combine(Root, "fake-engine");
+            File.WriteAllText(Script, EngineTests.FakeEngine);
+            File.SetUnixFileMode(Script, (UnixFileMode)0b111101101);
+            EngineData = Path.Combine(Root, "eng-data");
+            Cfg.Engine.ApiPort = Port; Cfg.Engine.BinaryPath = Script;
+            Cfg.Engine.DataDirectory = EngineData; Cfg.Engine.CacheDirectory = Path.Combine(Root, "eng-cache");
+            Directory.CreateDirectory(EngineData);
+            EngineBase = "http://127.0.0.1:" + Port;
+            Ts.Handler = r => r.Path == "/torrents" ? (200, $"[{{\"hash\":\"{H1}\"}}]") : (200, "{}");
+            Stack = EngineModeTests.Stack.Create(Root, Cfg);
+        }
+
+        public async Task<bool> StartEngineAsync()
+        {
+            Cfg.Engine.Enabled = true;
+            await Stack.Manager.StartAsync(CancellationToken.None);
+            var up = await EngineTests.WaitAsync(() => Stack.Manager.GetStatus().State == EngineState.Running, 40);
+            if (Stack.Manager.GetStatus().Pid is { } p) Pids.Add(p);
+            return up;
+        }
+
+        public void Dispose()
+        {
+            try { Stack.Manager.StopAsync(CancellationToken.None).Wait(20000); } catch { /* best effort */ }
+            foreach (var pid in Pids.Where(EngineTests.Alive)) { try { Process.GetProcessById(pid).Kill(true); } catch { /* gone */ } }
+            Ts.Dispose();
+            typeof(Plugin).GetProperty(nameof(Plugin.Instance))!.SetValue(null, Previous);
+            EngineTests.Rm(Root);
+        }
+    }
+
+    // EngineModeTests.TestServer is internal to that file's class; this alias keeps the usage short.
+    private sealed class TestServerAlias : IDisposable
+    {
+        private readonly EngineModeTests.TestServer _s = new();
+        public string Url => _s.Url;
+        public Func<EngineModeTests.Seen, (int Status, string Body)> Handler { set => _s.Handler = value; }
+        public void Dispose() => _s.Dispose();
+    }
+
+    private static async Task SwitchAsync(Action<bool, string> check)
+    {
+        if (!UnixWithPython)
+        {
+            Console.WriteLine("SKIP switch scope, routing and background switch: needs Linux and python3 (fake engine)");
+            return;
+        }
+
+        // ---- one file set: a library of another tool is neither counted nor rewritten
+        using (var env = new Env())
+        {
+            var mine = EngineModeTests.WriteStrm(env.Media, "Alpha", EngineModeTests.Strm(TsBase, H1));
+            var otherLib = Path.Combine(env.Root, "other-library");
+            var foreign = Path.Combine(otherLib, "Show", "Show.strm");
+            Directory.CreateDirectory(Path.GetDirectoryName(foreign)!);
+            File.WriteAllText(foreign, EngineModeTests.Strm(TsBase, H3, 4) + "\n");
+            var foreignBytes = File.ReadAllBytes(foreign);
+            env.Stack.LibraryLocations.Add(otherLib);
+            check(await env.StartEngineAsync(), "scope: the fake engine runs");
+            File.WriteAllText(Path.Combine(env.EngineData, "torrents.json"), $"[{{\"hash\":\"{H1}\"}}]");
+
+            var preview = await env.Stack.Modes.PreviewAsync("Embedded", CancellationToken.None);
+            check(preview.Blocked == null && preview.LibraryTorrents == 1 && preview.MissingInTarget == 0 && !preview.MissingSample.Contains(H3) && preview.StrmFiles == 1, "scope: the preview counts only the category files (the other library's hash is not counted)");
+            check(File.ReadAllBytes(foreign).SequenceEqual(foreignBytes), "scope: the preview leaves the other library's file alone");
+            var done = await env.Stack.Modes.SwitchAsync("Embedded", allowMissing: false, CancellationToken.None);
+            check(done.Switched && done.StrmFiles == 1 && File.ReadAllText(mine) == EngineModeTests.Strm(env.EngineBase, H1), "scope: the switch rewrote the category file");
+            check(File.ReadAllBytes(foreign).SequenceEqual(foreignBytes), "scope: the other library's .strm is byte for byte unchanged after the switch");
+            var pass = await env.Stack.Modes.RunPendingPassAsync(CancellationToken.None);
+            check((pass?.Rewritten ?? 0) == 0 && File.ReadAllBytes(foreign).SequenceEqual(foreignBytes), "scope: a later pass does not touch it either");
+        }
+
+        // ---- the embedded mode needs the playback routing
+        using (var env = new Env())
+        {
+            var file = EngineModeTests.WriteStrm(env.Media, "Alpha", EngineModeTests.Strm(TsBase, H1));
+            var before = File.ReadAllBytes(file);
+            check(await env.StartEngineAsync(), "routing: the fake engine runs");
+            File.WriteAllText(Path.Combine(env.EngineData, "torrents.json"), $"[{{\"hash\":\"{H1}\"}}]");
+            env.Cfg.RouteStreamsThroughJellyfin = false;
+            var preview = await env.Stack.Modes.PreviewAsync("Embedded", CancellationToken.None);
+            check(preview.Blocked == EngineModeService.RoutingRequired && !preview.Switched, "routing: a preview of the embedded mode without routing is blocked with the routing text");
+            var attempt = await env.Stack.Modes.SwitchAsync("Embedded", allowMissing: true, CancellationToken.None);
+            check(attempt.Blocked == EngineModeService.RoutingRequired && !attempt.Switched && env.Cfg.Engine.Mode == "External" && File.ReadAllBytes(file).SequenceEqual(before) && env.Stack.Scans == 0 && !File.Exists(env.Stack.Paths.StreamBaseFile), "routing: the switch is refused, nothing changed (mode, files, history, scans)");
+            check((await env.Stack.Modes.PreviewAsync("External", CancellationToken.None)).Blocked == null, "routing: the external target does not need the routing");
+            env.Cfg.RouteStreamsThroughJellyfin = true;
+            check((await env.Stack.Modes.PreviewAsync("Embedded", CancellationToken.None)).Blocked == null, "routing: with the routing on the preview is allowed");
+
+            // the page's warning
+            env.Cfg.Engine.Mode = "Embedded";
+            env.Cfg.RouteStreamsThroughJellyfin = false;
+            var warned = (EngineStatusDto)((OkObjectResult)env.Stack.Controller.GetStatus().Result!).Value!;
+            env.Cfg.RouteStreamsThroughJellyfin = true;
+            var clear = (EngineStatusDto)((OkObjectResult)env.Stack.Controller.GetStatus().Result!).Value!;
+            env.Cfg.Engine.Mode = "External"; env.Cfg.RouteStreamsThroughJellyfin = false;
+            var external = (EngineStatusDto)((OkObjectResult)env.Stack.Controller.GetStatus().Result!).Value!;
+            check(warned.Warning == EngineModeService.RoutingRequired && clear.Warning == null && external.Warning == null, "routing: the status warns only in the embedded mode without routing");
+        }
+
+        // ---- the background switch
+        using (var env = new Env())
+        {
+            env.Cfg.Engine.Mode = "Embedded"; env.Cfg.Engine.Enabled = true;
+            var file = EngineModeTests.WriteStrm(env.Media, "Alpha", EngineModeTests.Strm(env.EngineBase, H1));
+            env.Ts.Handler = r =>
+            {
+                if (r.Path == "/torrents") Thread.Sleep(1500);
+                return r.Path == "/torrents" ? (200, $"[{{\"hash\":\"{H1}\"}}]") : (200, "{}");
+            };
+            var modes = env.Stack.Modes;
+            check(modes.GetSwitchStatus().State == "idle", "background: the switch status starts idle");
+            check(modes.StartSwitch("External", false), "background: StartSwitch starts a switch");
+            var running = modes.GetSwitchStatus();
+            check(running.State == "running" && running.Target == "External" && running.StartedUtc != null && running.FinishedUtc == null, "background: the status says running with its target");
+            check(!modes.StartSwitch("External", false), "background: a second start while one runs is refused");
+            check(await EngineTests.WaitAsync(() => modes.GetSwitchStatus().State != "running", 30), "background: the switch finishes");
+            var finished = modes.GetSwitchStatus();
+            check(finished.State == "done" && finished.Error == null && finished.FinishedUtc != null && finished.StartedUtc == running.StartedUtc, "background: the final status is done with its times");
+            check(finished.Report is { Switched: true, From: "Embedded", To: "External", StrmFiles: 1, Blocked: null, LibraryTorrents: 1, MissingInTarget: 0 } && finished.Report.OldStreamBase == env.EngineBase && finished.Report.NewStreamBase == TsBase, "background: the report carries its fields");
+            check(env.Cfg.Engine.Mode == "External" && File.ReadAllText(file) == EngineModeTests.Strm(TsBase, H1), "background: the mode and the file followed");
+            check(modes.StartSwitch("External", false), "background: a new switch can start once the last one is over");
+            await EngineTests.WaitAsync(() => modes.GetSwitchStatus().State != "running", 30);
+            var blocked = modes.GetSwitchStatus();
+            check(blocked.State == "blocked" && blocked.Report?.Blocked != null && blocked.Report.Blocked.Contains("already uses") && blocked.Error == null, "background: a refused switch ends as 'blocked' with the reason in its report");
+            check(modes.StartSwitch("Embedded", false), "background: another target can be started");
+            await EngineTests.WaitAsync(() => modes.GetSwitchStatus().State != "running", 30);
+            check(modes.GetSwitchStatus().State == "blocked" && env.Cfg.Engine.Mode == "External", "background: the embedded target without a running engine is blocked");
+            var controller = env.Stack.Controller;
+            check(controller.SwitchMode(new EngineModeRequest { Mode = " " }).Result is BadRequestObjectResult, "controller: SwitchMode without a backend name is a 400");
+            check(controller.SwitchMode(new EngineModeRequest { Mode = "External" }).Result is AcceptedResult, "controller: SwitchMode starts the switch and answers 202 at once");
+            check(controller.SwitchMode(new EngineModeRequest { Mode = "External" }).Result is ConflictObjectResult, "controller: SwitchMode while one runs is a 409 with the status");
+            await EngineTests.WaitAsync(() => modes.GetSwitchStatus().State != "running", 30);
+        }
+    }
+}

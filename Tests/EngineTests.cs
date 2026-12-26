@@ -432,7 +432,7 @@ public static class EngineTests
 
     // ---------------------------------------------------------------------------------------- EngineBinaryProvider (Unix)
 
-    private sealed class DownloadFactory : IHttpClientFactory
+    internal sealed class DownloadFactory : IHttpClientFactory
     {
         public byte[] Payload = Array.Empty<byte>();
         public int Downloads;
@@ -453,7 +453,7 @@ public static class EngineTests
         public HttpClient CreateClient(string name) => new();
     }
 
-    private static string VersionScript(string os = "linux") =>
+    internal static string VersionScript(string os = "linux") =>
         "#!/bin/sh\nif [ \"$1\" = version ]; then echo '{\"version\":\"9.9.9-test\",\"api\":1,\"os\":\"" + os + "\",\"arch\":\"amd64\"}'; exit 0; fi\nexit 1\n";
 
     private static async Task BinaryProviderAsync(Action<bool, string> check)

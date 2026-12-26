@@ -306,7 +306,7 @@ All plugin API endpoints require a Jellyfin login. The one exception is the stat
 
 With the two non-admin switches off, other users cannot reach your trackers at all; they ask for titles through requests instead.
 
-The requests search and the "Why it is not here" panel follow what Jellyfin lets each user see (library access, parental ratings, blocked tags): a regular user is never told that a title is in a library hidden from them, and the panel of an item they cannot open does not exist for them. When requests are off, the requests search is refused too.
+The requests search and the "Why it is not here" panel follow what Jellyfin lets each user see (library access, parental ratings, blocked tags): a regular user is never told that a title is in a library hidden from them, and the panel of an item they cannot open does not exist for them. A request for such a title is an ordinary request of that user (it uses their quota) that waits for an administrator. One thing can still give it away: with automatic approval on, such a request waits for an administrator while others are approved at once, so a user can guess that the title is on the server. When requests are off, the requests search is refused too.
 
 Other safeguards:
 

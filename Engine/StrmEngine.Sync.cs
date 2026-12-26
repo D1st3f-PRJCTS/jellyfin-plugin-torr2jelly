@@ -969,6 +969,21 @@ public partial class StrmEngine
         var isShow = isChosenCatShow;
         result.Category = chosenCat.Name;
 
+        // One series, one folder: a release of a series already in the library goes into that series' folder.
+        if (isShow)
+        {
+            var existingSeries = FindSeriesFolderFor(hash, cleanTitle, originalTitle, extractedYear, tmdbId, imdbId, null, managedRoots);
+            if (existingSeries != null && (previous == null || !PathEquals(Canonicalize(previous.Dir) ?? previous.Dir, existingSeries)))
+            {
+                var seriesRoot = FindContainingRoot(managedRoots, existingSeries);
+                if (seriesRoot != null && _roots.IsAvailable(seriesRoot.Dir, out _) && !snapshot.HasReadErrorsUnder(existingSeries))
+                {
+                    return await PlaceIntoSeriesAsync(existingSeries, previous, torrent, hash, rawTitle, tmdbId, imdbId, roots, managedRoots, snapshot,
+                        replacePrevious: relayout || previous?.Stub == true, addedBy, result, tx, ct);
+                }
+            }
+        }
+
         // The category folder must be one of the (safe) managed roots and available; otherwise nothing is written.
         if (!TryResolveCategoryRoot(chosenCat, out var categoryDir) || !roots.Any(r => PathEquals(r.Dir, categoryDir)))
         {

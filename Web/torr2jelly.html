@@ -20,6 +20,9 @@
 #torr2jellyPage #t2jOrphanPanel { margin: .8em 0; padding: .8em 1em; border: 1px solid rgba(128,128,128,.4); border-radius: .3em; }
 #torr2jellyPage .t2j-orphan-list { max-height: 18em; overflow: auto; margin: .5em 0; font-size: .85em; word-break: break-all; }
 #torr2jellyPage .t2j-orphan-list div { padding: .1em 0; }
+#torr2jellyPage .t2j-dup-group { margin: .8em 0; padding: .8em 1em; border: 1px solid rgba(128,128,128,.4); border-radius: .3em; }
+#torr2jellyPage .t2j-dup-folder { display: flex; gap: .8em; align-items: center; flex-wrap: wrap; padding: .2em 0; word-break: break-all; }
+#torr2jellyPage .t2j-dup-plan { margin-top: .6em; }
 
 /* Tabs */
 #torr2jellyPage .t2j-tabs { display: flex; overflow-x: auto; scrollbar-width: none; margin: 0 0 1em; }
@@ -265,6 +268,14 @@
         <div id="t2jOrphanPanel" class="hidden" role="region" aria-live="polite"></div>
         <div id="torrentsEmptyNotice" class="fieldDescription"><span id="emptyTorrentsMsg">No active torrents. Use the Search or Add magnet tab to add movies or series.</span></div>
         <div class="paperList" id="torrentsListTable"></div>
+        <div class="t2j-sectionHeader">
+            <h2 class="sectionTitle"><span id="dupTitle">Series in several folders</span></h2>
+            <div class="t2j-sectionTools">
+                <button type="button" is="emby-button" class="button-flat" id="findDuplicatesBtn"><span class="material-icons t2j-btn-icon" aria-hidden="true">call_merge</span><span id="btnFindDuplicatesText">Find</span></button>
+            </div>
+        </div>
+        <div class="fieldDescription" id="dupDesc">Folders that hold the same series. Nothing is merged unless you look at the dry run and confirm it.</div>
+        <div id="t2jDuplicatesPanel" role="region" aria-live="polite"></div>
     </div>
 
     <!-- ==================== TAB: STATUS ==================== -->
@@ -834,6 +845,21 @@
             addToAuto: 'Auto (by release type)',
             categoryField: 'Category',
             scanning: 'Scanning...',
+            dupTitle: 'Series in several folders',
+            dupDesc: 'Folders that hold the same series (same TMDb, TVDB or IMDb id). Nothing is merged unless you look at the dry run and confirm it.',
+            btnFindDuplicates: 'Find',
+            dupNone: 'Every series is in one folder.',
+            dupEpisodes: '{n} episode(s)',
+            dupKeep: 'keep this folder',
+            dupMergeInto: 'move into the kept one',
+            dupPlanBtn: 'Dry run',
+            dupPlanSummary: '{m} episode file(s) would move into "{t}" ({v} of them as second versions of episodes it already has), {r} placeholder(s) would be removed. Nothing has been changed yet.',
+            dupLeft: 'These files are not the plugin\'s: they stay where they are, and so does their folder:',
+            dupApplyBtn: 'Merge',
+            dupConfirm: 'Move {m} episode file(s) into "{t}"? Jellyfin shows the merged series after its refresh.',
+            dupDone: 'Merged: {m} episode file(s) moved.',
+            dupRefused: 'Not merged: {e}',
+            dupPickOne: 'Pick at least one folder to move into the kept one.',
             orphanTitle: 'Files of torrents TorrServer no longer has',
             orphanSummary: '{n} .strm file(s) of {t} torrent(s) would be deleted. Nothing has been deleted yet.',
             orphanNone: 'Library synced. No orphaned files.',
@@ -1082,6 +1108,21 @@
             addToAuto: 'Авто (за типом релізу)',
             categoryField: 'Категорія',
             scanning: 'Сканування...',
+            dupTitle: 'Серіали в кількох теках',
+            dupDesc: 'Теки з тим самим серіалом (однаковий id TMDb, TVDB чи IMDb). Нічого не об\'єднується, доки ти не переглянеш сухий прогін і не підтвердиш.',
+            btnFindDuplicates: 'Знайти',
+            dupNone: 'Кожен серіал лежить в одній теці.',
+            dupEpisodes: '{n} сер.',
+            dupKeep: 'лишити цю теку',
+            dupMergeInto: 'перенести в ту, що лишається',
+            dupPlanBtn: 'Сухий прогін',
+            dupPlanSummary: 'У «{t}» буде перенесено {m} файл(ів) серій (з них {v} як другі версії наявних серій), прибрано {r} заглушок. Поки нічого не змінено.',
+            dupLeft: 'Ці файли не належать плагіну: вони лишаються на місці разом зі своєю текою:',
+            dupApplyBtn: 'Об\'єднати',
+            dupConfirm: 'Перенести {m} файл(ів) серій у «{t}»? Jellyfin покаже об\'єднаний серіал після оновлення.',
+            dupDone: 'Об\'єднано: перенесено {m} файл(ів) серій.',
+            dupRefused: 'Не об\'єднано: {e}',
+            dupPickOne: 'Обери хоча б одну теку, яку перенести в ту, що лишається.',
             orphanTitle: 'Файли торентів, яких уже немає в TorrServer',
             orphanSummary: 'Буде видалено {n} файл(ів) .strm з {t} торент(ів). Поки нічого не видалено.',
             orphanNone: 'Медіатеку синхронізовано. Осиротілих файлів немає.',
@@ -1445,6 +1486,9 @@
             dashTableDesc: t.dashTableDesc,
             btnRefreshText: t.btnRefresh,
             btnScanLibraryText: t.btnScanLibrary,
+            dupTitle: t.dupTitle,
+            dupDesc: t.dupDesc,
+            btnFindDuplicatesText: t.btnFindDuplicates,
             emptyTorrentsMsg: t.emptyTorrentsMsg,
             saveSettingsBtnText: t.btnSaveSettings,
             cfgTorrServerTitle: t.cfgTorrServerTitle,
@@ -3517,6 +3561,88 @@
         });
     }
 
+    // Series in several folders: a list, a dry run per group, and the merge only after an explicit confirmation.
+    async function findDuplicates() {
+        var page = getPage();
+        var panel = page ? page.querySelector('#t2jDuplicatesPanel') : null;
+        if (!panel) return;
+        var t = tr();
+        panel.innerHTML = '';
+        try {
+            var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Library/SeriesDuplicates'), { headers: getAuthHeaders() });
+            if (!res.ok) { showToast(await readHttpError(res)); return; }
+            var groups = pascalKeys(await res.json());
+            if (!groups || !groups.length) { panel.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.dupNone) + '</div>'; return; }
+            panel.innerHTML = groups.map(function (g, gi) {
+                return '<div class="t2j-dup-group" data-t2j-dup="' + gi + '"><h3 class="sectionTitle">' + escapeHtml(g.Title) + '</h3>' +
+                    (g.Folders || []).map(function (f, fi) {
+                        return '<div class="t2j-dup-folder">' +
+                            '<label><input type="radio" name="t2jDupKeep' + gi + '" value="' + fi + '"' + (fi === 0 ? ' checked' : '') + '> ' + escapeHtml(t.dupKeep) + '</label>' +
+                            '<label><input type="checkbox" data-t2j-dup-src="' + fi + '"' + (fi === 0 ? '' : ' checked') + '> ' + escapeHtml(t.dupMergeInto) + '</label>' +
+                            '<span>' + escapeHtml(f.Name) + ' — ' + escapeHtml(fmtT(t.dupEpisodes, { n: f.Episodes })) + '</span></div>';
+                    }).join('') +
+                    '<div class="t2j-testRow"><button type="button" is="emby-button" class="button-flat" data-t2j-dup-plan="' + gi + '"><span>' + escapeHtml(t.dupPlanBtn) + '</span></button></div>' +
+                    '<div class="t2j-dup-plan"></div></div>';
+            }).join('');
+            panel.querySelectorAll('[data-t2j-dup-plan]').forEach(function (btn) {
+                btn.addEventListener('click', function () { planMerge(groups[Number(btn.getAttribute('data-t2j-dup-plan'))], btn.closest('.t2j-dup-group')); });
+            });
+        } catch (e) {
+            showToast(e.message);
+        }
+    }
+
+    function mergeSelection(group, box) {
+        var keep = box.querySelector('input[type=radio]:checked');
+        var keepIndex = keep ? Number(keep.value) : 0;
+        var sources = [];
+        box.querySelectorAll('[data-t2j-dup-src]').forEach(function (c) {
+            var i = Number(c.getAttribute('data-t2j-dup-src'));
+            if (c.checked && i !== keepIndex) sources.push(group.Folders[i].Dir);
+        });
+        return { TargetDir: group.Folders[keepIndex].Dir, SourceDirs: sources };
+    }
+
+    async function planMerge(group, box) {
+        var t = tr();
+        var out = box.querySelector('.t2j-dup-plan');
+        var request = mergeSelection(group, box);
+        if (!request.SourceDirs.length) { out.innerHTML = '<div class="fieldDescription t2j-error">' + escapeHtml(t.dupPickOne) + '</div>'; return; }
+        out.innerHTML = '';
+        try {
+            var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Library/SeriesMerge'), { method: 'POST', headers: getAuthHeaders(), body: JSON.stringify(request) });
+            var plan = pascalKeys(await res.json().catch(function () { return {}; }));
+            if (!res.ok || plan.Refused) { out.innerHTML = '<div class="fieldDescription t2j-error">' + escapeHtml(fmtT(t.dupRefused, { e: plan.Refused || plan.Error || ('HTTP ' + res.status) })) + '</div>'; return; }
+            var targetName = request.TargetDir.split(/[\\/]/).pop();
+            var vars = { m: (plan.Moves || []).length, v: (plan.Moves || []).filter(function (x) { return x.SecondVersion; }).length, r: (plan.Removed || []).length, t: targetName };
+            var html = '<div class="fieldDescription">' + escapeHtml(fmtT(t.dupPlanSummary, vars)) + '</div>';
+            html += '<div class="t2j-orphan-list">' + (plan.Moves || []).map(function (x) { return '<div>' + escapeHtml(x.From) + ' → ' + escapeHtml(x.To) + (x.SecondVersion ? ' (2)' : '') + '</div>'; }).join('') + '</div>';
+            if ((plan.Left || []).length) {
+                html += '<div class="fieldDescription">' + escapeHtml(t.dupLeft) + '</div><div class="t2j-orphan-list">' + plan.Left.map(function (x) { return '<div>' + escapeHtml(x) + '</div>'; }).join('') + '</div>';
+            }
+            html += '<div class="t2j-testRow"><button type="button" is="emby-button" class="raised" data-t2j-dup-apply="1"><span>' + escapeHtml(t.dupApplyBtn) + '</span></button></div>';
+            out.innerHTML = html;
+            out.querySelector('[data-t2j-dup-apply]').addEventListener('click', async function () {
+                if (!window.confirm(fmtT(t.dupConfirm, vars))) return;
+                this.disabled = true;
+                var applied = await fetch(getApiUrl('Plugins/Torr2Jelly/Library/SeriesMerge'), {
+                    method: 'POST', headers: getAuthHeaders(),
+                    body: JSON.stringify({ TargetDir: request.TargetDir, SourceDirs: request.SourceDirs, ConfirmToken: plan.Token })
+                });
+                var result = pascalKeys(await applied.json().catch(function () { return {}; }));
+                if (applied.ok && !result.Refused) {
+                    showToast(fmtT(tr().dupDone, { m: (result.Moves || []).length }));
+                    findDuplicates();
+                } else {
+                    out.innerHTML = '<div class="fieldDescription t2j-error">' + escapeHtml(fmtT(tr().dupRefused, { e: result.Refused || ('HTTP ' + applied.status) })) + '</div>';
+                }
+            });
+        } catch (e) {
+            showToast(e.message);
+        }
+    }
+    window.t2jFindDuplicates = findDuplicates;
+
     async function syncLibrary(buttonEl, textEl) {
         if (buttonEl) buttonEl.disabled = true;
         if (textEl) textEl.textContent = tr().scanning;
@@ -4881,6 +5007,7 @@
         // Torrents
         on(q('#refreshTorrentsBtn'), 'click', function () { loadTorrents(true); });
         on(q('#scanLibraryBtn'), 'click', function () { window.t2jScanLibrary(); });
+        on(q('#findDuplicatesBtn'), 'click', function () { window.t2jFindDuplicates(); });
         on(q('#torrentsListTable'), 'change', function (e) {
             var sel = e.target.closest ? e.target.closest('.t2j-recat-select') : null;
             if (sel) window.t2jRecategorize(sel);

@@ -305,3 +305,17 @@ public class MovieAlternativesResponseDto
     public List<MovieStreamInfoDto> ExistingStreams { get; set; } = new();
     public List<TorrentSearchResult> Alternatives { get; set; } = new();
 }
+
+/// <summary>
+/// Body of <c>POST Library/SeriesMerge</c>: merge <see cref="SourceDirs"/> into <see cref="TargetDir"/>. Without
+/// <see cref="ConfirmToken"/> it is a dry run that returns the plan and its token; with the token of that plan the merge
+/// is done (refused when the folders changed meanwhile).
+/// </summary>
+public class SeriesMergeRequestDto
+{
+    public string TargetDir { get; set; } = string.Empty;
+
+    public List<string> SourceDirs { get; set; } = new();
+
+    public string? ConfirmToken { get; set; }
+}

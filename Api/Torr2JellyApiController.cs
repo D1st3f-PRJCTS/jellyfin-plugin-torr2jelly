@@ -605,6 +605,43 @@ public class Torr2JellyApiController : ControllerBase
         return Ok(new { success = true, deleted });
     }
 
+    /// <summary>
+    /// Folders that hold the same series (same TMDb, TVDB or IMDb id), most episodes first. Nothing is merged by itself:
+    /// see <c>POST Library/SeriesMerge</c>.
+    /// </summary>
+    [HttpGet("Library/SeriesDuplicates")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<SeriesDuplicateGroup>>> GetSeriesDuplicates(CancellationToken cancellationToken)
+    {
+        return Ok(await Task.Run(() => _strmEngine.FindSeriesDuplicates(), cancellationToken));
+    }
+
+    /// <summary>
+    /// Merges series folders into one. Without a confirmation token: the dry run (which files move where, which become
+    /// second versions, which placeholders go, what stays) and its token. With that token: the merge itself, as one
+    /// transaction; refused (409) when the folders changed since the dry run.
+    /// </summary>
+    [HttpPost("Library/SeriesMerge")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<SeriesMergePlan>> MergeSeries([FromBody] SeriesMergeRequestDto req, CancellationToken cancellationToken)
+    {
+        if (req == null || string.IsNullOrWhiteSpace(req.TargetDir) || req.SourceDirs == null || req.SourceDirs.Count == 0)
+        {
+            return BadRequest(new { error = "A target folder and at least one folder to merge into it are required." });
+        }
+
+        if (string.IsNullOrWhiteSpace(req.ConfirmToken))
+        {
+            var plan = await Task.Run(() => _strmEngine.PlanSeriesMerge(req.TargetDir, req.SourceDirs), cancellationToken);
+            return plan.Refused == null ? Ok(plan) : BadRequest(plan);
+        }
+
+        var result = await _strmEngine.MergeSeriesAsync(req.TargetDir, req.SourceDirs, req.ConfirmToken, cancellationToken);
+        return result.Refused == null ? Ok(result) : Conflict(result);
+    }
+
     [HttpPost("Library/ScanTargeted")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

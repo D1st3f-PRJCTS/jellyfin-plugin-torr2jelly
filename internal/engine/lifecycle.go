@@ -446,6 +446,8 @@ func (e *Engine) reap() {
 		a          *Active
 		until      int64
 		incomplete bool
+		// Owed seeding by a tracker rule with hours > 0 (hit-and-run hosts): no limit stops it.
+		ruled bool
 	}
 	var drop []*Active
 	var reasons []string
@@ -483,7 +485,7 @@ func (e *Engine) reap() {
 			// on incomplete seeders: stopping it early is what the rule is there to prevent.
 			rule, ruled := e.seedRule(rec)
 			ruled = ruled && rule.Hours > 0
-			seeders = append(seeders, seeder{a, rec.SeedUntil, a.t.BytesMissing() > 0 && !ruled})
+			seeders = append(seeders, seeder{a, rec.SeedUntil, a.t.BytesMissing() > 0, ruled})
 		}
 		if why != "seeding" && a.seedPin != nil {
 			a.seedPin.Release()
@@ -494,9 +496,14 @@ func (e *Engine) reap() {
 	// leeching for the trackers) have a limit of their own: trackers cap simultaneous downloads.
 	sort.Slice(seeders, func(i, j int) bool { return seeders[i].until > seeders[j].until })
 	c := e.conf()
-	kept, incomplete := 0, 0
+	kept, incomplete, ruled := 0, 0, 0
 	for _, sd := range seeders {
 		switch {
+		case sd.ruled:
+			// Stopping it early is what the rule is there to prevent: it takes a slot, but no
+			// limit drops it.
+			kept++
+			ruled++
 		case sd.incomplete && c.SeedMaxIncomplete > 0 && incomplete >= c.SeedMaxIncomplete:
 			drop = append(drop, sd.a)
 			reasons = append(reasons, "seed-limit-incomplete")
@@ -509,6 +516,11 @@ func (e *Engine) reap() {
 				incomplete++
 			}
 		}
+	}
+	if c.SeedMaxActive > 0 && ruled > c.SeedMaxActive && now.Sub(e.ruledWarnAt) > 10*time.Minute {
+		e.ruledWarnAt = now
+		e.log.Warn("more torrents owed seeding by tracker rules than seeding.max_active; none is stopped early",
+			"owed", ruled, "max_active", c.SeedMaxActive)
 	}
 	for _, a := range drop {
 		delete(e.active, a.hash)

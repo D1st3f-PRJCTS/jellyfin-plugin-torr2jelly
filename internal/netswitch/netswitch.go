@@ -44,12 +44,52 @@ type Set struct {
 // ErrNetworkChanged: the network changed while a dial was in flight; the connection was closed.
 var ErrNetworkChanged = errors.New("network changed during the dial")
 
+// ErrConnReset: the connection was reset before it could be used (it has no addresses any more).
+var ErrConnReset = errors.New("connection reset before use")
+
+// hasAddrs reports whether both ends of c still have an address. An interface holding a typed nil
+// counts as missing.
+func hasAddrs(c net.Conn) bool {
+	return addrOK(c.LocalAddr()) && addrOK(c.RemoteAddr())
+}
+
+func addrOK(a net.Addr) bool {
+	if a == nil {
+		return false
+	}
+	switch v := a.(type) {
+	case *net.TCPAddr:
+		return v != nil
+	case *net.UDPAddr:
+		return v != nil
+	}
+	return true
+}
+
 // trackedConn is a TCP connection of the set, remembered with the network it belongs to.
 type trackedConn struct {
 	net.Conn
 	s    *Set
 	nw   Network
 	once sync.Once
+	// The addresses as they were when the connection was made. A userspace (netstack) connection
+	// reports a nil address once its peer has reset it, and anacrolix dereferences the address it
+	// reads after Accept: the cached one keeps that from crashing the engine.
+	local, remote net.Addr
+}
+
+func (c *trackedConn) LocalAddr() net.Addr {
+	if c.local != nil {
+		return c.local
+	}
+	return c.Conn.LocalAddr()
+}
+
+func (c *trackedConn) RemoteAddr() net.Addr {
+	if c.remote != nil {
+		return c.remote
+	}
+	return c.Conn.RemoteAddr()
 }
 
 func (c *trackedConn) Close() error {
@@ -58,7 +98,7 @@ func (c *trackedConn) Close() error {
 }
 
 func (s *Set) track(c net.Conn, nw Network) net.Conn {
-	tc := &trackedConn{Conn: c, s: s, nw: nw}
+	tc := &trackedConn{Conn: c, s: s, nw: nw, local: c.LocalAddr(), remote: c.RemoteAddr()}
 	s.cmu.Lock()
 	if s.conns == nil {
 		s.conns = map[*trackedConn]struct{}{}
@@ -182,6 +222,11 @@ func (s *Set) DialContext(ctx context.Context, network, addr string) (net.Conn, 
 	}
 	if !strings.HasPrefix(network, "tcp") {
 		return c, nil
+	}
+	if !hasAddrs(c) {
+		// Reset before it was handed over (see trackedConn).
+		c.Close()
+		return nil, ErrConnReset
 	}
 	tc := s.track(c, nw)
 	if s.Network() != nw {
@@ -477,6 +522,12 @@ func (l *Listener) acceptLoop(s net.Listener, nw Network) {
 			continue
 		}
 		delay = 0
+		if !hasAddrs(c) {
+			// The peer reset it already: a netstack connection then has no addresses, which
+			// anacrolix would dereference. Nothing to accept.
+			c.Close()
+			continue
+		}
 		// Track first, then check: a network change between the two would otherwise miss it.
 		c = l.set.track(c, nw)
 		if l.current() != s || l.set.Network() != nw {

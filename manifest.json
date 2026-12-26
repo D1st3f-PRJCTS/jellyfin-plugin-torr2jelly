@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.14.1.0",
+        "changelog": "Fixes a crash of the built-in engine in VPN mode: an incoming peer connection reset at the wrong moment could take the engine down. A crashed engine is now restarted within seconds instead of after five minutes. Notifications and messages name the built-in engine instead of TorrServer when it is in use.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.14.1.0/Torr2Jelly_1.14.1.0.zip",
+        "checksum": "91160945e8701ba5d51d4ffe92ada28c",
+        "timestamp": "2026-12-26T21:13:10Z"
+      },
+      {
         "version": "1.14.0.0",
         "changelog": "A fresh installation streams with the built-in engine right away: the plugin downloads and verifies the engine for its platform and starts it, with no separate TorrServer to set up. An existing installation keeps its streaming backend, so anyone on an external TorrServer stays on it. New README with screenshots; details moved to docs/.",
         "targetAbi": "10.9.0.0",

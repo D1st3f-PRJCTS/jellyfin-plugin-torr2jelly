@@ -535,7 +535,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
     public Task<TorrTorrent?>? SlowManualAdd;
     public TaskCompletionSource? ManualAddStarted, ReleaseManualAdd;
     public string ActualCategory = "Movies";
-    public int Uploads, Removals, Gets;
+    public int Uploads, Removals, Gets, Downloads;
     public TorrentMetadata Metadata;
     public StrmEngine Engine;
     public ImdbRatings Ratings;
@@ -587,6 +587,8 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
         Client = new TorrClientService(NullLogger<TorrClientService>.Instance, this, daemon, paths);
         Service = new MovieDiscoveryService(tmdb, Ratings, Engine, search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), lib, NullLogger<MovieDiscoveryService>.Instance);
     }
+    public MovieDiscoveryService NewService(Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null, UkrUpgradeService? ukr = null, TorrentGrabMemory? grabs = null)
+        => new(new TmdbClient(NullLogger<TmdbClient>.Instance, this), Ratings, Engine, Search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), Lib, NullLogger<MovieDiscoveryService>.Instance, notifier, ukr, grabs);
     public string MarkerPath => Path.Combine(Root, "data", "torr2jelly-discovery-pending", Metadata.Hash);
     public Guid SetPendingMarker()
     {
@@ -612,6 +614,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
         {
             if (uri.AbsolutePath.StartsWith("/download"))
             {
+                Downloads++;
                 if (DownloadFails) return new(HttpStatusCode.ServiceUnavailable);
                 if (DownloadNotTorrent) return new(HttpStatusCode.OK) { Content = new StringContent("<html>not a torrent</html>") };
                 return new(HttpStatusCode.OK) { Content = new ByteArrayContent(_torrent) };

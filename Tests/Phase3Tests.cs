@@ -24,6 +24,7 @@ public static partial class Phase3Tests
         await PrewarmTests(check);
         FeatureSettingsTests(check);
         await RunExtraAsync(check);
+        await RunReviewAsync(check);
     }
 
     private static TorrentSearchResult Rel(string title, long size = 0, int seeders = 5, string url = "")

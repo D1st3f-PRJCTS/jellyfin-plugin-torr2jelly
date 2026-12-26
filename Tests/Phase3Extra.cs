@@ -73,7 +73,7 @@ public static partial class Phase3Tests
             f.Config.Categories = new() { new("Shows", "shows", "show", new() { 5000 }, true), new("Movies", "movies", "movie", new() { 2000 }, true) };
             var svc = f.NewUpgrade();
             var folder = Directory.CreateDirectory(Path.Combine(f.Config.MediaRootPath, "movies", "Probed (2020)")).FullName;
-            var file = Path.Combine(folder, "Probed.strm");
+            var file = Path.Combine(folder, "Probed (2020).strm");
             File.WriteAllText(file, "http://torrserver.test/stream?link=" + Hex('a') + "&index=1&play\n");
             var probed = Item(Audio("eng"));
             svc.ListLibrary = () => new[] { new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), false, "Probed", "Probed", 2020, file, null, 1, null) };

@@ -361,6 +361,8 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
     public List<string> Searches = new();
     public int Uploads, Downloads, TmdbCalls, Gets;
     public bool ServerHidesFiles, TmdbDown, ServerDown, DownloadFails;
+    /// <summary>The size of every episode file the fixture's torrents hold (default: about a kilobyte).</summary>
+    public long? EpisodeLength;
 
     // TorrServer: hash -> (title, files)
     public Dictionary<string, (string Title, List<TorrTorrentFile> Files)> Server = new(StringComparer.OrdinalIgnoreCase);
@@ -406,12 +408,12 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
         Service = NewService();
     }
 
-    public NewEpisodesService NewService(WatchedStateGuard? guard = null) => new(_tmdb, Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<NewEpisodesService>.Instance, guard)
+    public NewEpisodesService NewService(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null, UkrUpgradeService? ukr = null, TorrentGrabMemory? grabs = null) => new(_tmdb, Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<NewEpisodesService>.Instance, guard, notifier, ukr, grabs)
     {
         SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1), Clock = () => Now
     };
 
-    public UkrUpgradeService NewUpgrade(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null) => new(Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<UkrUpgradeService>.Instance, guard, notifier)
+    public UkrUpgradeService NewUpgrade(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null, TorrentGrabMemory? grabs = null, IUserManager? users = null, IUserDataManager? userData = null) => new(Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<UkrUpgradeService>.Instance, guard, notifier, grabs, users, userData)
     {
         SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1), Clock = () => Now
     };
@@ -468,12 +470,25 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
     }
 
     /// <summary>A release the indexer returns. Returns its hash.</summary>
-    public string Offer(string seed, string title, int season, int from, int to, int? tvdb = 77, bool freeleech = true, int seeders = 5)
+    public string Offer(string seed, string title, int season, int from, int to, int? tvdb = 77, bool freeleech = true, int seeders = 5, long size = 1000, bool withHash = true)
     {
         var bytes = Build(seed, title, season, from, to);
         var hash = TorrentMetadata.Read(bytes)!.Hash;
         _torrents[seed] = bytes;
-        Offers.Add(new { title, size = 1000, seeders, protocol = "torrent", indexer = "Test", infoHash = hash, downloadUrl = "http://indexer.test/download/" + seed, tvdbId = tvdb, indexerFlags = freeleech ? new[] { "freeleech" } : Array.Empty<string>() });
+        Offers.Add(new { title, size, seeders, protocol = "torrent", indexer = "Test", infoHash = withHash ? hash : "", downloadUrl = "http://indexer.test/download/" + seed, tvdbId = tvdb, indexerFlags = freeleech ? new[] { "freeleech" } : Array.Empty<string>() });
+        return hash;
+    }
+
+    /// <summary>A release whose torrent holds exactly these files (path, length); returns its hash.</summary>
+    public string OfferFiles(string seed, string title, (string Path, long Length)[] files, int? tvdb = 77, int seeders = 5)
+    {
+        var sb = new StringBuilder();
+        foreach (var (path, length) in files) sb.Append("d6:lengthi").Append(length).Append("e4:pathl").Append(path.Length).Append(':').Append(path).Append("ee");
+        var name = "Show." + seed;
+        var bytes = Encoding.UTF8.GetBytes("d4:infod5:filesl" + sb + "e4:name" + name.Length + ":" + name + "ee");
+        var hash = TorrentMetadata.Read(bytes)!.Hash;
+        _torrents[seed] = bytes;
+        Offers.Add(new { title, size = 1000, seeders, protocol = "torrent", indexer = "Test", infoHash = hash, downloadUrl = "http://indexer.test/download/" + seed, tvdbId = tvdb, indexerFlags = new[] { "freeleech" } });
         return hash;
     }
 
@@ -491,9 +506,9 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
 
     public IEnumerable<string> AllStrmText() => Directory.GetFiles(SeriesDir, "*.strm", SearchOption.AllDirectories).Select(File.ReadAllText);
 
-    private static byte[] Build(string seed, string title, int season, int from, int to) => Build(seed, (season, from, to));
+    private byte[] Build(string seed, string title, int season, int from, int to) => Build(seed, (season, from, to));
 
-    private static byte[] Build(string seed, params (int Season, int From, int To)[] parts)
+    private byte[] Build(string seed, params (int Season, int From, int To)[] parts)
     {
         var name = "Show." + seed;
         var files = new StringBuilder();
@@ -502,7 +517,7 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
             for (var e = from; e <= to; e++)
             {
                 var file = $"Show.S{season:D2}E{e:D2}.mkv";
-                files.Append("d6:lengthi").Append(1000 + e).Append("e4:pathl").Append(file.Length).Append(':').Append(file).Append("ee");
+                files.Append("d6:lengthi").Append(EpisodeLength ?? 1000 + e).Append("e4:pathl").Append(file.Length).Append(':').Append(file).Append("ee");
             }
         }
 

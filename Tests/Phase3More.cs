@@ -10,8 +10,8 @@ public static partial class Phase3Tests
     private static byte[] MultiFile(string name, params (string Path, int Length)[] files)
     {
         var sb = new StringBuilder();
-        foreach (var (path, length) in files) sb.Append("d6:lengthi").Append(length).Append("e4:pathl").Append(path.Length).Append(':').Append(path).Append("ee");
-        return Encoding.UTF8.GetBytes("d4:infod5:filesl" + sb + "e4:name" + name.Length + ":" + name + "ee");
+        foreach (var (path, length) in files) sb.Append("d6:lengthi").Append(length).Append("e4:pathl").Append(string.Concat(path.Split('/').Select(c => Encoding.UTF8.GetByteCount(c) + ":" + c))).Append("ee");
+        return Encoding.UTF8.GetBytes("d4:infod5:filesl" + sb + "e4:name" + Encoding.UTF8.GetByteCount(name) + ":" + name + "ee");
     }
 
     // ---------------------------------------------------------------- 6
@@ -157,13 +157,13 @@ public static partial class Phase3Tests
             var svc = f.NewUpgrade();
             string MovieDir(string name) => Directory.CreateDirectory(Path.Combine(f.Config.MediaRootPath, "movies", name)).FullName;
             string Strm(string dir, string file, char hash) { var p = Path.Combine(dir, file); File.WriteAllText(p, "http://torrserver.test/stream?link=" + Hex(hash) + "&index=1&play\n"); return p; }
-            UkrUpgradeService.LibraryEntry Entry(string dir, string name) => new(Guid.NewGuid(), false, name, name, 2020, Path.Combine(dir, "x.strm"), null, 1, null);
+            UkrUpgradeService.LibraryEntry Entry(string dir, string name) => new(Guid.NewGuid(), false, name, name, 2020, Path.Combine(dir, Path.GetFileName(dir) + ".strm"), null, 1, null);
 
-            var single = MovieDir("Single (2020)"); var s1 = Strm(single, "Single.strm", 'a');
-            var withUkr = MovieDir("WithUkr (2020)"); var w1 = Strm(withUkr, "WithUkr.strm", 'b'); Strm(withUkr, "WithUkr UKR.strm", 'c');
-            var withUnknown = MovieDir("WithUnknown (2020)"); var u1 = Strm(withUnknown, "A.strm", 'd'); Strm(withUnknown, "B.strm", 'e');
-            var bothNoted = MovieDir("Both (2020)"); var b1 = Strm(bothNoted, "A.strm", 'f'); var b2 = Strm(bothNoted, "B.strm", '1');
-            var unprobed = MovieDir("Unprobed (2020)"); Strm(unprobed, "A.strm", '2');
+            var single = MovieDir("Single (2020)"); var s1 = Strm(single, "Single (2020).strm", 'a');
+            var withUkr = MovieDir("WithUkr (2020)"); var w1 = Strm(withUkr, "WithUkr (2020).strm", 'b'); Strm(withUkr, "WithUkr (2020) - UKR.strm", 'c');
+            var withUnknown = MovieDir("WithUnknown (2020)"); var u1 = Strm(withUnknown, "WithUnknown (2020).strm", 'd'); Strm(withUnknown, "WithUnknown (2020) - B.strm", 'e');
+            var bothNoted = MovieDir("Both (2020)"); var b1 = Strm(bothNoted, "Both (2020).strm", 'f'); var b2 = Strm(bothNoted, "Both (2020) - B.strm", '1');
+            var unprobed = MovieDir("Unprobed (2020)"); Strm(unprobed, "Unprobed (2020).strm", '2');
             svc.ListLibrary = () => new[] { Entry(single, "Single"), Entry(withUkr, "WithUkr"), Entry(withUnknown, "WithUnknown"), Entry(bothNoted, "Both"), Entry(unprobed, "Unprobed") };
             svc.NoteAddedWithoutUkrainian(new[] { s1, w1, u1, b1, b2 }, "Film 1080p");
             var titles = new Dictionary<string, string> { [Hex('c')] = "Film 2xUkr/Eng 1080p" };
@@ -281,12 +281,21 @@ public static partial class Phase3Tests
     private sealed class FakeHttp : HttpMessageHandler, IHttpClientFactory
     {
         public Func<HttpRequestMessage, HttpResponseMessage> Respond = _ => new HttpResponseMessage(System.Net.HttpStatusCode.OK);
+        /// <summary>TorrServer's /settings (the prewarm asks whether it keeps its cache on disk); not counted among Requests.</summary>
+        public Func<HttpRequestMessage, HttpResponseMessage> RespondSettings = _ => new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{\"UseDisk\":true}") };
+        public List<string> SettingsRequests = new();
         public List<(string Method, Uri Uri, string Body, IDictionary<string, string> Headers)> Requests = new();
         public HttpClient CreateClient(string name) => new(this, false);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var body = request.Content == null ? "" : await request.Content.ReadAsStringAsync(ct);
             var headers = request.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase);
+            if (request.RequestUri!.AbsolutePath == "/settings")
+            {
+                lock (Requests) SettingsRequests.Add(body);
+                return RespondSettings(request);
+            }
+
             lock (Requests) Requests.Add((request.Method.Method, request.RequestUri!, body, headers));
             return Respond(request);
         }

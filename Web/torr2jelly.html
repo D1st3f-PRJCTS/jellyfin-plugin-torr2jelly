@@ -162,6 +162,9 @@
 #torr2jellyPage .t2j-callout .fieldDescription { margin: .3em 0; padding: 0; }
 #torr2jellyPage .t2j-callout .t2j-testRow { margin: .8em 0 0; }
 #torr2jellyPage .t2j-mode-panel .t2j-sub-title { margin-top: 1.4em; }
+#torr2jellyPage .t2j-import-alt { margin: -.8em 0 1.5em; }
+#torr2jellyPage .t2j-linkbtn { padding: 0; font: inherit; color: var(--jf-palette-primary-main, #00a4dc); background: none; border: 0; cursor: pointer; text-decoration: underline; }
+#torr2jellyPage .t2j-linkbtn:disabled { opacity: .5; cursor: default; }
 @media (max-width: 40em) {
     #torr2jellyPage .t2j-group-body { padding: .2em .7em 1em; }
     #torr2jellyPage .t2j-seg-btn { flex: 1 1 100%; justify-content: flex-start; }
@@ -695,10 +698,6 @@
 
                         <h3 class="t2j-sub-title" data-t2je="cacheTitle">Cache</h3>
                         <div class="inputContainer">
-                            <input is="emby-input" type="text" id="t2jeCacheDir" label="Cache folder">
-                            <div class="fieldDescription"><span data-t2je="cacheDirDesc">Torrent data. Not inside Jellyfin's cache folder (Jellyfin deletes files older than 30 days there). Empty:</span> <span id="t2jeCacheDirEffective"></span></div>
-                        </div>
-                        <div class="inputContainer">
                             <input is="emby-input" type="number" id="t2jeBudget" label="Disk space for the cache (GB, all torrents together)" min="1" step="1">
                         </div>
 
@@ -707,16 +706,10 @@
                             <input is="emby-input" type="number" id="t2jeUpload" label="Upload limit (KiB/s, 0 = unlimited)" min="0" step="1">
                         </div>
                         <div class="inputContainer">
-                            <input is="emby-input" type="number" id="t2jeDownload" label="Download limit (KiB/s, 0 = unlimited)" min="0" step="1">
-                        </div>
-                        <div class="inputContainer">
                             <input is="emby-input" type="number" id="t2jeSeedRatio" label="Seed after viewing up to ratio (0 = no seeding)" min="0" max="100" step="0.1">
                         </div>
                         <div class="inputContainer">
                             <input is="emby-input" type="number" id="t2jeSeedHours" label="...or for at most (hours)" min="0" step="1">
-                        </div>
-                        <div class="inputContainer">
-                            <input is="emby-input" type="number" id="t2jeSeedWhileStreaming" label="Seeding limit while a stream plays (KiB/s, 0 = none)" min="0" step="1">
                         </div>
 
                         <h3 class="t2j-sub-title" data-t2je="vpnTitle">VPN (WireGuard)</h3>
@@ -747,29 +740,40 @@
 
                         <div id="t2jeImportBlock" class="hidden">
                             <h3 class="t2j-sub-title" data-t2je="importTitle">Move the list from TorrServer</h3>
-                            <div class="fieldDescription" data-t2je="importDesc">One-off help for the move: brings TorrServer's torrents (their files, trackers and categories) into the built-in engine, so the library keeps playing after the switch. The cache is not moved; the engine downloads again what is watched.</div>
-                            <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="t2jeEnabled"><span data-t2je="enabled">Run the built-in engine next to TorrServer</span></label>
-                            <div class="fieldDescription checkboxFieldDescription" data-t2je="enabledDesc">Needed for the move ("Start the engine" above turns it on too). Takes effect when the settings are saved.</div>
-                            <div class="t2j-testRow">
-                                <button type="button" is="emby-button" class="button-flat" id="t2jeImportPreviewBtn"><span data-t2je="importCheck">Compare with TorrServer</span></button>
-                                <span class="fieldDescription" id="t2jeImportPreview"></span>
-                            </div>
-                            <div class="fieldDescription" data-t2je="importDbDesc">TorrServer gives out its list without the torrent files, so a copy of its config.db is needed (the live file is locked while TorrServer runs).</div>
+                            <div class="fieldDescription" data-t2je="importDesc">One-off help for the move: brings TorrServer's torrents (their files, trackers and categories) into the built-in engine, so the library keeps playing after the switch. The cache is not moved.</div>
+                            <div class="fieldDescription" id="t2jeImportPreview" role="status"></div>
                             <div class="inputContainer">
-                                <input is="emby-input" type="text" id="t2jeImportPath" label="Path of a copy of config.db on the Jellyfin server">
+                                <input is="emby-input" type="text" id="t2jeImportPath" label="Path of a copy of TorrServer's config.db on the Jellyfin server">
+                                <div class="fieldDescription" data-t2je="importDbDesc">A copy, because the live file is locked while TorrServer runs.</div>
                             </div>
                             <div class="t2j-testRow">
-                                <button type="button" is="emby-button" class="raised" id="t2jeImportPathBtn"><span data-t2je="importPath">Move from this path</span></button>
+                                <button type="button" is="emby-button" class="raised" id="t2jeImportPathBtn"><span data-t2je="importPath">Move the list</span></button>
+                                <span class="fieldDescription" id="t2jeImportResult" role="status"></span>
+                            </div>
+                            <div class="fieldDescription t2j-import-alt">
                                 <input type="file" id="t2jeImportFile" class="hidden">
-                                <button type="button" is="emby-button" class="raised" id="t2jeImportFileBtn"><span data-t2je="importUpload">Upload config.db</span></button>
-                                <span class="fieldDescription" id="t2jeImportResult"></span>
+                                <span data-t2je="importOr">Or</span> <button type="button" class="t2j-linkbtn" id="t2jeImportFileBtn"><span data-t2je="importUpload">upload a copy of config.db from this computer</span></button>
                             </div>
                         </div>
 
                         <details class="t2j-advanced">
                             <summary class="fieldDescription" data-t2j-ui="advanced">Advanced</summary>
                             <div class="inputContainer">
+                                <input is="emby-input" type="text" id="t2jeCacheDir" label="Cache folder">
+                                <div class="fieldDescription"><span data-t2je="cacheDirDesc">Torrent data. Not inside Jellyfin's cache folder (Jellyfin deletes files older than 30 days there). Empty:</span> <span id="t2jeCacheDirEffective"></span></div>
+                            </div>
+                            <div class="inputContainer">
                                 <input is="emby-input" type="number" id="t2jeMinFree" label="Keep free on the cache disk (GB)" min="0" step="1">
+                            </div>
+                            <div class="inputContainer">
+                                <input is="emby-input" type="number" id="t2jeDownload" label="Download limit (KiB/s, 0 = unlimited)" min="0" step="1">
+                            </div>
+                            <div class="inputContainer">
+                                <input is="emby-input" type="number" id="t2jeSeedWhileStreaming" label="Seeding limit while a stream plays (KiB/s, 0 = none)" min="0" step="1">
+                            </div>
+                            <div id="t2jeEnabledRow">
+                                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="t2jeEnabled"><span data-t2je="enabled">Run the built-in engine next to TorrServer</span></label>
+                                <div class="fieldDescription checkboxFieldDescription" data-t2je="enabledDesc">Needed to move the list from TorrServer; "Start the engine" above turns it on too. Takes effect when the settings are saved.</div>
                             </div>
                             <div class="inputContainer">
                                 <input is="emby-input" type="number" id="t2jePeerPort" label="Peer port (0 = automatic)" min="0" max="65535" step="1">
@@ -5636,7 +5640,7 @@
             cardEmbedded: 'Built-in', recommended: 'recommended', cardEmbeddedDesc: 'Runs inside the plugin; no separate TorrServer needed. Optional VPN for the torrent traffic.',
             cardExternal: 'External TorrServer', cardExternalDesc: 'A TorrServer you run yourself, at its own address.', inUse: 'in use',
             restart: 'Restart engine', cacheTitle: 'Cache', shareTitle: 'Upload and seeding', vpnTitle: 'VPN (WireGuard)', privateTitle: 'Private trackers',
-            enabled: 'Run the built-in engine next to TorrServer', enabledDesc: 'Needed for the move ("Start the engine" above turns it on too). Takes effect when the settings are saved.',
+            enabled: 'Run the built-in engine next to TorrServer', enabledDesc: 'Needed to move the list from TorrServer; "Start the engine" above turns it on too. Takes effect when the settings are saved.',
             apiPort: 'Engine port on this server', apiPortDesc: 'The engine listens on 127.0.0.1 only; Jellyfin reads the streams through it.',
             cacheDir: 'Cache folder', cacheDirDesc: 'Torrent data. Not inside Jellyfin\'s cache folder (Jellyfin deletes files older than 30 days there). Empty:',
             budget: 'Disk space for the cache (GB, all torrents together)', minFree: 'Keep free on the cache disk (GB)',
@@ -5656,10 +5660,10 @@
             vpnOffConfirm: 'Turn the VPN off? Trackers and other peers will see this server\'s IP address.',
             saved: 'Saved.', engineSaveFailed: 'Engine settings not saved: ',
             importTitle: 'Move the list from TorrServer',
-            importDesc: 'One-off help for the move: brings TorrServer\'s torrents (their files, trackers and categories) into the built-in engine, so the library keeps playing after the switch. The cache is not moved; the engine downloads again what is watched.',
-            importDbDesc: 'TorrServer gives out its list without the torrent files, so a copy of its config.db is needed (the live file is locked while TorrServer runs).',
-            importCheck: 'Compare with TorrServer', importPathLabel: 'Path of a copy of config.db on the Jellyfin server', importPath: 'Move from this path', importUpload: 'Upload config.db',
-            importPreview: 'TorrServer: {total} torrents, already in the engine: {have}, to move: {todo}.', importNoTs: 'TorrServer did not answer.', importNoEngine: 'The built-in engine does not run yet: turn it on above and save.',
+            importDesc: 'One-off help for the move: brings TorrServer\'s torrents (their files, trackers and categories) into the built-in engine, so the library keeps playing after the switch. The cache is not moved.',
+            importDbDesc: 'A copy, because the live file is locked while TorrServer runs.',
+            importPathLabel: 'Path of a copy of TorrServer\'s config.db on the Jellyfin server', importPath: 'Move the list', importOr: 'Or', importUpload: 'upload a copy of config.db from this computer',
+            importPreview: 'TorrServer: {total} torrents, already in the engine: {have}, to move: {todo}.', importNoTs: 'TorrServer did not answer.', importNoEngine: 'The built-in engine does not run yet: start it with "Start the engine" above.', importNeedPath: 'Enter the path of the copy first.',
             imported: 'Moved: {imported}, updated: {updated}, skipped: {skipped}, errors: {errors}.', working: 'Working…',
             toEmbeddedTitle: 'Switch to the built-in engine?', toExternalTitle: 'Switch to the external TorrServer?',
             toEmbeddedExplain: 'The plugin starts its own engine and rewrites the address in the library files (.strm) so they play through it. Nothing is deleted; a library scan follows. Unsaved changes on this page are saved first.',
@@ -5686,7 +5690,7 @@
             cardEmbedded: 'Вбудований', recommended: 'рекомендовано', cardEmbeddedDesc: 'Працює в самому плагіні, окремий TorrServer не потрібен. За бажанням — VPN для торент-трафіку.',
             cardExternal: 'Зовнішній TorrServer', cardExternalDesc: 'TorrServer, який ви запускаєте самі, за його адресою.', inUse: 'використовується',
             restart: 'Перезапустити двигун', cacheTitle: 'Кеш', shareTitle: 'Віддача й сідування', vpnTitle: 'VPN (WireGuard)', privateTitle: 'Приватні трекери',
-            enabled: 'Запускати вбудований двигун поруч із TorrServer', enabledDesc: 'Потрібно для перенесення (кнопка «Запустити двигун» вище теж це вмикає). Діє після збереження налаштувань.',
+            enabled: 'Запускати вбудований двигун поруч із TorrServer', enabledDesc: 'Потрібно, щоб перенести список з TorrServer; кнопка «Запустити двигун» вище теж це вмикає. Діє після збереження налаштувань.',
             apiPort: 'Порт двигуна на цьому сервері', apiPortDesc: 'Двигун слухає лише 127.0.0.1; Jellyfin читає стріми через нього.',
             cacheDir: 'Тека кешу', cacheDirDesc: 'Дані торентів. Не в теці кешу Jellyfin (там Jellyfin видаляє файли, старші за 30 днів). Порожньо:',
             budget: 'Місце для кешу (ГБ, на всі торенти разом)', minFree: 'Лишати вільним на диску кешу (ГБ)',
@@ -5706,10 +5710,10 @@
             vpnOffConfirm: 'Вимкнути VPN? Трекери й інші піри бачитимуть IP-адресу цього сервера.',
             saved: 'Збережено.', engineSaveFailed: 'Налаштування двигуна не збережено: ',
             importTitle: 'Перенести список з TorrServer',
-            importDesc: 'Разова допомога при переході: переносить торенти TorrServer (їхні файли, трекери й категорії) у вбудований двигун, щоб медіатека грала й після перемикання. Кеш не переноситься: двигун заново завантажить те, що дивитимуться.',
-            importDbDesc: 'TorrServer віддає свій список без торент-файлів, тож потрібна копія його config.db (живий файл заблокований, поки TorrServer працює).',
-            importCheck: 'Порівняти з TorrServer', importPathLabel: 'Шлях до копії config.db на сервері Jellyfin', importPath: 'Перенести за цим шляхом', importUpload: 'Завантажити config.db',
-            importPreview: 'TorrServer: {total} торентів, уже в двигуні: {have}, перенести: {todo}.', importNoTs: 'TorrServer не відповів.', importNoEngine: 'Вбудований двигун ще не працює: увімкніть його вище й збережіть.',
+            importDesc: 'Разова допомога при переході: переносить торенти TorrServer (їхні файли, трекери й категорії) у вбудований двигун, щоб медіатека грала й після перемикання. Кеш не переноситься.',
+            importDbDesc: 'Саме копія: живий файл заблокований, поки TorrServer працює.',
+            importPathLabel: 'Шлях до копії config.db TorrServer на сервері Jellyfin', importPath: 'Перенести список', importOr: 'Або', importUpload: 'завантажте копію config.db з цього комп\'ютера',
+            importPreview: 'TorrServer: {total} торентів, уже в двигуні: {have}, перенести: {todo}.', importNoTs: 'TorrServer не відповів.', importNoEngine: 'Вбудований двигун ще не працює: запустіть його кнопкою «Запустити двигун» вище.', importNeedPath: 'Спершу введіть шлях до копії.',
             imported: 'Перенесено: {imported}, оновлено: {updated}, пропущено: {skipped}, помилок: {errors}.', working: 'Виконується…',
             toEmbeddedTitle: 'Перейти на вбудований двигун?', toExternalTitle: 'Перейти на зовнішній TorrServer?',
             toEmbeddedExplain: 'Плагін запускає власний двигун і переписує адресу у файлах медіатеки (.strm), щоб вони грали через нього. Нічого не видаляється; далі — скан медіатеки. Незбережені зміни на сторінці спершу зберігаються.',
@@ -5739,6 +5743,7 @@
     var preview = null;         // Mode/Preview answer for the selected variant
     var previewSeq = 0;
     var importChecked = false;  // TorrServer answered the import preview: the move block may be shown
+    var importInfo = null;      // the last Import/Preview answer (shown at the top of the move block)
     var appliedLang = null;
     var timer = null;
     var switching = false;
@@ -5936,15 +5941,19 @@
 
     // "Move the list from TorrServer": only while a TorrServer address is set and TorrServer answers.
     function renderImport(active) {
+        var tr = t();
         var hasUrl = !!(document.getElementById('cfgExternalUrlInput') && document.getElementById('cfgExternalUrlInput').value.trim());
         show('t2jeImportBlock', hasUrl && importChecked);
-        // In the built-in mode the engine runs anyway: the "start it next to TorrServer" switch is not needed.
-        var enabledRow = q('t2jeEnabled') && q('t2jeEnabled').closest('label');
-        if (enabledRow) { enabledRow.classList.toggle('hidden', active === 'Embedded'); }
-        var enabledDesc = enabledRow && enabledRow.nextElementSibling;
-        if (enabledDesc) { enabledDesc.classList.toggle('hidden', active === 'Embedded'); }
-        var running = lastStatus && (lastStatus.State === 'Running' || lastStatus.State === 'Degraded');
+        // In the built-in mode the engine runs anyway: the "run it next to TorrServer" switch is not needed.
+        show('t2jeEnabledRow', active !== 'Embedded');
+        var running = engineRunning();
         ['t2jeImportPathBtn', 't2jeImportFileBtn'].forEach(function (id) { if (q(id)) { q(id).disabled = !running; } });
+        var d = importInfo;
+        var line = '';
+        if (d && d.TorrServerReachable) {
+            line = running && d.EngineReachable ? fmt(tr.importPreview, { total: d.TorrServerTorrents, have: d.AlreadyInEngine, todo: d.ToImport }) : tr.importNoEngine;
+        }
+        q('t2jeImportPreview').textContent = line;
     }
 
     async function loadPreview(target) {
@@ -5963,8 +5972,9 @@
         if (!hasUrl) { importChecked = false; renderChoice(); return; }
         try {
             var r = await call('GET', 'Import/Preview');
-            importChecked = !!(r.ok && r.data && r.data.TorrServerReachable);
-        } catch (e) { importChecked = false; }
+            importInfo = r.ok ? r.data : null;
+            importChecked = !!(importInfo && importInfo.TorrServerReachable);
+        } catch (e) { importChecked = false; importInfo = null; }
         renderChoice();
     }
 
@@ -6097,6 +6107,7 @@
             renderChoice();
             return;
         }
+        checkImport();
         await loadPreview('Embedded');
     }
 
@@ -6235,29 +6246,19 @@
             });
         });
 
-        q('t2jeImportPreviewBtn').addEventListener('click', function () {
-            busy(q('t2jeImportPreviewBtn'), async function () {
-                var tr = t();
-                q('t2jeImportPreview').textContent = tr.working;
-                var r = await call('GET', 'Import/Preview');
-                if (!r.ok || !r.data) { q('t2jeImportPreview').textContent = errorOf(r); return; }
-                var d = r.data;
-                if (!d.TorrServerReachable) { q('t2jeImportPreview').textContent = tr.importNoTs; return; }
-                q('t2jeImportPreview').textContent = fmt(tr.importPreview, { total: d.TorrServerTorrents, have: d.AlreadyInEngine, todo: d.ToImport }) + (d.EngineReachable ? '' : ' ' + tr.importNoEngine);
-            });
-        });
-
         function showImport(r) {
             var tr = t();
             if (!r.ok) { q('t2jeImportResult').textContent = errorOf(r); return; }
             var d = r.data || {};
             q('t2jeImportResult').textContent = fmt(tr.imported, { imported: d.imported || 0, updated: d.updated || 0, skipped: d.skipped || 0, errors: (d.errors && d.errors.length) || 0 });
             refresh(false);
+            checkImport();
             var active = lastStatus && lastStatus.Mode === 'Embedded' ? 'Embedded' : 'External';
             if (selected && selected !== active) { loadPreview(selected); }
         }
 
         q('t2jeImportPathBtn').addEventListener('click', function () {
+            if (!q('t2jeImportPath').value.trim()) { q('t2jeImportResult').textContent = t().importNeedPath; return; }
             busy(q('t2jeImportPathBtn'), async function () {
                 q('t2jeImportResult').textContent = t().working;
                 showImport(await call('POST', 'Import/TorrServer', { Path: q('t2jeImportPath').value.trim() }));

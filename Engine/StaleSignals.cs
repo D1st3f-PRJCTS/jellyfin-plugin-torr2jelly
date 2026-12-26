@@ -170,7 +170,11 @@ public static class StaleSignals
     /// <param name="Inconclusive">Pages missing from an answer that may simply not reach them (the indexer gave nothing, or only newer releases).</param>
     /// <param name="SeenSeeders">The most seeders a page that lists the torrent reported.</param>
     /// <param name="Replacement">The page's new listing (the newest, when several).</param>
-    /// <param name="ReplacedExact">Both the old and the new listing carry an info-hash, so "another torrent" is certain.</param>
+    /// <param name="ReplacedExact">
+    /// A page lists another info-hash, so "another torrent" is certain, and that settles it: the page is the one the
+    /// torrent was downloaded from, or no other page of the release is missing or unanswered (a mirror re-uploaded
+    /// while the torrent's own tracker said nothing is not enough on its own).
+    /// </param>
     /// <param name="NewTopics">Other pages that list the very torrent (same info-hash), to watch as well.</param>
     public sealed record Observation(
         int Seen, int Replaced, int Missing, int Inconclusive, int? SeenSeeders,
@@ -181,7 +185,8 @@ public static class StaleSignals
         int seen = 0, replaced = 0, missing = 0, inconclusive = 0;
         int? seeders = null;
         TorrentSearchResult? replacement = null;
-        var exact = false;
+        var exactSource = false;
+        var exactMirror = false;
         foreach (var topic in origin.Topics)
         {
             var page = results.Where(r => SameIndexer(r.Indexer, topic.Indexer) && string.Equals(ReleaseOrigins.TopicKeyOf(r), topic.Key, StringComparison.Ordinal)).ToList();
@@ -201,7 +206,11 @@ public static class StaleSignals
                 }
 
                 // A listing with an info-hash that is not ours is another torrent for certain.
-                exact |= !string.IsNullOrWhiteSpace(newest.InfoHash);
+                if (!string.IsNullOrWhiteSpace(newest.InfoHash))
+                {
+                    exactSource |= topic.Source;
+                    exactMirror |= !topic.Source;
+                }
             }
             else if (Answered(topic, results))
             {
@@ -220,6 +229,7 @@ public static class StaleSignals
             .Where(t => t != null && known.Add(t.Key))
             .Select(t => t!)
             .ToList();
+        var exact = exactSource || (exactMirror && missing == 0 && inconclusive == 0);
         return new Observation(seen, replaced, missing, inconclusive, seeders, replacement, exact, others);
     }
 

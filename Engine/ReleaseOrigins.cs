@@ -28,6 +28,9 @@ public sealed class ReleaseTopic
 
     public DateTime? PublishedUtc { get; set; }
 
+    /// <summary>The page the torrent was downloaded from (false for a mirror, and for every page of a recognised torrent).</summary>
+    public bool Source { get; set; }
+
     public ReleaseTopic Clone() => (ReleaseTopic)MemberwiseClone();
 }
 
@@ -238,6 +241,12 @@ public sealed class ReleaseOrigins
                 }
 
                 origin.Topics.RemoveAll(t => string.Equals(t.Key, topic.Key, StringComparison.Ordinal));
+                foreach (var other in origin.Topics)
+                {
+                    other.Source = false;
+                }
+
+                topic.Source = true;
                 origin.Topics.Add(topic);
                 origin.RecordedUtc = Clock();
                 Trim(entries);

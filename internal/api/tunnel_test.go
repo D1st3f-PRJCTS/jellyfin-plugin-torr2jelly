@@ -53,7 +53,10 @@ type gw struct {
 	conf string // wg-quick text for the engine
 }
 
-func startGW(t testing.TB) *gw {
+func startGW(t testing.TB) *gw { return startGWAddr(t, "10.2.0.2") }
+
+// startGWAddr is a gateway whose client has the tunnel address clientAddr.
+func startGWAddr(t testing.TB, clientAddr string) *gw {
 	t.Helper()
 	cpriv, cpub := wgKeypair(t)
 	priv, pub := wgKeypair(t)
@@ -63,8 +66,8 @@ func startGW(t testing.TB) *gw {
 	}
 	dev := device.NewDevice(tdev, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
 	port := freeUDPPort(t)
-	err = dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=%d\npublic_key=%s\nallowed_ip=10.2.0.2/32\n",
-		hex.EncodeToString(priv[:]), port, hex.EncodeToString(cpub[:])))
+	err = dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=%d\npublic_key=%s\nallowed_ip=%s/32\n",
+		hex.EncodeToString(priv[:]), port, hex.EncodeToString(cpub[:]), clientAddr))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,8 +76,8 @@ func startGW(t testing.TB) *gw {
 	}
 	t.Cleanup(dev.Close)
 	g := &gw{dev: dev, tnet: tnet, port: port, pub: pub}
-	g.conf = fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n\n[Peer]\nPublicKey = %s\nEndpoint = 127.0.0.1:%d\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 1\n",
-		base64.StdEncoding.EncodeToString(cpriv[:]), base64.StdEncoding.EncodeToString(pub[:]), port)
+	g.conf = fmt.Sprintf("[Interface]\nPrivateKey = %s\nAddress = %s/32\nDNS = 10.2.0.1\n\n[Peer]\nPublicKey = %s\nEndpoint = 127.0.0.1:%d\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 1\n",
+		base64.StdEncoding.EncodeToString(cpriv[:]), clientAddr, base64.StdEncoding.EncodeToString(pub[:]), port)
 
 	pc, err := tnet.ListenUDP(&net.UDPAddr{Port: 5351})
 	if err != nil {

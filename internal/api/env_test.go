@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha1"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -168,6 +170,7 @@ type env struct {
 	st     *store.Store
 	shutdn chan struct{}
 	closed bool
+	logs   *logBuf
 }
 
 func newEnv(t testing.TB, mod func(*config.Config)) *env { return newEnvTok(t, mod, "") }
@@ -196,7 +199,8 @@ func newEnvTok(t testing.TB, mod func(*config.Config), token string) *env {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	log := slog.New(slog.DiscardHandler)
+	logs := &logBuf{}
+	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	st, err := store.Open(cfg.DataDir)
 	if err != nil {
 		t.Fatal(err)
@@ -207,7 +211,7 @@ func newEnvTok(t testing.TB, mod func(*config.Config), token string) *env {
 	}
 	e.Start()
 	srv := api.New(e, cfg, log)
-	v := &env{t: t, cfg: cfg, e: e, api: srv, st: st, shutdn: make(chan struct{}, 4)}
+	v := &env{t: t, cfg: cfg, e: e, api: srv, st: st, shutdn: make(chan struct{}, 4), logs: logs}
 	srv.RegisterManage(&api.Manage{InstanceID: "test", Token: token, StartedAt: time.Now(), Shutdown: func() { v.shutdn <- struct{}{} }})
 	v.ts = httptest.NewServer(srv)
 	t.Cleanup(v.close)
@@ -237,7 +241,9 @@ func (v *env) do(method, path string, body io.Reader, hdr map[string]string) (in
 	for k, val := range hdr {
 		req.Header.Set(k, val)
 	}
-	resp, err := v.ts.Client().Do(req)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	resp, err := v.ts.Client().Do(req.WithContext(ctx))
 	if err != nil {
 		v.t.Fatal(err)
 	}
@@ -331,3 +337,23 @@ func mustMI(t testing.TB, s *swarmTorrent) *metainfo.MetaInfo {
 	}
 	return mi
 }
+
+// logBuf collects the engine's log so tests can see which path a change took.
+type logBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func (l *logBuf) count(sub string) int { return strings.Count(l.String(), sub) }

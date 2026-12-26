@@ -81,7 +81,9 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         // The bot token is part of the request path: the client's request logging (URI at Information) stays off.
         serviceCollection.AddHttpClient(Engine.Notifications.TelegramChannel.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
             .RemoveAllLoggers();
+        serviceCollection.AddSingleton<ReleaseOrigins>();
         serviceCollection.AddSingleton<TorrentGrabMemory>();
+        serviceCollection.AddSingleton<StaleReleaseService>();
         serviceCollection.AddSingleton<ItemRefresher>();
         serviceCollection.AddSingleton<Engine.Notifications.INotificationChannel, Engine.Notifications.TelegramChannel>();
         serviceCollection.AddSingleton<Engine.Notifications.Notifier>();

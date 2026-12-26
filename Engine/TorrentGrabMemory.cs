@@ -34,13 +34,15 @@ public sealed class TorrentGrabMemory
     private readonly ILogger<TorrentGrabMemory> _logger;
     private readonly string _path;
     private readonly object _lock = new();
+    private readonly ReleaseOrigins? _origins;
     private Dictionary<string, GrabRecord>? _records;
     private bool _dirty;
 
-    public TorrentGrabMemory(IApplicationPaths paths, ILogger<TorrentGrabMemory> logger)
+    public TorrentGrabMemory(IApplicationPaths paths, ILogger<TorrentGrabMemory> logger, ReleaseOrigins? origins = null)
     {
         _logger = logger;
         _path = Path.Combine(paths.DataPath, "torr2jelly-grabs.json");
+        _origins = origins;
     }
 
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
@@ -168,6 +170,13 @@ public sealed class TorrentGrabMemory
     /// </summary>
     public void Remember(TorrentSearchResult release, TorrentMetadata metadata, string? rejection, long? mainBytes = null, bool episodes = false, string? subject = null)
     {
+        // The page the torrent came from, for the check of stale releases: only a torrent its own files did not refuse
+        // can end up in the library (the record of one that does not is forgotten after a while).
+        if (rejection == null && metadata != null)
+        {
+            _origins?.Record(release, metadata.Hash);
+        }
+
         var key = KeyOf(release);
         if (key == null || metadata == null)
         {

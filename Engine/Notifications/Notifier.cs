@@ -12,6 +12,12 @@ public enum NotificationKind
     EpisodeAdded,
     PlaceholderFilled,
     UkrVersionAdded,
+
+    /// <summary>A stale torrent was replaced, given a version, or its dead old version removed.</summary>
+    StaleReplaced,
+
+    /// <summary>A stale torrent has no replacement (or only a worse one).</summary>
+    StaleAttention,
     RequestReady,
     RequestNotFound,
     NewRequest,
@@ -107,6 +113,7 @@ public sealed class Notifier : IHostedService, IDisposable
             NotificationKind.EpisodeAdded => config.NotifyNewEpisodes,
             NotificationKind.PlaceholderFilled => config.NotifyPlaceholderFilled,
             NotificationKind.UkrVersionAdded => config.NotifyUkrUpgrade,
+            NotificationKind.StaleReplaced or NotificationKind.StaleAttention => config.NotifyStaleReleases,
             NotificationKind.RequestReady or NotificationKind.RequestNotFound or NotificationKind.NewRequest => config.NotifyRequests,
             NotificationKind.Failure or NotificationKind.Recovery => config.NotifyFailures,
             _ => true

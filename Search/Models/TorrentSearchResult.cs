@@ -38,6 +38,14 @@ public class TorrentSearchResult
     public string InfoHash { get; set; } = string.Empty;
 
     /// <summary>
+    /// The release's page on the tracker (Prowlarr's <c>infoUrl</c>, Torznab's <c>comments</c>), cleaned of keys: the
+    /// one link that stays the same when the tracker replaces the release's .torrent (see <see cref="Engine.ReleaseOrigins"/>).
+    /// Server side only.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? DetailsUrl { get; set; }
+
+    /// <summary>
     /// True only when the download does not count against the tracker's statistics: a download volume factor of
     /// exactly 0, or an exact <c>freeleech</c> flag. Half / silver / bronze / freeleech25|50|75 are not freeleech.
     /// </summary>

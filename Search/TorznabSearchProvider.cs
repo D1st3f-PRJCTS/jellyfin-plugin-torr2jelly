@@ -496,6 +496,7 @@ public class TorznabSearchProvider : ITorrentSearchProvider
             Id = id,
             IdIsGenerated = infoHash.Length == 0 && (string.IsNullOrWhiteSpace(guid) || IsMagnet(guid) || TorrentSearchResult.IsProxiedLink(guid)),
             Title = title,
+            DetailsUrl = Engine.ReleaseOrigins.CleanDetailsUrl(item.Element("comments")?.Value?.Trim()),
             Size = size,
             SizeFormatted = TorrentSearchResult.FormatBytes(size),
             Seeders = seeders,

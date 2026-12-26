@@ -183,6 +183,19 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Movies and seasons searched per run of the Ukrainian-audio task.</summary>
     public int UkrUpgradeMaxPerRun { get; set; } = 5;
 
+    // Stale releases (Engine/StaleReleaseService.cs): a torrent the tracker replaced (a new .torrent in the same topic,
+    // a trump, a deletion) is noticed and replaced by the release's current torrent, or another release of the title.
+    public bool StaleCheckEnabled { get; set; } = true;
+
+    /// <summary>Hours between two looks at one torrent's release in the trackers' search.</summary>
+    public int StaleCheckIntervalHours { get; set; } = 24;
+
+    /// <summary>Searches per run of the stale-release task (one search covers every torrent of a title).</summary>
+    public int StaleSearchesPerRun { get; set; } = 25;
+
+    /// <summary>Stale torrents replaced (or given a version) per run at most; 0 = only notice them.</summary>
+    public int StaleReplacementsPerRun { get; set; } = 3;
+
     // Next-episode prewarm (Engine/NextEpisodePrewarmer.cs): while an episode plays, TorrServer fetches the start of the next.
     public bool PrewarmNextEpisodeEnabled { get; set; } = true;
 
@@ -199,6 +212,7 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool NotifyNewEpisodes { get; set; } = true;
     public bool NotifyPlaceholderFilled { get; set; } = true;
     public bool NotifyUkrUpgrade { get; set; } = true;
+    public bool NotifyStaleReleases { get; set; } = true;
     public bool NotifyRequests { get; set; } = true;
     public bool NotifyFailures { get; set; } = true;
 

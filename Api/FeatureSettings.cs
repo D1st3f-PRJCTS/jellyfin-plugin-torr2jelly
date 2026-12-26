@@ -37,6 +37,9 @@ internal static class FeatureSettings
         }
 
         config.UkrUpgradeMaxPerRun = Math.Clamp(config.UkrUpgradeMaxPerRun, 1, 50);
+        config.StaleCheckIntervalHours = Math.Clamp(config.StaleCheckIntervalHours, 6, 24 * 30);
+        config.StaleSearchesPerRun = Math.Clamp(config.StaleSearchesPerRun, 1, 200);
+        config.StaleReplacementsPerRun = Math.Clamp(config.StaleReplacementsPerRun, 0, 20);
         config.PrewarmMegabytes = Math.Clamp(config.PrewarmMegabytes, 8, 1024);
         config.PrewarmAfterSeconds = Math.Clamp(config.PrewarmAfterSeconds, 0, 3600);
         config.NotifyLowDiskSpaceGb = Math.Clamp(config.NotifyLowDiskSpaceGb, 0, 1_000_000);

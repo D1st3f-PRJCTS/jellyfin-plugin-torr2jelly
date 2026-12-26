@@ -193,6 +193,13 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
 
     private PendingSet? _pending;
 
+    // Uncertain answers (5xx, a timeout after sending, a 2xx without read-back) after which TorrServer still showed
+    // all its previous values, in a row for the same values. TorrServer may in fact apply such a set (dropping its
+    // torrents) and only not keep a field, or a proxy may cut every answer: on the second time the fields count as
+    // "not kept", so this costs at most two interruptions until Jellyfin restarts.
+    private Dictionary<string, object>? _uncertainFor;
+    private int _uncertainInARow;
+
     // Field -> the desired value TorrServer did not keep. It stays out of the comparison until the plugin wants
     // another value there, or TorrServer itself shows that value (then a later change by hand is corrected again).
     private readonly Dictionary<string, object> _notKept = new(StringComparer.Ordinal);
@@ -285,6 +292,9 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
     private static bool Unchanged(JsonObject settings, Dictionary<string, string?> before)
         => before.Count > 0 && before.All(p => string.Equals(Raw(settings, p.Key), p.Value, StringComparison.Ordinal));
 
+    private static bool SameValues(Dictionary<string, object> a, Dictionary<string, object> b)
+        => a.Count == b.Count && a.All(p => b.TryGetValue(p.Key, out var v) && Equals(v, p.Value));
+
     private void LogNotApplied(string why)
     {
         _logger.LogWarning("TorrServer did not apply the settings ({Why})", why);
@@ -356,8 +366,24 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
             bool SentSame(string k) => _pending.Sent.TryGetValue(k, out var sent) && desired.Any(p => p.Key == k && Equals(p.Value, sent));
             if (_pending.NeedsCheck && Unchanged(rootObj, _pending.Before))
             {
-                // Nothing of the set arrived: retried like a set that was not sent.
-                LogNotApplied("it still reports its previous values");
+                _uncertainInARow = _uncertainFor != null && SameValues(_uncertainFor, _pending.Sent) ? _uncertainInARow + 1 : 1;
+                _uncertainFor = _pending.Sent;
+                if (_uncertainInARow >= 2)
+                {
+                    // The second uncertain attempt for the same values changed nothing either: stop sending them.
+                    _logger.LogWarning(
+                        "TorrServer gave no clear answer to the same settings twice and still reports its previous values for {Fields}",
+                        string.Join(", ", _pending.Before.Keys));
+                    MarkNotKept(_pending.Before.Keys.ToList(), desired);
+                    _uncertainFor = null;
+                    _uncertainInARow = 0;
+                }
+                else
+                {
+                    // Nothing of the set seems to have arrived: retried like a set that was not sent.
+                    LogNotApplied("it still reports its previous values");
+                }
+
                 _pending = null;
             }
             else
@@ -377,6 +403,8 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
             // _lastSent stays: the same values are not sent again within the hour even after this (a value changed
             // by hand again and again is corrected at most once an hour).
             _pending = null;
+            _uncertainFor = null;
+            _uncertainInARow = 0;
             return;
         }
 
@@ -444,6 +472,8 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
             }
 
             _pending = new PendingSet(_lastSent, before, NeedsCheck: false);
+            _uncertainFor = null;
+            _uncertainInARow = 0;
             var still = TorrServerSettingsPlan.Mismatched(after, effective);
             if (still.Count > 0)
             {

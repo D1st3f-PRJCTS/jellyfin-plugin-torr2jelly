@@ -316,7 +316,7 @@ public static partial class HotfixTests
     {
         public JsonObject Current = new();
         public int Sets, Gets;
-        public bool IgnoreSet, ThrowOnSet, ErrorOnSet, FailGetAfterSet, TimeoutOnSet;
+        public bool IgnoreSet, ThrowOnSet, FailGetAfterSet, TimeoutOnSet;
         public int StatusOnSet; // a non-2xx status answered to a set, nothing applied
         // Fields a set does not change (TorrServer does not keep them).
         public HashSet<string> IgnoreFields = new();
@@ -355,7 +355,6 @@ public static partial class HotfixTests
             Sets++;
             LastSet = (JsonObject)doc["sets"]!.DeepClone();
             if (ThrowOnSet) throw new HttpRequestException(HttpRequestError.ConnectionError, "connection refused");
-            if (ErrorOnSet) return new(HttpStatusCode.InternalServerError);
             if (StatusOnSet != 0) return new((HttpStatusCode)StatusOnSet);
             failNextGet = FailGetAfterSet;
             if (TimeoutOnSet) { ApplySet(doc); throw new TaskCanceledException("timed out after the request was sent"); }
@@ -642,18 +641,51 @@ public static partial class HotfixTests
             now2 = now2.AddHours(2);
             await mgr2.EnsureCacheSettingsSyncedAsync();
             check(server2.Sets == 17 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4300L), "sent: a timeout after TorrServer applied the set: nothing more is sent");
+            // every answer is cut by a timeout and TorrServer shows its old values: one retry, then "not kept"
             server2.IgnoreSet = true; server2.TimeoutOnSet = true; cfg.UploadRateLimitKbps = 4400;
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            server2.TimeoutOnSet = false;
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 18, "not applied: a timeout and TorrServer kept its old values: no retry within the hour");
+            check(server2.Sets == 18, "uncertain: a timeout and TorrServer kept its old values: no retry within the hour");
             now2 = now2.AddMinutes(61);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 19, "not applied: and one retry after an hour");
-            server2.IgnoreSet = false;
+            check(server2.Sets == 19, "uncertain: one retry after an hour, which times out again");
             await mgr2.EnsureCacheSettingsSyncedAsync();
             now2 = now2.AddMinutes(61);
             await mgr2.EnsureCacheSettingsSyncedAsync();
+            now2 = now2.AddHours(5);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 19, "uncertain: after the second uncertain attempt that changed nothing the value counts as not kept: no more sets");
+            server2.TimeoutOnSet = false; server2.IgnoreSet = false; cfg.UploadRateLimitKbps = 4450;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 20 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4450L), "uncertain: a new value is tried again and gets through");
+
+            // the same with a 502 every time
+            server2.IgnoreSet = true; server2.StatusOnSet = 502; cfg.UploadRateLimitKbps = 4500;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            now2 = now2.AddMinutes(61);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            now2 = now2.AddHours(3);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 22, "uncertain: a 502 every time also stops after the second attempt");
+            server2.StatusOnSet = 0; server2.IgnoreSet = false;
+
+            // a 4xx every time keeps its hourly retry (TorrServer refused, nothing was dropped)
+            server2.StatusOnSet = 400; cfg.UploadRateLimitKbps = 4600;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            for (var i = 0; i < 3; i++)
+            {
+                now2 = now2.AddMinutes(61);
+                await mgr2.EnsureCacheSettingsSyncedAsync();
+                await mgr2.EnsureCacheSettingsSyncedAsync();
+            }
+
+            check(server2.Sets == 26, "refused: a 400 every time is still retried once an hour");
+            server2.StatusOnSet = 0;
+            now2 = now2.AddMinutes(61);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 27 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4600L), "refused: and gets through once TorrServer accepts it");
 
             check(TorrServerDaemonManager.IsNotSent(new HttpRequestException(HttpRequestError.ConnectionError, "refused")) &&
                   TorrServerDaemonManager.IsNotSent(new HttpRequestException(HttpRequestError.NameResolutionError, "no such host")),

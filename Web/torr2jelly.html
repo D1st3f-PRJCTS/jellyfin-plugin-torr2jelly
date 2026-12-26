@@ -1687,7 +1687,8 @@
             tgTest: 'Send a test message', tgTestOk: 'Sent. Check the chat.', tgTesting: 'Sending…',
             tgCodes: { not_configured: 'Enter the bot token and the chat id, then save.', unauthorized: 'Telegram rejected the bot token.', chat_not_found: 'Telegram does not know this chat id (write to the bot first).', rate_limited: 'Telegram asks to wait; try again later.', timeout: 'Telegram did not answer in time.', failed: 'Sending failed.' },
             ukrTitle: 'Waiting for Ukrainian audio', checkNow: 'Check now', ukrNone: 'Nothing waits for a Ukrainian version.', ukrOff: 'Off in the settings (Quality and audio profile).',
-            ukrStates: { waiting: 'waiting', added: 'added', error: 'error', attention: 'needs a look' }, ukrEvidence: { nfo: 'by the audio tracks', streams: 'by the audio tracks', release_name: 'by the release name' },
+            ukrStates: { waiting: 'waiting', added: 'added', error: 'error', attention: 'needs a look' },
+            ukrReset: 'Look again', ukrResetDone: 'Reset: {n}. It is searched for again on the next run.', ukrEvidence: { nfo: 'by the audio tracks', streams: 'by the audio tracks', release_name: 'by the release name' },
             prewarmTitle: 'Next-episode warm-up', prewarmNone: 'Nothing warmed up yet.', prewarmOff: 'Off in the settings (Quality and audio profile).',
             prewarmResults: { done: 'warmed up', failed: 'failed', skipped: 'skipped' }
         },
@@ -1736,7 +1737,8 @@
             tgTest: 'Надіслати тестове повідомлення', tgTestOk: 'Надіслано. Перевірте чат.', tgTesting: 'Надсилаємо…',
             tgCodes: { not_configured: 'Введіть токен бота й chat id, потім збережіть.', unauthorized: 'Telegram відхилив токен бота.', chat_not_found: 'Telegram не знає цього chat id (спершу напишіть ботові).', rate_limited: 'Telegram просить зачекати; спробуйте пізніше.', timeout: 'Telegram не відповів вчасно.', failed: 'Не вдалося надіслати.' },
             ukrTitle: 'Чекає на українську озвучку', checkNow: 'Перевірити зараз', ukrNone: 'Нічого не чекає на українську версію.', ukrOff: 'Вимкнено в налаштуваннях (профіль якості й озвучки).',
-            ukrStates: { waiting: 'чекає', added: 'додано', error: 'помилка', attention: 'потребує уваги' }, ukrEvidence: { nfo: 'за доріжками', streams: 'за доріжками', release_name: 'за назвою роздачі' },
+            ukrStates: { waiting: 'чекає', added: 'додано', error: 'помилка', attention: 'потребує уваги' },
+            ukrReset: 'Шукати знову', ukrResetDone: 'Скинуто: {n}. Шукатиметься знову в наступному прогоні.', ukrEvidence: { nfo: 'за доріжками', streams: 'за доріжками', release_name: 'за назвою роздачі' },
             prewarmTitle: 'Прогрів наступної серії', prewarmNone: 'Ще нічого не прогрівали.', prewarmOff: 'Вимкнено в налаштуваннях (профіль якості й озвучки).',
             prewarmResults: { done: 'прогріто', failed: 'помилка', skipped: 'пропущено' }
         }
@@ -2092,9 +2094,13 @@
                 var name = (u.Name || '') + (u.Kind === 'season' && u.Season ? ' · S' + (u.Season < 10 ? '0' : '') + u.Season : '');
                 var link = u.ItemId ? '<a is="emby-linkbutton" class="button-link" href="#/details?id=' + encodeURIComponent(u.ItemId) + '">' + escapeHtml(name) + '</a>' : escapeHtml(name);
                 var detail = [u.Message, (u.Episodes || []).join(', '), (t.ukrEvidence && t.ukrEvidence[u.Evidence]) || ''].filter(Boolean).join(' · ');
+                // A version that turned out to have no Ukrainian track (attention), or an error: look for it again.
+                var reset = u.ItemId && (u.State === 'attention' || u.State === 'error')
+                    ? '<div><button type="button" is="emby-button" class="button-flat" data-ukr-reset="' + escapeHtml(u.ItemId) + '"' + (u.Season ? ' data-season="' + escapeHtml(String(u.Season)) + '"' : '') + '><span>' + escapeHtml(t.ukrReset) + '</span></button></div>'
+                    : '';
                 return '<tr><td data-label="' + escapeHtml(tEp.movie) + '">' + link + '</td>'
                     + '<td data-label="' + escapeHtml(tEp.state) + '">' + escapeHtml((t.ukrStates && t.ukrStates[u.State]) || u.State || '')
-                    + (detail ? '<div class="fieldDescription">' + escapeHtml(detail) + '</div>' : '') + t2jWhyDetails(u) + '</td>'
+                    + (detail ? '<div class="fieldDescription">' + escapeHtml(detail) + '</div>' : '') + t2jWhyDetails(u) + reset + '</td>'
                     + '<td data-label="' + escapeHtml(tEp.next) + '" style="white-space:nowrap;">' + t2jEpDate(u.State === 'added' ? u.AddedUtc : u.NextCheckUtc) + '</td></tr>';
             }).join('') + '</tbody></table></div>';
         return data;
@@ -2143,6 +2149,24 @@
                     if (note) note.textContent = '';
                 }
             }, 4000);
+        });
+        var ukrList = page.querySelector('#t2jUkrList');
+        if (ukrList) ukrList.addEventListener('click', async function (e) {
+            var btn = e.target.closest ? e.target.closest('[data-ukr-reset]') : null;
+            if (!btn || btn.disabled) return;
+            btn.disabled = true;
+            var url = 'Plugins/Torr2Jelly/UkrUpgrade/Reset?itemId=' + encodeURIComponent(btn.getAttribute('data-ukr-reset'));
+            if (btn.getAttribute('data-season')) url += '&season=' + encodeURIComponent(btn.getAttribute('data-season'));
+            try {
+                var res = await fetch(getApiUrl(url), { method: 'POST', headers: getAuthHeaders() });
+                var body = await res.json().catch(function () { return {}; });
+                if (!res.ok) throw new Error(body.error || body.Error || ('HTTP ' + res.status));
+                showToast(fmt(p3Text().ukrResetDone, { n: body.reset != null ? body.reset : (body.Reset || 0) }));
+                t2jUkrLoad(page);
+            } catch (err) {
+                showToast(err.message);
+                btn.disabled = false;
+            }
         });
         var tgBtn = page.querySelector('#t2jTelegramTestBtn');
         if (tgBtn) tgBtn.addEventListener('click', async function () {

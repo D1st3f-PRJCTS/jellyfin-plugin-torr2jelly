@@ -542,6 +542,15 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
     public MovieDiscoveryService Service;
     public TorrentSearchService Search;
     public TorrClientService Client;
+    public ILibraryManager Lib = null!;
+    public MediaBrowser.Common.Configuration.IApplicationPaths Paths = null!;
+
+    /// <summary>Another torrent behind the indexer's download link (and the search offer); TorrServer does not hold it yet.</summary>
+    public void UseTorrent(byte[] bytes) { _torrent = bytes; Metadata = TorrentMetadata.Read(bytes)!; Present = false; }
+    /// <summary>The same single movie file as the default torrent, under another info-hash.</summary>
+    public static byte[] Variant() => Encoding.UTF8.GetBytes("d4:infod6:lengthi900000000e4:name19:The.Matrix.1999.mkv7:privatei1eee");
+    public UkrUpgradeService NewUpgrade(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null) => new(Engine, Search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, Lib, Paths, NullLogger<UkrUpgradeService>.Instance, guard, notifier)
+    { SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1) };
 
     // Every indexer search request, as "path?query" with the query unescaped.
     public List<string> Searches = new();
@@ -567,7 +576,8 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
         cfg.TmdbApiKey = "test-key"; cfg.EnableProwlarr = true; cfg.EnableTorznab = false;
         cfg.ProwlarrUrl = "http://indexer.test"; cfg.ProwlarrApiKey = "private-test-key";
         cfg.ExternalTorrServerUrl = "http://torrserver.test"; cfg.TorrServerStreamUrl = "http://torrserver.test";
-        var lib = DispatchProxy.Create<ILibraryManager, Proxy>();
+        var lib = Lib = DispatchProxy.Create<ILibraryManager, Proxy>();
+        Paths = paths;
         ((Proxy)(object)lib).Handler = (m, _) => m.Name switch { "GetItemList" => LibraryLookupFails ? throw new MissingMethodException("GetItemList ABI changed") : LibraryMovie == null ? new List<BaseItem>() : new List<BaseItem> { LibraryMovie }, "GetVirtualFolders" => new List<MediaBrowser.Model.Entities.VirtualFolderInfo>(), _ => null };
         var daemon = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, this, paths);
         Engine = new StrmEngine(NullLogger<StrmEngine>.Instance, lib, DispatchProxy.Create<ILibraryMonitor, Proxy>(), paths, daemon, this);

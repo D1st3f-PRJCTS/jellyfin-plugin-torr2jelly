@@ -339,7 +339,7 @@ public static partial class HotfixTests
         try
         {
             var portFile = Path.Combine(portDir, "forwarded_port");
-            File.WriteAllText(portFile, "45007");
+            File.WriteAllText(portFile, "51413");
             var nowUtc = DateTime.UtcNow;
             File.SetLastWriteTimeUtc(portFile, nowUtc.AddSeconds(-5));
             check(TorrServerDaemonManager.PortFileChangedWithin(Path.Combine(portDir, "missing") + ";" + portFile, TimeSpan.FromSeconds(30), nowUtc), "F11: a port file written 5 s ago counts as a fresh change");
@@ -454,7 +454,7 @@ public static partial class HotfixTests
         check(R(baseUrl + "/1/download?link=abc&file=x") == baseUrl + "/1/download?link=abc&file=x&apikey=k3y", "F9: the key is added to /1/download?...");
         check(R(baseUrl + "/prowlarr/2/download") == baseUrl + "/prowlarr/2/download?apikey=k3y", "F9: the key is added to /prowlarr/2/download");
         check(R(baseUrl + "/api/v1/indexer/3/download?link=a") == baseUrl + "/api/v1/indexer/3/download?link=a&apikey=k3y", "F9: the key is added to /api/v1/indexer/3/download");
-        check(R(baseUrl + "/dl/toloka/?path=abc&file=f") == baseUrl + "/dl/toloka/?path=abc&file=f&jackett_apikey=k3y", "F9: Jackett /dl/ gets jackett_apikey");
+        check(R(baseUrl + "/dl/someindexer/?path=abc&file=f") == baseUrl + "/dl/someindexer/?path=abc&file=f&jackett_apikey=k3y", "F9: Jackett /dl/ gets jackett_apikey");
         foreach (var path in new[] { "/api/v1/system/status", "/api/v1/indexer", "/1/api", "/api/v1/indexer/3", "/1/download/extra", "/x/download" })
             check(R(baseUrl + path) == baseUrl + path, "F9: no key for " + path);
         check(R("http://evil.example:9696/1/download?link=a") == "http://evil.example:9696/1/download?link=a", "F9: no key for a foreign host");

@@ -219,7 +219,7 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
 
     private async Task PushSettingsAsync(PluginConfiguration config, CancellationToken cancellationToken)
     {
-        // The VPN's port-forwarding script (gluetun) sends its own "/settings set" when the port changes. Stay out of
+        // A VPN container's port-forwarding script may send its own "/settings set" when the port changes. Stay out of
         // its way for a moment instead of racing it with a second set; the next cycle picks the new port up.
         if (PortFileChangedWithin(config.ForwardedPortFilePath, PortFileSettleTime, DateTime.UtcNow))
         {

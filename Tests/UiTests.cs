@@ -260,9 +260,17 @@ public static class UiTests
         await svc.CreateAsync(bob, "movie", 603, null, default);
         check(svc.Withdraw(req.Id, alice) == null && store.Get(req.Id)!.UserId == bob.Id && store.Get(req.Id)!.AlsoRequestedBy.Count == 0, "the owner withdraws: the joined user takes over");
         check(svc.Withdraw(req.Id, bob) == null && store.Get(req.Id) == null, "the last owner removes the request");
-        var again = (await svc.CreateAsync(alice, "movie", 603, null, default)).Request!;
+        check(store.All().Count == 0 && store.FindOpen("movie", 603) == null && svc.List(alice, false).Count == 0 && svc.List(admin, true).Count == 0, "a withdrawn request is gone from Get/All/FindOpen/List");
+        check(store.CountCreatedSince(alice.Id, now.AddDays(-7)) == 1 && store.CountCreatedSince(bob.Id, now.AddDays(-7)) == 0, "the withdrawn request still counts toward its creator (alice), not toward the one who took it over");
+        check((await svc.CreateAsync(alice, "movie", 603, null, default)).Error == "quota_exceeded", "withdrawing and asking again does not get round the quota");
+        check((await svc.CreateAsync(alice, "movie", 604, null, default)).Error == "quota_exceeded", "withdrawing and asking for another title does not either");
+        now = now.AddDays(7).AddMinutes(1);
+        var afterWindow = await svc.CreateAsync(alice, "movie", 603, null, default);
+        check(afterWindow.Error == null && afterWindow.Request != null && store.FindOpen("movie", 603) != null, "once the window has passed the user may ask again");
+        var again = afterWindow.Request!;
         await svc.CreateAsync(bob, "movie", 603, null, default);
-        check(svc.Withdraw(again.Id, admin) == null && store.Get(again.Id) == null, "an administrator removes any request");
+        check(svc.Withdraw(again.Id, admin) == null && store.Get(again.Id) == null && store.FindOpen("movie", 603) == null, "an administrator removes any request");
+        check(store.CountCreatedSince(alice.Id, now.AddDays(-7)) == 1, "an administrator's removal only marks the request: it still counts for its creator");
 
         // admin has no quota (title 603 is free again)
         cfg.RequestsPerUserLimit = 1;
@@ -272,7 +280,7 @@ public static class UiTests
 
         // reject
         store.Remove(store.FindOpen("movie", 603)!.Id);
-        var pend = (await svc.CreateAsync(bob, "movie", 603, null, default)).Request!;
+        var pend = (await svc.CreateAsync(carol, "movie", 603, null, default)).Request!;
         var rejected = svc.Reject(pend.Id, admin, "  no thanks  ");
         check(rejected!.State == "rejected" && rejected.Note == "no thanks" && store.FindOpen("movie", 603) == null && svc.Reject(Guid.NewGuid(), admin, null) == null, "Reject records the note; the title is no longer open");
     }

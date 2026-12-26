@@ -163,12 +163,14 @@ public class EngineController : ControllerBase
 
         string oldStreamBase;
         string newStreamBase;
+        bool portChanged;
         await Torr2JellyApiController.SettingsLock.WaitAsync(cancellationToken);
         try
         {
             var config = plugin.Configuration;
             oldStreamBase = EngineEndpoints.StreamBase(config);
             var engine = config.Engine ?? new EngineConfiguration();
+            portChanged = engine.Normalized().ApiPort != dto.ApiPort;
             engine.Enabled = dto.Enabled;
             engine.ApiPort = dto.ApiPort;
             engine.DataDirectory = dto.DataDirectory ?? string.Empty;
@@ -196,6 +198,12 @@ public class EngineController : ControllerBase
         }
 
         var applied = await _engine.ApplySettingsAsync(cancellationToken);
+        if (portChanged)
+        {
+            // A deliberate change of the address: restart now rather than when no stream plays, or new playback
+            // would go to a port nobody listens on yet.
+            _engine.RequestRestart(force: true);
+        }
 
         // In the embedded mode a new engine port is a new address in every .strm.
         int? rewritten = null;
@@ -232,18 +240,11 @@ public class EngineController : ControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<ActionResult> DeleteWireGuard(CancellationToken cancellationToken)
     {
-        var plugin = Plugin.Instance;
         await Torr2JellyApiController.SettingsLock.WaitAsync(cancellationToken);
         try
         {
-            // Without a configuration the VPN cannot be on; the engine falls back to a direct connection only because
-            // the admin removed the configuration explicitly.
-            if (plugin?.Configuration.Engine is { VpnEnabled: true } engine)
-            {
-                engine.VpnEnabled = false;
-                plugin.SaveConfiguration();
-            }
-
+            // The VPN setting is left as it is: while it is on, the engine has no tunnel and so no swarm traffic at
+            // all (fail-closed). A direct connection needs the admin to switch the VPN off explicitly.
             if (System.IO.File.Exists(_paths.WireGuardFile))
             {
                 System.IO.File.Delete(_paths.WireGuardFile);

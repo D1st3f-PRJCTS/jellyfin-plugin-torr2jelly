@@ -54,7 +54,19 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
     /// ever lists files the plugin added itself (paths before Jellyfin created the item, item ids after). <c>null</c>
     /// keeps everything in memory.
     /// </summary>
-    internal string? StatePath { get; set; } = DefaultStatePath();
+    internal string? StatePath
+    {
+        // Resolved at use (Load, Save), not when the guard is constructed: Plugin.Instance may not be set yet then.
+        get => _statePathSet ? _statePath : DefaultStatePath();
+        set
+        {
+            _statePath = value;
+            _statePathSet = true;
+        }
+    }
+
+    private string? _statePath;
+    private bool _statePathSet;
 
     private static string? DefaultStatePath()
     {

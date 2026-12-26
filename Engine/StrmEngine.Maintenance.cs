@@ -112,6 +112,28 @@ public partial class StrmEngine
     private const int MaxNfoBytes = 1024 * 1024;
 
     /// <summary>
+    /// True when <paramref name="folder"/> lies inside a category folder and holds a placeholder .strm of the plugin
+    /// (the marker and no torrent), directly or in a folder right below it.
+    /// </summary>
+    private static bool HoldsPlaceholder(string folder, IReadOnlyList<CategoryRoot> categoryRoots)
+    {
+        if (FindContainingRoot(categoryRoots, folder) == null || categoryRoots.Any(r => PathEquals(r.Dir, folder)))
+        {
+            return false;
+        }
+
+        try
+        {
+            return Directory.EnumerateFiles(folder, "*.strm", SearchOption.TopDirectoryOnly).Any(IsPlaceholderStrmFile) ||
+                Directory.EnumerateDirectories(folder).Any(sub => Directory.EnumerateFiles(sub, "*.strm", SearchOption.TopDirectoryOnly).Any(IsPlaceholderStrmFile));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// Changes one .nfo of the library under the engine lock, through a transaction (atomic, taken back on failure,
     /// index and Jellyfin notified): <paramref name="transform"/> gets the current text (null when the file does not
     /// exist) and returns the new text, or null to leave it as it is. The file must be an .nfo inside a category folder
@@ -157,6 +179,9 @@ public partial class StrmEngine
                 return (!dirIsRoot && IsInsideOrEqual(dir, canonicalFolder)) ||
                     e.AllFiles().Any(f => PathEquals(Canonicalize(Path.GetDirectoryName(f)) ?? string.Empty, canonicalFolder));
             });
+            // Or the folder of one of the plugin's placeholders inside a category folder: a placeholder has no torrent and
+            // so no manifest entry. A series placeholder keeps its episode one folder down ("Season 01/...").
+            ours = ours || HoldsPlaceholder(canonicalFolder, GetCategoryRoots());
             if (!ours)
             {
                 _logger.LogWarning("Not writing {File}: the folder holds no item of the plugin", path);

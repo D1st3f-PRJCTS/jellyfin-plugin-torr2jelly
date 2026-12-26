@@ -1439,11 +1439,36 @@ public sealed class StaleReleaseService
             var moves = new List<(string From, string To)>();
             if (target.IsSeries)
             {
-                var newByEpisode = _engine.ListSeriesEpisodes(target.Dir).Where(f => TorrentHash.Equal(f.Hash, entry.NewHash))
-                    .GroupBy(f => (f.Season, f.Episode)).ToDictionary(g => g.Key, g => g.First().Path);
-                moves.AddRange(_engine.ListSeriesEpisodes(target.Dir).Where(f => TorrentHash.Equal(f.Hash, entry.Hash))
-                    .Where(f => newByEpisode.ContainsKey((f.Season, f.Episode)))
-                    .Select(f => (f.Path, newByEpisode[(f.Season, f.Episode)])));
+                var episodes = _engine.ListSeriesEpisodes(target.Dir);
+                var newByEpisode = new Dictionary<(int Season, int Episode), string>();
+                foreach (var file in episodes.Where(f => TorrentHash.Equal(f.Hash, entry.NewHash)))
+                {
+                    for (var e = file.Episode; e <= Math.Max(file.Episode, file.LastEpisode); e++)
+                    {
+                        newByEpisode.TryAdd((file.Season, e), file.Path);
+                    }
+                }
+
+                // The old torrent goes only when the new version covers every episode it plays, and it plays nothing
+                // outside this folder: deleting it must never take an episode away.
+                var oldFiles = episodes.Where(f => TorrentHash.Equal(f.Hash, entry.Hash)).ToList();
+                var everywhere = _engine.BuildStrmIndex().TryGetValue(entry.Hash, out var indexed) ? indexed.Where(File.Exists).ToList() : new List<string>();
+                var uncovered = oldFiles.Where(f => Enumerable.Range(f.Episode, Math.Max(1, f.LastEpisode - f.Episode + 1)).Any(e => !newByEpisode.ContainsKey((f.Season, e)))).ToList();
+                var elsewhere = everywhere.Where(p => !oldFiles.Any(f => string.Equals(Path.GetFullPath(f.Path), Path.GetFullPath(p), StringComparison.Ordinal))).ToList();
+                if (oldFiles.Count == 0 || uncovered.Count > 0 || elsewhere.Count > 0)
+                {
+                    lock (_stateLock)
+                    {
+                        entry.Message = uncovered.Count > 0
+                            ? "нова версія не має всіх серій старої (" + string.Join(", ", uncovered.Take(5).Select(f => Tag((f.Season, f.Episode)))) + "); стара лишається"
+                            : "стара роздача грає й файли поза цією текою; стара лишається";
+                        SaveState();
+                    }
+
+                    continue;
+                }
+
+                moves.AddRange(oldFiles.Select(f => (f.Path, newByEpisode[(f.Season, f.Episode)])));
             }
             else
             {

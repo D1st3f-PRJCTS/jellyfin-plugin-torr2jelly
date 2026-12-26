@@ -252,7 +252,7 @@ public static partial class HotfixTests
     {
         public JsonObject Current = new();
         public int Sets, Gets;
-        public bool IgnoreSet;
+        public bool IgnoreSet, ThrowOnSet;
         public HttpClient CreateClient(string name) => new(this, false);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -262,6 +262,7 @@ public static partial class HotfixTests
             var action = (string)doc["action"]!;
             if (action == "get") { Gets++; return new(HttpStatusCode.OK) { Content = new StringContent(Current.ToJsonString(), Encoding.UTF8, "application/json") }; }
             Sets++;
+            if (ThrowOnSet) throw new HttpRequestException("connection reset");
             if (!IgnoreSet) Current = (JsonObject)doc["sets"]!.DeepClone();
             return new(HttpStatusCode.OK) { Content = new StringContent("{}") };
         }
@@ -353,10 +354,23 @@ public static partial class HotfixTests
             await mgr.EnsureCacheSettingsSyncedAsync();
             check(server.Sets == 3, "F11: a changed desired value retries after a stuck set");
 
+            // a set that throws (connection reset, timeout) is not retried every cycle either
+            server.IgnoreSet = false; server.ThrowOnSet = true; cfg.UploadRateLimitKbps = 2000;
+            await mgr.EnsureCacheSettingsSyncedAsync();
+            check(server.Sets == 4, "F11: a changed value sends a set, which throws");
+            await mgr.EnsureCacheSettingsSyncedAsync();
+            await mgr.EnsureCacheSettingsSyncedAsync();
+            check(server.Sets == 4, "F11: a set that threw is not re-sent every cycle");
+            server.ThrowOnSet = false; server.Current["UploadRateLimit"] = 2000L;
+            await mgr.EnsureCacheSettingsSyncedAsync();
+            server.Current["UploadRateLimit"] = 1L;
+            await mgr.EnsureCacheSettingsSyncedAsync();
+            check(server.Sets == 5, "F11: once TorrServer reports the managed values, a later difference is applied again");
+
             cfg.ManageTorrServerSettings = false; cfg.CacheSizeMb = 1;
             var before = server.Gets;
             await mgr.EnsureCacheSettingsSyncedAsync();
-            check(server.Sets == 3 && server.Gets == before, "F11: nothing is read or set while management is off");
+            check(server.Sets == 5 && server.Gets == before, "F11: nothing is read or set while management is off");
         }
         finally { try { Directory.Delete(root, true); } catch (IOException) { } }
     }

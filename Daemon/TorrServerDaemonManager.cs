@@ -21,6 +21,9 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
 
     private readonly ILogger<TorrServerDaemonManager> _logger;
     private readonly HttpClient _httpClient;
+
+    // "/settings set" restarts TorrServer's client and may take longer than the 5 s of the other calls.
+    private readonly HttpClient _settingsClient;
     private readonly string? _webPath;
 
     // Serialises the read-modify-write of the TorrServer settings (watchdog cycle vs. a settings save).
@@ -42,6 +45,8 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         _logger = logger;
         _httpClient = httpClientFactory.CreateClient("TorrDaemonClient");
         _httpClient.Timeout = TimeSpan.FromSeconds(5);
+        _settingsClient = httpClientFactory.CreateClient("TorrDaemonClient");
+        _settingsClient.Timeout = TimeSpan.FromSeconds(30);
 
         _webPath = TryGetWebPath(applicationPaths);
     }
@@ -204,6 +209,10 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
             return;
         }
 
+        // Recorded before sending: a set that throws or times out must not be retried every cycle either. It is
+        // cleared only when TorrServer reports the managed values (the "no mismatch" branch above).
+        _stuckFingerprint = fingerprint;
+
         _logger.LogInformation(
             "TorrServer settings differ from the managed values ({Fields}); applying them (TorrServer restarts its torrents)",
             TorrServerSettingsPlan.Describe(rootObj, desired, mismatched));
@@ -219,7 +228,7 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
             sets = rootObj
         };
 
-        using var setResponse = await _httpClient.PostAsJsonAsync(
+        using var setResponse = await _settingsClient.PostAsJsonAsync(
             $"{effectiveUrl}/settings",
             payload,
             cancellationToken);
@@ -227,7 +236,6 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         if (!setResponse.IsSuccessStatusCode)
         {
             // Do not hammer a TorrServer that refuses the payload: retry only after the desired values change.
-            _stuckFingerprint = fingerprint;
             _logger.LogWarning("Failed to apply TorrServer settings, status code: {Code}; not retrying until the plugin's TorrServer settings change", setResponse.StatusCode);
             return;
         }
@@ -236,14 +244,12 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         var still = after == null ? new System.Collections.Generic.List<string>() : TorrServerSettingsPlan.Mismatched(after, desired);
         if (still.Count > 0)
         {
-            _stuckFingerprint = fingerprint;
             _logger.LogWarning(
                 "TorrServer did not keep {Fields} after the settings were applied; not re-applying until the plugin's TorrServer settings change",
                 string.Join(", ", still));
             return;
         }
 
-        _stuckFingerprint = null;
         _logger.LogInformation(
             "TorrServer settings applied: {Mb} MB per torrent (Disk: {UseDisk}, Path: '{Path}', Port: {Port}, Preload: {Preload}%, Reader: {Reader}%, DisconnectTimeout: {Timeout}s, DisableDHT: {Dht}, DisablePEX: {Pex}, UploadRateLimit: {Upload} KiB/s, RemoveCacheOnDrop: false)",
             config.CacheSizeMb, config.UseDiskCache, rootObj["TorrentsSavePath"]?.ToString(), rootObj["PeersListenPort"]?.ToString(),

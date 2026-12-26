@@ -51,7 +51,9 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<WatchedStateGuard>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<WatchedStateGuard>());
         // Phase 3 features: notifications, next-episode prewarm, the switch to Ukrainian audio.
-        serviceCollection.AddHttpClient(Engine.Notifications.TelegramChannel.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20));
+        // The bot token is part of the request path: the client's request logging (URI at Information) stays off.
+        serviceCollection.AddHttpClient(Engine.Notifications.TelegramChannel.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
+            .RemoveAllLoggers();
         serviceCollection.AddSingleton<TorrentGrabMemory>();
         serviceCollection.AddSingleton<Engine.Notifications.INotificationChannel, Engine.Notifications.TelegramChannel>();
         serviceCollection.AddSingleton<Engine.Notifications.Notifier>();

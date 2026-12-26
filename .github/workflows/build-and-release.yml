@@ -168,6 +168,21 @@ jobs:
           PY
         shell: bash
 
+      # A tagged release of a repository that has the engine must ship it: without the binaries (or with a manifest
+      # that does not name all five) the plugin would offer an embedded engine it cannot download.
+      - name: Check the engine binaries of a release
+        if: startsWith(github.ref, 'refs/tags/v') && needs.engine.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          for name in t2j-stream_linux_amd64 t2j-stream_linux_arm64 t2j-stream_windows_amd64.exe t2j-stream_darwin_amd64 t2j-stream_darwin_arm64; do
+            if [[ ! -s "engine-dist/${name}" ]]; then
+              echo "::error::engine-dist/${name} is missing"
+              exit 1
+            fi
+            grep -q " \*\?${name}\$" engine-dist/SHA256SUMS || { echo "::error::${name} is not in SHA256SUMS"; exit 1; }
+          done
+          jq -e '(.assets | length) == 5 and (.tag | startswith("v")) and (.version | length) > 0' Daemon/Embedded/engine-assets.json
+
       - name: Restore dependencies
         run: dotnet restore
 
@@ -211,7 +226,8 @@ jobs:
           # checks them against the SHA-256 sums compiled into it.
           files: |
             ${{ steps.package.outputs.zip_name }}
-            engine-dist/t2j-stream_*
-            engine-dist/SHA256SUMS
-          fail_on_unmatched_files: false
+            ${{ needs.engine.outputs.present == 'true' && 'engine-dist/t2j-stream_*' || '' }}
+            ${{ needs.engine.outputs.present == 'true' && 'engine-dist/SHA256SUMS' || '' }}
+          # With engine/ every pattern must match (the binaries are part of the release); without it only the zip.
+          fail_on_unmatched_files: ${{ needs.engine.outputs.present == 'true' }}
           generate_release_notes: true

@@ -969,6 +969,43 @@ public partial class StrmEngine
         Notice($"torrent {hash}: TorrServer renumbered {changed.Count} file(s); the .strm files follow their files");
     }
 
+    // The ids a torrent's previous placement knew: its manifest entry's, completed from the id NFO (movie.nfo,
+    // tvshow.nfo) of its old item folder; a folder that is a category or library root has no NFO of its own.
+    private static (int? Tmdb, string? Imdb, int? Tvdb) PreviousIds(ManifestEntry previous, LibraryIndexSnapshot snapshot, IReadOnlyList<CategoryRoot> managedRoots)
+    {
+        int? tmdb = previous.TmdbId is > 0 ? previous.TmdbId : null;
+        var imdb = NormalizeImdbId(previous.ImdbId);
+        int? tvdb = previous.TvdbId is > 0 ? previous.TvdbId : null;
+        var dir = Canonicalize(previous.Dir);
+        if (dir == null || managedRoots.Any(r => PathEquals(r.Dir, dir)))
+        {
+            return (tmdb, imdb, tvdb);
+        }
+
+        static int? Number(string key) =>
+            int.TryParse(key[(key.IndexOf(':') + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0 ? n : null;
+        foreach (var nfo in snapshot.Nfos.Where(n => Canonicalize(Path.GetDirectoryName(n.Path)) is { } d && PathEquals(d, dir)))
+        {
+            foreach (var key in nfo.Keys)
+            {
+                if (key.StartsWith(LibraryIndex.KeyTmdbMovie, StringComparison.Ordinal) || key.StartsWith(LibraryIndex.KeyTmdbSeries, StringComparison.Ordinal))
+                {
+                    tmdb ??= Number(key);
+                }
+                else if (key.StartsWith(LibraryIndex.KeyTvdb, StringComparison.Ordinal))
+                {
+                    tvdb ??= Number(key);
+                }
+                else if (key.StartsWith("tt", StringComparison.Ordinal))
+                {
+                    imdb ??= key;
+                }
+            }
+        }
+
+        return (tmdb, imdb, tvdb);
+    }
+
     /// <summary>
     /// Places a torrent that is not in the library yet (or a stand-in that now has its file list, or an explicit
     /// relayout): category, folder and file names from its title and files. The torrent's own files elsewhere that the
@@ -996,6 +1033,18 @@ public partial class StrmEngine
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         var rawTitle = !string.IsNullOrWhiteSpace(customTitle) ? customTitle : previous?.Title ?? torrent.Title ?? string.Empty;
         var (cleanTitle, originalTitle, extractedYear) = TitleCleaner.CleanTitleAndExtractYear(rawTitle);
+
+        // A torrent placed again (a relayout, a stand-in that got its files) keeps the ids its previous placement knew,
+        // for routing, its manifest entry and its NFO: without them a "change category" would leave the movie or series
+        // unidentified in its new folder (and, on 10.10 and 12.4, without the keys Jellyfin keeps watched state by).
+        int? tvdbId = null;
+        if (previous != null)
+        {
+            var known = PreviousIds(previous, snapshot, managedRoots);
+            tmdbId = tmdbId is > 0 ? tmdbId : known.Tmdb;
+            imdbId = NormalizeImdbId(imdbId) ?? known.Imdb;
+            tvdbId = known.Tvdb;
+        }
 
         var categories = GetEffectiveCategories(config);
 
@@ -1126,7 +1175,7 @@ public partial class StrmEngine
             Title = rawTitle,
             TmdbId = tmdbId is > 0 ? tmdbId : previous?.TmdbId,
             ImdbId = NormalizeImdbId(imdbId) ?? previous?.ImdbId,
-            TvdbId = previous?.TvdbId,
+            TvdbId = tvdbId,
             AddedBy = previous?.AddedBy ?? addedBy,
             AddedUtc = previous?.AddedUtc ?? DateTime.UtcNow
         };
@@ -1154,7 +1203,7 @@ public partial class StrmEngine
                 RemoveSeriesPlaceholders(itemDir, categoryDir, tx);
             }
 
-            await WriteShowNfoAsync(tx, itemDir, cleanTitle, originalTitle, extractedYear, tmdbId, imdbId, ct);
+            await WriteShowNfoAsync(tx, itemDir, cleanTitle, originalTitle, extractedYear, tmdbId, imdbId, ct, tvdbId);
         }
         else
         {

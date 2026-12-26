@@ -40,6 +40,7 @@ public static class LibraryReviewTests
             await PlaybackHook(check);
             await FinalReview(check);
             await CarryWatched(check);
+            await RelayoutIds(check);
         }
         finally
         {
@@ -1124,5 +1125,48 @@ public static class LibraryReviewTests
     {
         saved.Add(user);
         return null;
+    }
+    // ---- "change category" keeps the ids of a movie or series that only its old folder's NFO knew (an adopted library)
+    private static async Task RelayoutIds(Action<bool, string> check)
+    {
+        static string H(char c) => new(c, 40);
+        using var f = new GoldenFixture(Write(new
+        {
+            categories = new[]
+            {
+                new { name = "Movies", folder = "movies", type = "movie" }, new { name = "Kids", folder = "kids", type = "movie" },
+                new { name = "Shows", folder = "shows", type = "show" }, new { name = "Anime", folder = "anime", type = "show" },
+            },
+            streamBase = Base,
+            layout = new object[]
+            {
+                new { p = "movies/Gamma (2010)/Gamma (2010).strm", h = H('7'), i = 1 },
+                new { p = "movies/Gamma (2010)/movie.nfo" },
+                new { p = "shows/Omicron (2014)/Season 01/Omicron - S01E01.strm", h = H('8'), i = 1 },
+                new { p = "shows/Omicron (2014)/tvshow.nfo" },
+            },
+            alternateStreams = new Dictionary<string, object>(),
+            torrents = new[] { T(H('7'), "Gamma (2010) 1080p", "Movies", "Gamma.2010.1080p.mkv"), T(H('8'), "Omicron (2014) S01", "Shows", "Omicron.S01E01.mkv") }
+        }));
+        File.WriteAllText(Path.Combine(f.Media, "movies", "Gamma (2010)", "movie.nfo"),
+            "<movie><title>Gamma</title><year>2010</year><uniqueid type=\"tmdb\" default=\"true\">990010</uniqueid><uniqueid type=\"imdb\">tt0990010</uniqueid></movie>");
+        File.WriteAllText(Path.Combine(f.Media, "shows", "Omicron (2014)", "tvshow.nfo"),
+            "<tvshow><title>Omicron</title><uniqueid type=\"tmdb\" default=\"true\">990020</uniqueid><uniqueid type=\"tvdb\">990021</uniqueid><uniqueid type=\"imdb\">tt0990020</uniqueid></tvshow>");
+        await f.Engine.FullSyncAsync(f.Torrents);
+        check(f.Engine.GetManifestEntry(H('7'))?.TmdbId == null, "relayout ids: an adopted movie's ids are only in its NFO (the setup)");
+
+        var movie = await f.Engine.SyncTorrentAsync(f.Torrents[0], "Kids", forceCategory: true, manualIntake: true, relayout: true);
+        var film = f.Engine.GetManifestEntry(H('7'))!;
+        var filmNfo = Path.Combine(film.Dir, "movie.nfo");
+        check(movie.Success && film.Dir.StartsWith(Path.Combine(f.Media, "kids"), StringComparison.Ordinal) && film.TmdbId == 990010 && film.ImdbId == "tt0990010" &&
+              File.Exists(filmNfo) && File.ReadAllText(filmNfo).Contains("990010", StringComparison.Ordinal) && File.ReadAllText(filmNfo).Contains("tt0990010", StringComparison.Ordinal),
+            "relayout ids: a movie moved to another category keeps its TMDb and IMDb ids in its new NFO and in the manifest");
+
+        var show = await f.Engine.SyncTorrentAsync(f.Torrents[1], "Anime", forceCategory: true, manualIntake: true, relayout: true);
+        var series = f.Engine.GetManifestEntry(H('8'))!;
+        var showNfo = Path.Combine(series.Dir, "tvshow.nfo");
+        check(show.Success && series.Dir.StartsWith(Path.Combine(f.Media, "anime"), StringComparison.Ordinal) && series.TmdbId == 990020 && series.TvdbId == 990021 && series.ImdbId == "tt0990020" &&
+              File.Exists(showNfo) && new[] { "990020", "990021", "tt0990020" }.All(id => File.ReadAllText(showNfo).Contains(id, StringComparison.Ordinal)),
+            "relayout ids: a series moved to another category keeps its TMDb, TVDB and IMDb ids");
     }
 }

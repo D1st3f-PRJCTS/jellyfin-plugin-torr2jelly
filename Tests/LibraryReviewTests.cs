@@ -754,5 +754,80 @@ public static class LibraryReviewTests
                   File.ReadAllText(Path.Combine(s01, "Psi - S01E01 [66666666].strm")).Contains("index=5&", StringComparison.Ordinal) && !Directory.Exists(Path.Combine(f.Media, "shows", "Psi Dup")),
                 "final review: the merge keeps the target's own files of that torrent as they were " + done.Refused);
         }
+        // M-C. The dry run lists the metadata and the folders the merge deletes, and the merge deletes exactly those; a
+        // file added after the dry run changes the token.
+        using (var f = new GoldenFixture(Small(
+            new object[]
+            {
+                new { p = "shows/Rho (2010)/Season 01/Rho - S01E01.strm", h = H('a'), i = 1 },
+                new { p = "shows/Rho (2010)/tvshow.nfo" },
+                new { p = "shows/Rho Dup/tvshow.nfo" },
+                new { p = "shows/Rho Dup/poster.jpg" },
+                new { p = "shows/Rho Dup/Season 01/season.nfo" },
+                new { p = "shows/Rho Dup/Season 01/Rho S01E02.strm", h = H('b'), i = 1 },
+                new { p = "shows/Rho Dup/Season 01/Rho S01E02.nfo" },
+            },
+            new[] { T(H('a'), "Rho (2010) S01E01", "Shows", "Rho.S01E01.mkv"), T(H('b'), "Rho (2010) S01E02", "Shows", "Rho.S01E02.mkv") })))
+        {
+            foreach (var dir in new[] { "Rho (2010)", "Rho Dup" })
+            {
+                File.WriteAllText(Path.Combine(f.Media, "shows", dir, "tvshow.nfo"), "<tvshow><title>Rho</title><uniqueid type=\"tmdb\">6161</uniqueid></tvshow>");
+            }
+
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var target = Path.Combine(f.Media, "shows", "Rho (2010)");
+            var dup = Path.Combine(f.Media, "shows", "Rho Dup");
+            var plan = f.Engine.PlanSeriesMerge(target, new[] { dup });
+            var expectedDeleted = new[] { Path.Combine(dup, "Season 01", "season.nfo"), Path.Combine(dup, "poster.jpg"), Path.Combine(dup, "tvshow.nfo") };
+            check(plan.Refused == null && plan.Deleted.OrderBy(x => x, StringComparer.Ordinal).SequenceEqual(expectedDeleted.OrderBy(x => x, StringComparer.Ordinal)) &&
+                  plan.DeletedFolders.SequenceEqual(new[] { Path.Combine(dup, "Season 01"), dup }) && plan.Moves.Single().Sidecar,
+                "final review: the dry run lists the metadata and the folders the merge deletes " + string.Join("|", plan.Deleted.Concat(plan.DeletedFolders)));
+
+            File.WriteAllText(Path.Combine(dup, "fanart.jpg"), "x");
+            var stale = await f.Engine.MergeSeriesAsync(target, plan.Sources, plan.Token);
+            check(stale.Refused != null && File.Exists(Path.Combine(dup, "fanart.jpg")), "final review: a file added after the dry run is not deleted with the old token");
+            File.Delete(Path.Combine(dup, "fanart.jpg"));
+
+            var before = f.Snapshot();
+            var done = await f.Engine.MergeSeriesAsync(target, plan.Sources, plan.Token);
+            var diff = f.Diff(before);
+            var deleted = diff.Where(d => d.StartsWith("deleted ", StringComparison.Ordinal)).Select(d => Path.Combine(f.Media, d["deleted ".Length..])).OrderBy(x => x, StringComparer.Ordinal);
+            var expectedGone = expectedDeleted.Concat(new[] { plan.Moves[0].From, Path.ChangeExtension(plan.Moves[0].From, ".nfo") }).OrderBy(x => x, StringComparer.Ordinal);
+            check(done.Refused == null && deleted.SequenceEqual(expectedGone) && !Directory.Exists(dup) &&
+                  File.Exists(Path.Combine(target, "Season 01", "Rho - S01E02.strm")) && File.Exists(Path.Combine(target, "Season 01", "Rho - S01E02.nfo")),
+                "final review: the merge deletes exactly what the dry run listed " + Describe(diff));
+        }
+
+        // A merge only of folders that share an id, directly or through another folder of the merge.
+        using (var f = new GoldenFixture(Small(
+            new object[]
+            {
+                new { p = "shows/Sigma (2011)/Season 01/Sigma - S01E01.strm", h = H('c'), i = 1 },
+                new { p = "shows/Sigma B/Season 01/Sigma - S01E02.strm", h = H('d'), i = 1 },
+                new { p = "shows/Sigma C/Season 01/Sigma - S01E03.strm", h = H('e'), i = 1 },
+                new { p = "shows/Sigma D/Season 01/Sigma - S01E04.strm", h = H('f'), i = 1 },
+                new { p = "shows/Sigma E/Season 01/Sigma - S01E05.strm", h = H('0'), i = 1 },
+            },
+            new[]
+            {
+                T(H('c'), "Sigma (2011) S01E01", "Shows", "Sigma.S01E01.mkv"), T(H('d'), "Sigma (2011) S01E02", "Shows", "Sigma.S01E02.mkv"),
+                T(H('e'), "Sigma (2011) S01E03", "Shows", "Sigma.S01E03.mkv"), T(H('f'), "Sigma (2011) S01E04", "Shows", "Sigma.S01E04.mkv"),
+                T(H('0'), "Sigma (2011) S01E05", "Shows", "Sigma.S01E05.mkv"),
+            })))
+        {
+            void Ids(string dir, string ids) => File.WriteAllText(Path.Combine(f.Media, "shows", dir, "tvshow.nfo"), "<tvshow><title>Sigma</title>" + ids + "</tvshow>");
+            Ids("Sigma (2011)", "<uniqueid type=\"tmdb\">71</uniqueid>");
+            Ids("Sigma B", "<uniqueid type=\"tmdb\">71</uniqueid><uniqueid type=\"imdb\">tt7100001</uniqueid>");
+            Ids("Sigma C", "<uniqueid type=\"imdb\">tt7100001</uniqueid>");
+            Ids("Sigma D", "<uniqueid type=\"tmdb\">72</uniqueid>");
+            await f.Engine.FullSyncAsync(f.Torrents);
+            string S(string dir) => Path.Combine(f.Media, "shows", dir);
+            check(f.Engine.PlanSeriesMerge(S("Sigma (2011)"), new[] { S("Sigma B"), S("Sigma C") }).Refused == null,
+                "final review: folders that share ids through another folder of the merge can be merged");
+            var other = f.Engine.PlanSeriesMerge(S("Sigma (2011)"), new[] { S("Sigma B"), S("Sigma D") });
+            var none = f.Engine.PlanSeriesMerge(S("Sigma (2011)"), new[] { S("Sigma E") });
+            check(other.Refused != null && other.Refused.Contains("Sigma D", StringComparison.Ordinal) && none.Refused != null && none.Refused.Contains("Sigma E", StringComparison.Ordinal),
+                "final review: a folder with other ids, or with none, is refused by the dry run");
+        }
     }
 }

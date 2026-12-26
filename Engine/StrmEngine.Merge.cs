@@ -56,6 +56,9 @@ public sealed class SeriesMergeMove
 
     /// <summary>The target already has this very file (same torrent, same file): the source's copy is only removed.</summary>
     public bool SameFile { get; set; }
+
+    /// <summary>The episode's NFO moves along (the target has none of its own there).</summary>
+    public bool Sidecar { get; set; }
 }
 
 /// <summary>What merging series folders would do (a dry run), or did.</summary>
@@ -72,6 +75,15 @@ public sealed class SeriesMergePlan
 
     /// <summary>Files that are not the plugin's (real videos, foreign .strm): they stay, and so does their folder.</summary>
     public List<string> Left { get; set; } = new();
+
+    /// <summary>
+    /// Metadata the merge deletes: the NFO, images and season files of the folders it empties (tvshow.nfo, poster.jpg,
+    /// season.nfo, ...), and episode NFOs the target already has its own of. Nothing else is deleted.
+    /// </summary>
+    public List<string> Deleted { get; set; } = new();
+
+    /// <summary>The folders the merge removes, emptied of their episodes and the metadata in <see cref="Deleted"/>.</summary>
+    public List<string> DeletedFolders { get; set; } = new();
 
     /// <summary>Confirms exactly this plan: the merge refuses another token (the folders changed since the dry run).</summary>
     public string Token { get; set; } = string.Empty;
@@ -400,6 +412,32 @@ public partial class StrmEngine
             return plan;
         }
 
+        // Only folders of one series: every folder shares a TMDb, TVDB or IMDb id with the others (as the duplicates
+        // the plugin finds do), directly or through another folder of the merge.
+        var keysByDir = ListLibrarySeries(managedRoots).ToDictionary(x => x.Dir, x => x.Keys, PathComparer);
+        HashSet<string> KeysOf(string dir) => keysByDir.TryGetValue(dir, out var k) ? k : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var connected = new List<string> { target };
+        var reached = new HashSet<string>(KeysOf(target), StringComparer.OrdinalIgnoreCase);
+        var waiting = new List<string>(sources);
+        for (var grew = true; grew && waiting.Count > 0;)
+        {
+            grew = false;
+            foreach (var dir in waiting.ToList().Where(d => KeysOf(d).Overlaps(reached)))
+            {
+                reached.UnionWith(KeysOf(dir));
+                connected.Add(dir);
+                waiting.Remove(dir);
+                grew = true;
+            }
+        }
+
+        if (waiting.Count > 0)
+        {
+            plan.Refused = "These folders share no TMDb, TVDB or IMDb id with the others, so they are not known to be the same series: " +
+                string.Join(", ", waiting.Select(Path.GetFileName));
+            return plan;
+        }
+
         plan.Sources = sources;
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         var tokens = LayoutPlanner.SeriesFolderTokens(target);
@@ -445,8 +483,105 @@ public partial class StrmEngine
             }
         }
 
+        PlanMergeDeletions(plan, managedRoots);
         plan.Token = PlanToken(plan);
         return plan;
+    }
+
+    // What the merge deletes besides the moved episodes, worked out the way a clean-up would: an episode NFO goes along
+    // with its episode unless the target has its own; a folder whose files are, after the moves, only disposable
+    // metadata (NFO, images; see DisposableExtensions) goes with that metadata, and so on up to the category folder.
+    // The merge deletes exactly these.
+    private void PlanMergeDeletions(SeriesMergePlan plan, IReadOnlyList<CategoryRoot> managedRoots)
+    {
+        var gone = new HashSet<string>(plan.Moves.Select(m => m.From).Concat(plan.Removed), PathComparer);
+        foreach (var move in plan.Moves)
+        {
+            var sidecar = Path.ChangeExtension(move.From, ".nfo");
+            if (!File.Exists(sidecar))
+            {
+                continue;
+            }
+
+            gone.Add(sidecar);
+            move.Sidecar = !File.Exists(Path.ChangeExtension(move.To, ".nfo"));
+            if (!move.Sidecar)
+            {
+                plan.Deleted.Add(sidecar);
+            }
+        }
+
+        var folders = new HashSet<string>(PathComparer);
+        bool Disposable(string dir, int depth)
+        {
+            if (depth > MaxDisposableDepth || folders.Contains(dir))
+            {
+                return depth <= MaxDisposableDepth;
+            }
+
+            try
+            {
+                if ((new DirectoryInfo(dir).Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    return false;
+                }
+
+                foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
+                {
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    {
+                        return false;
+                    }
+
+                    if (entry is DirectoryInfo sub ? !Disposable(sub.FullName, depth + 1) :
+                        !gone.Contains(entry.FullName) && (!DisposableExtensions.Contains(entry.Extension) || entry is FileInfo { Length: > FileTransaction.MaxJournaledFileBytes }))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        void Take(string dir)
+        {
+            if (!folders.Add(dir))
+            {
+                return;
+            }
+
+            foreach (var sub in Directory.EnumerateDirectories(dir))
+            {
+                Take(sub);
+            }
+
+            plan.Deleted.AddRange(Directory.EnumerateFiles(dir).Where(f => !gone.Contains(f)).OrderBy(f => f, StringComparer.Ordinal));
+        }
+
+        var starts = gone.Select(Path.GetDirectoryName).OfType<string>().Concat(plan.Sources).Distinct(PathComparer).OrderByDescending(d => d.Length).ThenBy(d => d, StringComparer.Ordinal);
+        foreach (var start in starts)
+        {
+            var current = Canonicalize(start);
+            var root = current == null ? null : FindContainingRoot(managedRoots, current);
+            for (var level = 0; current != null && root != null && level < MaxPruneLevels; level++)
+            {
+                if (PathEquals(current, root.Dir) || !IsInsideOrEqual(root.Dir, current) || managedRoots.Any(r => IsInsideOrEqual(current, r.Dir)) ||
+                    !Directory.Exists(current) || !Disposable(current, 0))
+                {
+                    break;
+                }
+
+                Take(current);
+                current = Path.GetDirectoryName(current);
+            }
+        }
+
+        plan.DeletedFolders.AddRange(folders.OrderByDescending(d => d.Length).ThenBy(d => d, StringComparer.Ordinal));
     }
 
     // Where an episode .strm of a source folder goes in the target: the target's season folder for that season (an
@@ -500,6 +635,9 @@ public partial class StrmEngine
         foreach (var source in plan.Sources) text.Append("S ").Append(source).Append('\n');
         foreach (var move in plan.Moves) text.Append("M ").Append(move.From).Append(" > ").Append(move.To).Append(move.SameFile ? " =" : move.SecondVersion ? " +" : string.Empty).Append('\n');
         foreach (var removed in plan.Removed) text.Append("R ").Append(removed).Append('\n');
+        foreach (var move in plan.Moves.Where(m => m.Sidecar)) text.Append("N ").Append(move.From).Append('\n');
+        foreach (var deleted in plan.Deleted) text.Append("D ").Append(deleted).Append('\n');
+        foreach (var folder in plan.DeletedFolders) text.Append("F ").Append(folder).Append('\n');
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))[..16].ToLowerInvariant();
     }
 
@@ -536,7 +674,6 @@ public partial class StrmEngine
             using var tx = BeginTransaction("merge series into " + plan.Target);
             try
             {
-                var affected = new HashSet<string>(PathComparer);
                 foreach (var move in plan.Moves)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -548,35 +685,32 @@ public partial class StrmEngine
                     }
 
                     tx.DeleteFile(move.From);
-                    var sidecar = Path.ChangeExtension(move.From, ".nfo");
-                    if (File.Exists(sidecar))
+                    if (move.Sidecar)
                     {
-                        var nfo = LibraryIndex.ReadText(sidecar, 1024 * 1024);
-                        if (nfo != null)
-                        {
-                            await tx.CreateTextIfMissingAsync(Path.ChangeExtension(move.To, ".nfo"), nfo, ct);
-                        }
-
+                        var sidecar = Path.ChangeExtension(move.From, ".nfo");
+                        var nfo = LibraryIndex.ReadText(sidecar, 1024 * 1024) ?? throw new IOException("Cannot read " + sidecar);
+                        await tx.CreateTextIfMissingAsync(Path.ChangeExtension(move.To, ".nfo"), nfo, ct);
                         tx.DeleteFile(sidecar);
                     }
-
-                    affected.Add(Path.GetDirectoryName(move.From)!);
                 }
 
                 foreach (var removed in plan.Removed)
                 {
                     tx.DeleteFile(removed);
-                    affected.Add(Path.GetDirectoryName(removed)!);
                 }
 
-                foreach (var dir in affected.OrderByDescending(d => d.Length))
+                // Exactly what the dry run listed: its metadata, then its folders (deepest first) once they are empty.
+                foreach (var deleted in plan.Deleted)
                 {
-                    PruneEmptyDirectories(dir, tx, managedRoots);
+                    tx.DeleteFile(deleted);
                 }
 
-                foreach (var source in plan.Sources.Where(Directory.Exists))
+                foreach (var folder in plan.DeletedFolders)
                 {
-                    PruneEmptyDirectories(source, tx, managedRoots);
+                    if (tx.DeleteEmptyDirectory(folder))
+                    {
+                        _logger.LogInformation("Deleted empty directory {Dir}", folder);
+                    }
                 }
 
                 // The moved torrents are series releases of the target now.

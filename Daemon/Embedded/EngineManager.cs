@@ -475,6 +475,9 @@ public sealed class EngineManager : IHostedService, IDisposable
         _paths.EnsureRoot();
         EnginePaths.CreatePrivateDirectory(dataDir);
         Directory.CreateDirectory(cacheDir);
+
+        // The engine opens --log-file before anything else and exits with 2 when its folder is missing.
+        EnginePaths.CreatePrivateDirectory(Path.GetDirectoryName(_paths.LogFile)!);
         _paths.GetOrCreateToken();
 
         SetStatus(EngineState.Installing, "Checking the engine binary");

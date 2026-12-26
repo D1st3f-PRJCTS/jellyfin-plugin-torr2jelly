@@ -20,6 +20,9 @@ public sealed record TmdbSeriesState(
     /// <summary>The regular seasons' names (in the configured language), first air years and lengths.</summary>
     public IReadOnlyDictionary<int, TmdbSeasonInfo> Seasons { get; init; } = new Dictionary<int, TmdbSeasonInfo>();
 
+    /// <summary>The series' description (configured language).</summary>
+    public string? Overview { get; init; }
+
     /// <summary>Episodes of <paramref name="season"/> that have aired: the whole season for earlier ones.</summary>
     public int Aired(int season)
     {
@@ -101,7 +104,7 @@ public partial class TmdbClient
 
         var status = GetString(root, "status") ?? string.Empty;
         var ended = status.Equals("Ended", StringComparison.OrdinalIgnoreCase) || status.Equals("Canceled", StringComparison.OrdinalIgnoreCase);
-        return new TmdbSeriesState(tmdbId, GetString(root, "name"), GetString(root, "original_name"), year, ended, lastSeason, lastEpisode, counts) { Seasons = seasons };
+        return new TmdbSeriesState(tmdbId, GetString(root, "name"), GetString(root, "original_name"), year, ended, lastSeason, lastEpisode, counts) { Seasons = seasons, Overview = GetString(root, "overview") };
     }
 
     /// <summary>The TMDb id of the movie an IMDb id names (<c>/find</c>), or null.</summary>

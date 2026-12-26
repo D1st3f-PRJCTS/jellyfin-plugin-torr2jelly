@@ -143,9 +143,10 @@ public sealed class PlaceholderMoviesService
             {
                 ct.ThrowIfCancellationRequested();
                 var (placeholder, state) = due[i];
+                string? overview = null;
                 try
                 {
-                    await CheckAsync(placeholder, state, report, ct);
+                    overview = await CheckAsync(placeholder, state, report, ct);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -161,6 +162,8 @@ public sealed class PlaceholderMoviesService
                     state.NextCheckUtc = Clock() + RetryError;
                 }
 
+                // What the placeholder waits for, in its .nfo: the TV apps show it on the item.
+                await WriteStatusAsync(placeholder, state, overview, ct);
                 report.Checked++;
                 SaveState();
                 if (i + 1 < due.Count && SearchDelay > TimeSpan.Zero)
@@ -177,25 +180,27 @@ public sealed class PlaceholderMoviesService
         }
     }
 
-    private async Task CheckAsync(StrmEngine.MoviePlaceholder placeholder, MovieWatchDto state, MoviesRunReport report, CancellationToken ct)
+    private async Task<string?> CheckAsync(StrmEngine.MoviePlaceholder placeholder, MovieWatchDto state, MoviesRunReport report, CancellationToken ct)
     {
         var now = Clock();
+        string? overview = null;
         state.LastCheckedUtc = now;
         var tmdbId = placeholder.TmdbId ?? (placeholder.ImdbId != null ? await _tmdb.FindMovieIdAsync(placeholder.ImdbId, ct) : null);
         state.TmdbId = tmdbId;
         if (tmdbId == null)
         {
             Set(state, "no_id", "TMDb не знає цього фільму за id із заглушки", now + RetryStale);
-            return;
+            return overview;
         }
 
         // The Add fills the placeholder it finds for these ids: it must be this one, never a second folder.
         var details = await _tmdb.GetMovieDetailsAsync(tmdbId.Value, ct);
+        overview = details.Overview;
         var folder = _engine.FindMoviePlaceholderDirectory(tmdbId.Value, details.ImdbId ?? placeholder.ImdbId);
         if (folder == null || !string.Equals(Path.GetFullPath(folder), Path.GetFullPath(placeholder.Folder), StringComparison.Ordinal))
         {
             Set(state, "error", "id фільму на TMDb не збігаються з заглушкою", now + RetryStale);
-            return;
+            return overview;
         }
 
         var result = await _discovery.AddAsync(tmdbId.Value, ct);
@@ -221,25 +226,66 @@ public sealed class PlaceholderMoviesService
             report.Added++;
             report.Changes.Add(state.Name);
             _logger.LogInformation("Placeholder movie '{Name}' got a release: {Release}", state.Name, result.ReleaseTitle);
-            return;
+            return overview;
         }
 
         if (result.Status == "exists")
         {
             Set(state, "exists", "фільм уже є в бібліотеці з роздачею", now + RecheckExists);
-            return;
+            return overview;
         }
 
         if (TransientReasons.Contains(result.Reason))
         {
             Set(state, "waiting", Explain(result.Reason, result.Rejections), now + RetryTransient);
-            return;
+            return overview;
         }
 
         state.WaitingSinceUtc ??= now;
         var next = now - state.WaitingSinceUtc.Value >= StaleAfter ? RetryStale : RetryWaiting;
         Set(state, "waiting", Explain(result.Reason, result.Rejections), now + next);
+        return overview;
     }
+
+    /// <summary>
+    /// Puts the state of a placeholder that is still waiting into its movie.nfo (see <see cref="PlaceholderStatusNfo"/>),
+    /// or takes it out once the movie has its release. Written only when the line changes.
+    /// </summary>
+    private async Task WriteStatusAsync(StrmEngine.MoviePlaceholder placeholder, MovieWatchDto state, string? overview, CancellationToken ct)
+    {
+        var nfo = Path.Combine(placeholder.Folder, "movie.nfo");
+        try
+        {
+            if (state.State is "added" or "exists")
+            {
+                await _engine.UpdateNfoAsync(nfo, PlaceholderStatusNfo.Clear, ct);
+                return;
+            }
+
+            var status = StatusLine(state);
+            if (status != null)
+            {
+                await _engine.UpdateNfoAsync(nfo, current => PlaceholderStatusNfo.Apply(current, status, overview), ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not write the state of placeholder {Folder}", placeholder.Folder);
+        }
+    }
+
+    /// <summary>The state line of a waiting placeholder: no time of day or next check in it, so it changes only with the state.</summary>
+    internal static string? StatusLine(MovieWatchDto state) => state.State switch
+    {
+        "waiting" => (state.WaitingSinceUtc is { } since ? $"шукаємо роздачу з {since.ToLocalTime():dd.MM.yyyy}" : "шукаємо роздачу") +
+                     (string.IsNullOrWhiteSpace(state.Message) ? "." : $": {state.Message}."),
+        "error" or "no_id" => "автопошук не вдається" + (string.IsNullOrWhiteSpace(state.Message) ? "." : $": {state.Message}."),
+        _ => null
+    };
 
     private static string Explain(string reason, IReadOnlyCollection<string> rejections) => reason switch
     {

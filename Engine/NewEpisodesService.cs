@@ -153,6 +153,9 @@ public sealed class NewEpisodesService
     private readonly System.Collections.Concurrent.ConcurrentDictionary<int, (DateTime At, IReadOnlyDictionary<int, string> Names)> _englishSeasonNames = new();
     private static readonly TimeSpan SeasonNamesFor = TimeSpan.FromHours(24);
 
+    // The TMDb description of the series checked last (for the .nfo of a series placeholder).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string?> _overviews = new(StringComparer.OrdinalIgnoreCase);
+
     // ------------------------------------------------------------------------------------------------------------
     // Public surface
     // ------------------------------------------------------------------------------------------------------------
@@ -224,6 +227,8 @@ public sealed class NewEpisodesService
                     state.NextCheckUtc = Clock() + RetryError;
                 }
 
+                // What a series placeholder waits for, in its tvshow.nfo: the TV apps show it on the item.
+                await WriteStatusAsync(item, state, ct);
                 report.Checked++;
                 SaveState();
                 progress?.Report(100.0 * (i + 1) / due.Count);
@@ -298,6 +303,7 @@ public sealed class NewEpisodesService
         }
 
         var airing = await _tmdb.GetSeriesStateAsync(tmdbId.Value, ct);
+        _overviews[item.Dir] = airing.Overview;
         if (EpisodeCoverage.LooksAbsolute(real.Concat(elsewhere), airing))
         {
             // An anime pack numbered 1..N across TMDb's seasons: compared season by season it would look like most of
@@ -995,6 +1001,66 @@ public sealed class NewEpisodesService
 
         return set;
     }
+
+    /// <summary>
+    /// Puts the state of a series that is only a placeholder into its tvshow.nfo (see <see cref="PlaceholderStatusNfo"/>),
+    /// or takes it out once the series has episodes. A series with episodes keeps its .nfo as it is: only the
+    /// plugin's own line would ever be removed from it. Written only when the line changes.
+    /// </summary>
+    private async Task WriteStatusAsync(SeriesRef item, EpisodeWatchDto state, CancellationToken ct)
+    {
+        var nfo = Path.Combine(item.Dir, "tvshow.nfo");
+        try
+        {
+            if (_engine.ListSeriesEpisodes(item.Dir).Any(f => f.Hash != null))
+            {
+                await _engine.UpdateNfoAsync(nfo, PlaceholderStatusNfo.Clear, ct);
+                return;
+            }
+
+            var status = StatusLine(state);
+            if (status == null)
+            {
+                return;
+            }
+
+            _overviews.TryRemove(item.Dir, out var overview);
+            if (overview == null && state.TmdbId is { } tmdbId && PlaceholderStatusNfo.Read(File.Exists(nfo) ? await File.ReadAllTextAsync(nfo, ct) : null) == null)
+            {
+                // The first line ever written: a plot in the .nfo takes the place of TMDb's description, which goes below it.
+                try
+                {
+                    overview = (await _tmdb.GetSeriesStateAsync(tmdbId, ct)).Overview;
+                }
+                catch (TmdbException)
+                {
+                    overview = null;
+                }
+            }
+
+            await _engine.UpdateNfoAsync(nfo, current => PlaceholderStatusNfo.Apply(current, status, overview), ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not write the state of series placeholder {Dir}", item.Dir);
+        }
+    }
+
+    /// <summary>The state line of a series placeholder: no time of day or next check in it, so it changes only with the state.</summary>
+    internal static string? StatusLine(EpisodeWatchDto state) => state.State switch
+    {
+        "missing" or "added" => (state.MissingSinceUtc is { } since ? $"шукаємо роздачу з {since.ToLocalTime():dd.MM.yyyy}" : "шукаємо роздачу") +
+                                (string.IsNullOrWhiteSpace(state.Message) ? "." : $": {state.Message}."),
+        "placeholder" => "автопошук для заглушок серіалів вимкнено в налаштуваннях.",
+        "disabled" => "стеження за серіалом вимкнено.",
+        "complete" => "ще не вийшло жодної серії.",
+        "error" or "no_id" => "автопошук не вдається" + (string.IsNullOrWhiteSpace(state.Message) ? "." : $": {state.Message}."),
+        _ => null
+    };
 
     /// <summary>The paths of a torrent's video files.</summary>
     internal static List<string> VideoPaths(TorrentMetadata metadata) =>

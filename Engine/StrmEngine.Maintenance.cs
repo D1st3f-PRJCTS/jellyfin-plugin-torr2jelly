@@ -11,8 +11,10 @@ namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 public partial class StrmEngine
 {
     /// <summary>
-    /// Rewrites the stream address of every .strm in the category folders and Jellyfin libraries that starts with one
-    /// of <paramref name="oldBases"/>: "{old}/stream?...link={hash}..." and "{old}/t2j-placeholder?..." become the same
+    /// Rewrites the stream address of every .strm in the category folders, and of the files the manifest records in
+    /// other Jellyfin libraries (see <see cref="StreamBaseScope"/>; a library file the manifest does not know, such as
+    /// one of another tool or an orphan left after a purge, keeps its address), that starts with one of
+    /// <paramref name="oldBases"/>: "{old}/stream?...link={hash}..." and "{old}/t2j-placeholder?..." become the same
     /// line under <paramref name="newBase"/>. Only the prefix changes (hash, file index and the rest of the line stay);
     /// any other .strm is left alone. Runs under the engine lock, so no sync can write an old address after it, and each
     /// file is replaced atomically through a transaction (the index and the manifest stay in step; Jellyfin is told
@@ -38,12 +40,13 @@ public partial class StrmEngine
             EnsureRecovered();
             var roots = GetManagedRoots();
             var snapshot = RebuildIndex(roots);
+            var inScope = StreamBaseScope(roots);
             var rewritten = 0;
             var skipped = 0;
             using var tx = BeginTransaction("rewrite stream base");
             // The same torrent files under a new address: nothing new to probe (StrmFilesWritten stays quiet).
             tx.QuietStrmWrites = true;
-            foreach (var strm in snapshot.AllStrms.Where(s => s.Hash != null || s.IsPlaceholder).OrderBy(s => s.Path, StringComparer.Ordinal))
+            foreach (var strm in snapshot.AllStrms.Where(s => (s.Hash != null || s.IsPlaceholder) && inScope(s.Path)).OrderBy(s => s.Path, StringComparer.Ordinal))
             {
                 ct.ThrowIfCancellationRequested();
                 var text = TryReadStrmText(strm.Path);

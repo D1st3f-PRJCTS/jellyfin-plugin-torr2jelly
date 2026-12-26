@@ -17,10 +17,37 @@ public partial class StrmEngine
     /// <summary>
     /// The torrents of the library and the .strm files still on one of <paramref name="oldBases"/>, over exactly the set
     /// <see cref="RewriteStreamBaseAsync"/> works on (every .strm with a torrent hash or a placeholder in the category
-    /// folders and Jellyfin libraries), read fresh from disk under the engine lock. Changes nothing. The switch between
+    /// folders, and the files the manifest records in other Jellyfin libraries), read fresh from disk under the engine
+    /// lock. Changes nothing. The switch between
     /// the external TorrServer and the embedded engine uses it to count missing torrents, to preview the rewrite and to
     /// tell whether a pass left anything behind.
     /// </summary>
+    /// <summary>
+    /// The .strm files a change of the stream base may touch: everything under a category folder (the plugin's own
+    /// folders, orphans included), and outside them only the files the library manifest records (versions and series
+    /// releases the plugin wrote into other Jellyfin libraries). A .strm another tool wrote into a library, even one on
+    /// the same TorrServer address, is never touched.
+    /// </summary>
+    private Func<string, bool> StreamBaseScope(IReadOnlyList<CategoryRoot> roots)
+    {
+        var categories = roots.Where(r => r.Name != LibraryRootName).Select(r => r.Dir).ToList();
+        var recorded = new HashSet<string>(PathComparer);
+        foreach (var entry in _manifest.Snapshot().Values)
+        {
+            foreach (var file in entry.AllFiles())
+            {
+                recorded.Add(RootPolicy.Canonicalize(file) ?? file);
+            }
+
+            if (!string.IsNullOrEmpty(entry.StrmPath))
+            {
+                recorded.Add(RootPolicy.Canonicalize(entry.StrmPath) ?? entry.StrmPath);
+            }
+        }
+
+        return path => categories.Any(dir => IsInsideOrEqual(dir, path)) || recorded.Contains(RootPolicy.Canonicalize(path) ?? path);
+    }
+
     public async Task<StreamBaseScan> ScanStreamBaseAsync(IReadOnlyCollection<string> oldBases, string newBase, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(oldBases);
@@ -34,11 +61,14 @@ public partial class StrmEngine
         try
         {
             EnsureRecovered();
-            var snapshot = RebuildIndex(GetManagedRoots());
+            var roots = GetManagedRoots();
+            var snapshot = RebuildIndex(roots);
+            var inScope = StreamBaseScope(roots);
+            var concerned = snapshot.AllStrms.Where(s => (s.Hash != null || s.IsPlaceholder) && inScope(s.Path)).ToList();
             var onOldBase = 0;
             if (target.Length > 0 && sources.Count > 0)
             {
-                foreach (var strm in snapshot.AllStrms.Where(s => s.Hash != null || s.IsPlaceholder))
+                foreach (var strm in concerned)
                 {
                     ct.ThrowIfCancellationRequested();
                     var text = TryReadStrmText(strm.Path);
@@ -49,7 +79,7 @@ public partial class StrmEngine
                 }
             }
 
-            var hashes = snapshot.Hashes.Select(TorrentHash.Normalize).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var hashes = concerned.Where(s => s.Hash != null).Select(s => TorrentHash.Normalize(s.Hash!)).ToHashSet(StringComparer.OrdinalIgnoreCase);
             return new StreamBaseScan(hashes, onOldBase, snapshot.ReadErrors.Count);
         }
         finally

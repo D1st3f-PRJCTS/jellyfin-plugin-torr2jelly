@@ -388,9 +388,16 @@ public class EngineController : ControllerBase
         }
         catch (EngineApiException ex)
         {
-            return StatusCode(StatusCodes.Status502BadGateway, new { error = ex.Message });
+            return StatusCode(PassThroughStatus(ex), new { error = ex.Message });
         }
     }
+
+    // The engine's own verdict on a request (a bad path, an import already running) reaches the page as it is;
+    // anything else is the engine failing: 502.
+    private static int PassThroughStatus(EngineApiException ex) =>
+        ex.Status is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.Conflict
+            ? (int)ex.Status.Value
+            : StatusCodes.Status502BadGateway;
 
     /// <summary>Copies TorrServer's cached pieces into the engine, each checked against its hash. Optional.</summary>
     [HttpPost("Import/Cache")]
@@ -422,7 +429,7 @@ public class EngineController : ControllerBase
         }
         catch (EngineApiException ex)
         {
-            return StatusCode(StatusCodes.Status502BadGateway, new { error = ex.Message });
+            return StatusCode(PassThroughStatus(ex), new { error = ex.Message });
         }
     }
 

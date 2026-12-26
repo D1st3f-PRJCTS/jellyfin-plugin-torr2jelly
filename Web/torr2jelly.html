@@ -5282,7 +5282,7 @@
             budget: 'Disk budget (GB, all torrents together)', minFree: 'Keep free on the cache disk (GB)',
             upload: 'Upload limit (KiB/s, 0 = unlimited)', download: 'Download limit (KiB/s, 0 = unlimited)',
             seedRatio: 'Seed after viewing up to ratio (0 = no seeding)', seedHours: '...or for at most (hours)',
-            seedWhileStreaming: 'Seeding limit while a stream plays (KiB/s, 0 = none)', peerPort: 'Peer port (0 = automatic)',
+            seedWhileStreaming: 'Seeding limit while a stream plays (KiB/s, 0 = none)', peerPort: 'Peer port (0 = automatic; with VPN and NAT-PMP the VPN assigns it)',
             keepRunning: 'Keep the engine running across Jellyfin restarts', keepRunningDesc: 'Playback survives a Jellyfin restart; the plugin picks the engine up again. Off: the engine stops with Jellyfin.',
             advanced: 'Advanced', dataDir: 'Data folder', dataDirDesc: 'Engine database and state. Empty:',
             binaryPath: 'Engine binary (development)', binaryDesc: 'Empty: the engine of this release, downloaded from GitHub and checked against the checksum built into the plugin.',
@@ -5296,7 +5296,7 @@
             importPreview: 'TorrServer: {total} torrents, already in the engine: {have}, to import: {todo}.', importNoTs: 'TorrServer did not answer.', importNoEngine: 'The engine does not run.',
             imported: 'Imported: {imported}, updated: {updated}, skipped: {skipped}, errors: {errors}.',
             cachePath: 'TorrServer cache folder (optional, pieces are hash-checked)', cacheImport: 'Import cached pieces',
-            cacheStatus: '{state}: {done}/{total} torrents, pieces ok {ok}, bad {bad}', working: 'Working...',
+            cacheStatus: '{state}: {done}/{total} torrents, pieces ok {ok}, bad {bad}, imported {bytes}', cacheBudget: 'stopped: the disk budget is full', working: 'Working...',
             confirmSwitch: 'Switch to {target}?\n\nTorrents in the library: {lib}\nMissing in the target: {missing}\n.strm files to rewrite: {strm}\n\nNothing is deleted. A library scan follows.',
             confirmMissing: '{missing} torrent(s) of the library are not in the target. Their files stay, but they will not play until imported. Switch anyway?',
             targetEmbedded: 'the embedded engine', targetExternal: 'the external TorrServer',
@@ -5319,7 +5319,7 @@
             budget: 'Бюджет диска (ГБ, на всі торенти разом)', minFree: 'Лишати вільним на диску кешу (ГБ)',
             upload: 'Ліміт віддачі (КіБ/с, 0 = без ліміту)', download: 'Ліміт завантаження (КіБ/с, 0 = без ліміту)',
             seedRatio: 'Сідувати після перегляду до ратіо (0 = не сідувати)', seedHours: '...або не довше (годин)',
-            seedWhileStreaming: 'Ліміт сідування під час перегляду (КіБ/с, 0 = без)', peerPort: 'Порт для пірів (0 = автоматично)',
+            seedWhileStreaming: 'Ліміт сідування під час перегляду (КіБ/с, 0 = без)', peerPort: 'Порт для пірів (0 = автоматично; з VPN і NAT-PMP його призначає VPN)',
             keepRunning: 'Не зупиняти двигун при перезапуску Jellyfin', keepRunningDesc: 'Перегляд переживає перезапуск Jellyfin; плагін знову підхоплює двигун. Вимкнено: двигун зупиняється разом із Jellyfin.',
             advanced: 'Додатково', dataDir: 'Тека даних', dataDirDesc: 'База і стан двигуна. Порожньо:',
             binaryPath: 'Бінарник двигуна (для розробки)', binaryDesc: 'Порожньо: двигун цього релізу, завантажений з GitHub і перевірений за контрольною сумою, вшитою в плагін.',
@@ -5333,7 +5333,7 @@
             importPreview: 'TorrServer: {total} торентів, уже в двигуні: {have}, до імпорту: {todo}.', importNoTs: 'TorrServer не відповів.', importNoEngine: 'Двигун не запущено.',
             imported: 'Імпортовано: {imported}, оновлено: {updated}, пропущено: {skipped}, помилок: {errors}.',
             cachePath: 'Тека кешу TorrServer (необов\'язково, шматки перевіряються за хешем)', cacheImport: 'Імпортувати кеш шматків',
-            cacheStatus: '{state}: {done}/{total} торентів, шматків ок {ok}, битих {bad}', working: 'Виконується...',
+            cacheStatus: '{state}: {done}/{total} торентів, шматків ок {ok}, битих {bad}, імпортовано {bytes}', cacheBudget: 'зупинено: бюджет диска заповнено', working: 'Виконується...',
             confirmSwitch: 'Перейти на {target}?\n\nТорентів у медіатеці: {lib}\nНемає в цілі: {missing}\n.strm до переписування: {strm}\n\nНічого не видаляється. Далі — скан медіатеки.',
             confirmMissing: 'Торентів медіатеки немає в цілі: {missing}. Їхні файли лишаться, але не гратимуть, доки їх не імпортувати. Однаково перемкнути?',
             targetEmbedded: 'вбудований двигун', targetExternal: 'зовнішній TorrServer',
@@ -5523,7 +5523,9 @@
             q('t2jeCacheImport').classList.toggle('hidden', !available);
             if (available && r.data.status && r.data.status.state && r.data.status.state !== 'idle') {
                 var s = r.data.status;
-                q('t2jeCacheResult').textContent = fmt(t().cacheStatus, { state: s.state, done: s.torrents_done, total: s.torrents_total, ok: s.pieces_ok, bad: s.pieces_bad }) + (s.error ? ' — ' + s.error : '');
+                q('t2jeCacheResult').textContent = fmt(t().cacheStatus, { state: s.state, done: s.torrents_done, total: s.torrents_total, ok: s.pieces_ok, bad: s.pieces_bad, bytes: bytes(s.bytes_imported) }) +
+                    (s.stopped_by === 'budget' ? ' — ' + t().cacheBudget : '') + (s.error ? ' — ' + s.error : '');
+                if (s.state === 'running') { setTimeout(refreshCacheImport, 5000); }
             }
         } catch (e) { /* ignore */ }
     }

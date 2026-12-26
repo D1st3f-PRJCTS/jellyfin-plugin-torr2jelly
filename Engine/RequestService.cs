@@ -158,10 +158,23 @@ public sealed class RequestService
             inHiddenLibrary = true;
         }
 
-        var open = _store.FindOpen(normalized, tmdbId);
-        if (open != null)
+        if (inHiddenLibrary)
         {
-            return new RequestCreateResult(null, await JoinAsync(open, user, ct));
+            // Never joined to somebody else's request: that would cost no quota and show its state. The user's own
+            // open request for the title is returned as it is.
+            var own = _store.All().FirstOrDefault(r => r.Kind == normalized && r.TmdbId == tmdbId && r.Status != RequestStatus.Rejected && IsMine(r, user));
+            if (own != null)
+            {
+                return new RequestCreateResult(null, View(own, user));
+            }
+        }
+        else
+        {
+            var open = _store.FindOpen(normalized, tmdbId);
+            if (open != null)
+            {
+                return new RequestCreateResult(null, await JoinAsync(open, user, ct));
+            }
         }
 
         // Checked here before TMDb is asked, and again atomically when the request is stored (TryAdd).
@@ -229,8 +242,8 @@ public sealed class RequestService
 
         if (outcome == RequestAddOutcome.Exists)
         {
-            // Somebody asked for the same title at the same moment.
-            return new RequestCreateResult(null, await JoinAsync(stored!, user, ct));
+            // Somebody (or, for a hidden title, the user themself) asked for the same title at the same moment.
+            return new RequestCreateResult(null, inHiddenLibrary ? View(stored!, user) : await JoinAsync(stored!, user, ct));
         }
 
         var request = stored!;
@@ -400,11 +413,15 @@ public sealed class RequestService
         return requests.Select(r => View(r, user, context)).ToList();
     }
 
-    /// <summary>The open request for a title, as <paramref name="user"/> sees it (state only), or null.</summary>
+    /// <summary>
+    /// The open request for a title as <paramref name="user"/> sees it (their own first: a title in a hidden library may
+    /// have one per user), or null.
+    /// </summary>
     public RequestViewDto? FindForTitle(string kind, int tmdbId, RequestUser user)
     {
-        var open = _store.FindOpen(kind, tmdbId);
-        return open == null ? null : View(open, user);
+        var open = _store.All().Where(r => r.Kind == kind && r.TmdbId == tmdbId && r.Status != RequestStatus.Rejected).ToList();
+        var chosen = open.FirstOrDefault(r => IsMine(r, user)) ?? open.FirstOrDefault();
+        return chosen == null ? null : View(chosen, user);
     }
 
     /// <summary>Annotates TMDb search results with library and request state.</summary>
@@ -417,7 +434,8 @@ public sealed class RequestService
         foreach (var m in results)
         {
             var kind = m.Kind == "series" ? "series" : "movie";
-            var request = open.FirstOrDefault(r => r.Kind == kind && r.TmdbId == m.TmdbId);
+            var request = open.FirstOrDefault(r => r.Kind == kind && r.TmdbId == m.TmdbId && IsMine(r, user))
+                ?? open.FirstOrDefault(r => r.Kind == kind && r.TmdbId == m.TmdbId);
 
             // A regular user only learns that a title is in the library when they may see its item: not from the
             // library state, and not from the state of somebody else's request for it either.
@@ -518,8 +536,15 @@ public sealed class RequestService
         if (!visible && inLibrary != null && r.Creator != user.Id)
         {
             // Somebody else's request that this user joined, for a title in a library they may not open: what
-            // happened to it would tell them the title is there. For them it still waits for the administrator.
+            // happened to it would tell them the title is there. For them it is their own request, still waiting
+            // for the administrator.
             view.State = "pending";
+            view.Status = RequestStatus.Pending;
+            view.DecidedUtc = null;
+            view.DecidedBy = null;
+            view.Note = null;
+            view.Requesters = 1;
+            view.ItemId = null;
             return view;
         }
 

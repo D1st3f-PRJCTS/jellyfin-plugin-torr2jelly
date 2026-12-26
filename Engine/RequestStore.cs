@@ -190,13 +190,18 @@ public sealed class RequestStore
     /// <summary>
     /// Adds the request unless an open request for the same title exists (that one is returned) or its creator has
     /// <paramref name="limit"/> requests since <paramref name="since"/> already (0 = no limit). Checked and added under
-    /// one lock, so requests sent at the same moment cannot pass the quota together.
+    /// one lock, so requests sent at the same moment cannot pass the quota together. A request for a title in a hidden
+    /// library (<see cref="WatchRequest.InHiddenLibrary"/>) is the user's own: only their own open request for the
+    /// title counts as existing, never somebody else's.
     /// </summary>
     public (RequestAddOutcome Outcome, WatchRequest? Request) TryAdd(WatchRequest request, int limit, DateTime since)
     {
         lock (_lock)
         {
-            var open = FindOpenCore(request.Kind, request.TmdbId);
+            var open = request.InHiddenLibrary
+                ? Load().FirstOrDefault(r => r.Kind == request.Kind && r.TmdbId == request.TmdbId && r.Status != RequestStatus.Rejected &&
+                                             !r.IsWithdrawn && (r.UserId == request.Creator || r.AlsoRequestedBy.Contains(request.Creator)))
+                : FindOpenCore(request.Kind, request.TmdbId);
             if (open != null)
             {
                 return (RequestAddOutcome.Exists, Copy(open));

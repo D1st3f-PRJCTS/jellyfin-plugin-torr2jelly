@@ -805,6 +805,12 @@
                         </div>
 
                         <div id="t2jeExternalPanel" class="t2j-mode-panel hidden">
+                        <div class="t2j-callout t2j-callout-warn hidden" id="t2jeSideBySide" role="status">
+                            <div class="fieldDescription" id="t2jeSideBySideText">The built-in engine runs next to TorrServer.</div>
+                            <div class="t2j-testRow">
+                                <button type="button" is="emby-button" class="raised" id="t2jeSideBySideOff"><span data-t2je="sideBySideOff">Turn it off</span></button>
+                            </div>
+                        </div>
                         <div class="inputContainer">
                             <input is="emby-input" type="text" id="cfgExternalUrlInput" label="TorrServer address" placeholder="http://torrserver:8090">
                             <div class="fieldDescription" id="descExternalUrl">Address Jellyfin uses to talk to TorrServer.</div>
@@ -2084,6 +2090,7 @@
             freeOnDisk: 'free on the disk', engineCache: 'Engine cache', nothingWaits: 'Nothing waits.',
             ukrWaiting: 'wait for Ukrainian audio', ukrAttention: 'Ukrainian versions need a look',
             engineOnline: 'Built-in engine works', engineOffline: 'Built-in engine does not run',
+            sideBySide: 'The built-in engine runs next to TorrServer', sideBySideOff: 'Turn it off',
             torrentStates: { 0: 'added', 1: 'getting the torrent details', 2: 'preloading', 3: 'active', 4: 'closed', 5: 'saved, not active' }
         },
         uk: {
@@ -2109,6 +2116,7 @@
             freeOnDisk: 'вільно на диску', engineCache: 'Кеш двигуна', nothingWaits: 'Нічого не чекає.',
             ukrWaiting: 'чекають на українську озвучку', ukrAttention: 'українських версій потребують уваги',
             engineOnline: 'Вбудований двигун працює', engineOffline: 'Вбудований двигун не працює',
+            sideBySide: 'Вбудований двигун працює поруч із TorrServer', sideBySideOff: 'Вимкнути',
             torrentStates: { 0: 'додано', 1: 'отримує дані торента', 2: 'попереднє завантаження', 3: 'активний', 4: 'закритий', 5: 'збережено, не активний' }
         }
     };
@@ -2445,6 +2453,13 @@
             if (h.TunnelError) lines.push('<div class="fieldDescription t2j-error">' + escapeHtml(h.TunnelError) + '</div>');
         }
         if (!ok && !embedded && ts.Message) lines.push('<div class="fieldDescription t2j-error">' + escapeHtml(ts.Message) + '</div>');
+        // TorrServer in use and the built-in engine still on next to it: say so, with a way to turn it off.
+        var sideStates = ['Installing', 'Starting', 'Running', 'Degraded', 'Waiting', 'Failed'];
+        if (eng && !embedded && ((eng.Settings && eng.Settings.Enabled) || sideStates.indexOf(eng.State) >= 0)) {
+            var sideState = eng.State === 'Running' ? '' : ' (' + ((u.engineStates && u.engineStates[eng.State]) || eng.State) + ')';
+            lines.push('<div class="fieldDescription t2j-st-warn">' + escapeHtml(u.sideBySide + sideState) +
+                (eng.Settings && eng.Settings.Enabled ? ' · <button type="button" class="t2j-linkbtn" data-t2j-engine-off>' + escapeHtml(u.sideBySideOff) + '</button>' : '') + '</div>');
+        }
         lines.push('<div class="fieldDescription"><a href="#" class="button-link" data-t2j-goto="settings:engine">' + escapeHtml(u.backendSettings) + '</a></div>');
         return '<div class="t2j-st-card"><h3><span class="t2j-dot ' + (ok ? 'is-ok' : 'is-error') + '"></span>' + escapeHtml(title) + '</h3>' + lines.join('') + '</div>';
     }
@@ -5449,6 +5464,14 @@
         view.querySelectorAll('.t2j-seg-btn[data-addmode]').forEach(function (btn) {
             btn.addEventListener('click', function () { window.t2jSwitchAddMode(btn.getAttribute('data-addmode')); });
         });
+        // "Turn it off" of the built-in engine running next to TorrServer (Overview card).
+        view.addEventListener('click', async function (e) {
+            var off = e.target.closest ? e.target.closest('[data-t2j-engine-off]') : null;
+            if (!off || off.disabled || !window.t2jEngineOff) return;
+            off.disabled = true;
+            await window.t2jEngineOff();
+            t2jStatusLoad(view);
+        });
         // Links inside texts and cards that open another tab (data-t2j-goto="library" or "settings:engine").
         view.addEventListener('click', function (e) {
             var link = e.target.closest ? e.target.closest('[data-t2j-goto]') : null;
@@ -5695,6 +5718,7 @@
             consent: 'I understand that without a VPN trackers and peers see this server\'s IP address',
             switchBtn: 'Switch', cancel: 'Cancel', needConsent: 'Tick the box above first.', needUrl: 'Enter the TorrServer address and save first.',
             switched: 'Switched. Rewritten files: {strm}.', switching: 'Switching… (this can take a few minutes on a large library)',
+            sideBySide: 'The built-in engine runs next to TorrServer', sideBySideOff: 'Turn it off',
             needStart: 'The built-in engine has to run before the switch. Start it: until you switch it runs next to TorrServer, and nothing in the library changes.',
             startBtn: 'Start the engine', starting: 'Starting the engine…', startFailed: 'The engine did not start: ',
             tsUnreachable: 'TorrServer does not answer at this address. Check the address and the login, save, and try again.',
@@ -5745,6 +5769,7 @@
             consent: 'Розумію, що без VPN трекери й піри бачать IP-адресу цього сервера',
             switchBtn: 'Перемкнути', cancel: 'Скасувати', needConsent: 'Спершу поставте позначку вище.', needUrl: 'Спершу введіть адресу TorrServer і збережіть.',
             switched: 'Перемкнено. Переписано файлів: {strm}.', switching: 'Перемикаю… (на великій медіатеці це може тривати кілька хвилин)',
+            sideBySide: 'Вбудований двигун працює поруч із TorrServer', sideBySideOff: 'Вимкнути',
             needStart: 'Перед перемиканням вбудований двигун має працювати. Запустіть його: доки ви не перемкнете, він працює поруч із TorrServer, і в медіатеці нічого не змінюється.',
             startBtn: 'Запустити двигун', starting: 'Запускаю двигун…', startFailed: 'Двигун не запустився: ',
             tsUnreachable: 'TorrServer не відповідає за цією адресою. Перевірте адресу й вхід, збережіть і спробуйте знову.',
@@ -5889,6 +5914,12 @@
         return JSON.stringify(collectForm()) !== JSON.stringify(loadedForm);
     }
 
+    var SIDE_STATES = ['Installing', 'Starting', 'Running', 'Degraded', 'Waiting', 'Failed'];
+    function sideBySide() {
+        return !!(lastStatus && lastStatus.Mode !== 'Embedded' &&
+            ((lastStatus.Settings && lastStatus.Settings.Enabled) || SIDE_STATES.indexOf(lastStatus.State) >= 0));
+    }
+
     function engineRunning() { return !!(lastStatus && (lastStatus.State === 'Running' || lastStatus.State === 'Degraded')); }
 
     function vpnProtected() { return q('t2jeVpn').checked && !!(lastStatus && lastStatus.HasWireGuardConfig); }
@@ -5908,6 +5939,15 @@
         show('t2jeEmbeddedPanel', selected === 'Embedded');
         show('t2jeExternalPanel', selected === 'External');
         show('t2jeNoVpnWarn', selected === 'Embedded' && !vpnProtected());
+        // External in use and the built-in engine still on (left by an old setting or by "Start the engine"): say so.
+        var side = sideBySide();
+        show('t2jeSideBySide', active === 'External' && side);
+        if (active === 'External' && side) {
+            var tr0 = t();
+            var stWord = lastStatus.State === 'Running' ? '' : ' (' + String((tr0.st && tr0.st[lastStatus.State]) || lastStatus.State).toLowerCase() + ')';
+            q('t2jeSideBySideText').textContent = tr0.sideBySide + stWord + '.';
+            q('t2jeSideBySideOff').disabled = !(lastStatus.Settings && lastStatus.Settings.Enabled);
+        }
         // "Test TorrServer" checks the backend in use: with the built-in engine in use it would test the engine.
         var testBtn = document.getElementById('restartDaemonBtn');
         var testRow = testBtn && testBtn.closest('.t2j-testRow');
@@ -6097,6 +6137,36 @@
     window.t2jEngineChanged = function () { return changed(); };
     window.t2jEngineRefresh = function () { refresh(true); checkImport(); };
 
+    // Turns "run the built-in engine next to TorrServer" off on the server. Only that field changes: other engine fields
+    // the user typed and did not save stay as they are.
+    async function engineOff() {
+        var now = await call('GET', 'Status');
+        if (!now.ok || !now.data || !now.data.Settings) { return false; }
+        if (now.data.Settings.Enabled) {
+            var r = await call('POST', 'Settings', Object.assign({}, now.data.Settings, { Enabled: false }));
+            if (!r.ok) { toast(errorOf(r)); return false; }
+            now = r.data && r.data.status ? { data: r.data.status } : await call('GET', 'Status');
+        }
+        q('t2jeEnabled').checked = false;
+        if (loadedForm) { loadedForm.Enabled = false; }
+        if (now && now.data) { renderStatus(now.data, false); }
+        // Followed until the engine has really stopped, so the page does not show it running a moment longer.
+        for (var i = 0; i < 10 && lastStatus && SIDE_STATES.indexOf(lastStatus.State) >= 0 && lastStatus.State !== 'Failed'; i++) {
+            await new Promise(function (res) { setTimeout(res, 1500); });
+            await refresh(false);
+        }
+        return true;
+    }
+    window.t2jEngineOff = engineOff;
+
+    // A start made only for a switch that then did not happen (cancelled, failed) is undone: the engine must not keep
+    // running next to TorrServer unseen.
+    async function undoStart() {
+        if (!startedForSwitch) { return; }
+        startedForSwitch = false;
+        await engineOff();
+    }
+
     // Starts the built-in engine next to TorrServer (saved setting), waits until it runs, then shows what the switch
     // would change.
     async function doStart() {
@@ -6125,7 +6195,9 @@
         }
         starting = false;
         if (!engineRunning()) {
-            q('t2jeSwitchResult').textContent = tr.startFailed + ((lastStatus && (lastStatus.Message || lastStatus.State)) || '');
+            var why = (lastStatus && (lastStatus.Message || lastStatus.State)) || '';
+            await undoStart();
+            q('t2jeSwitchResult').textContent = tr.startFailed + why;
             renderChoice();
             return;
         }
@@ -6163,6 +6235,7 @@
         var r = await call('POST', 'Mode', { Mode: target, AllowMissing: p.MissingInTarget > 0 });
         if (!r.ok) {
             switching = false;
+            await undoStart();
             q('t2jeSwitchResult').textContent = errorOf(r);
             renderChoice();
             return;
@@ -6183,10 +6256,7 @@
                 // It was turned on only to make the switch possible: off again, so that a later switch back to
                 // TorrServer stops the engine. In the built-in mode the engine runs either way (no restart).
                 startedForSwitch = false;
-                var now = await call('GET', 'Status');
-                if (now.ok && now.data && now.data.Settings && now.data.Settings.Enabled) {
-                    await call('POST', 'Settings', Object.assign({}, now.data.Settings, { Enabled: false }));
-                }
+                await engineOff();
                 loadedForm = null;
             }
             selected = null;
@@ -6194,6 +6264,7 @@
             q('t2jeConsent').checked = false;
             q('t2jeMissingOk').checked = false;
         } else {
+            await undoStart();
             q('t2jeSwitchResult').textContent = rep.Blocked || sw.Error || sw.State || '';
         }
         if (window.t2jCheckStatus) { try { window.t2jCheckStatus(); } catch (e) { } }
@@ -6216,6 +6287,10 @@
             preview = null;
             q('t2jeSwitchResult').textContent = '';
             renderChoice();
+            undoStart();
+        });
+        q('t2jeSideBySideOff').addEventListener('click', function () {
+            busy(q('t2jeSideBySideOff'), async function () { await engineOff(); });
         });
         q('t2jeSwitchBtn').addEventListener('click', function () {
             busy(q('t2jeSwitchBtn'), q('t2jeSwitchBtn').getAttribute('data-action') === 'start' ? doStart : doSwitch);

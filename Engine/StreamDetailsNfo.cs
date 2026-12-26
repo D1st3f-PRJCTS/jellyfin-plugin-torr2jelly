@@ -99,6 +99,17 @@ public static class StreamDetailsNfo
         return match.Success ? match.Groups[1].Value : null;
     }
 
+    /// <summary>
+    /// True when the NFO already describes a video track in its <c>&lt;fileinfo&gt;</c>, as Jellyfin's own NFO saver
+    /// writes it once Jellyfin has probed the item. Such a file is left alone: rewriting it would only start a
+    /// back-and-forth with that saver over the same file.
+    /// </summary>
+    public static bool HasStreamDetails(string nfoXml)
+    {
+        var match = FileInfoElement.Match(nfoXml ?? string.Empty);
+        return match.Success && match.Value.Contains("<video>", StringComparison.Ordinal);
+    }
+
     /// <summary>The NFO without the parts <see cref="Merge"/> writes, to compare two NFOs regardless of them.</summary>
     public static string StripDetails(string nfoXml)
         => FileInfoElement.Replace(RuntimeElement.Replace(nfoXml ?? string.Empty, string.Empty), string.Empty);

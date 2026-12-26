@@ -551,7 +551,7 @@ public sealed class MediaProbeService : IHostedService, IDisposable
 
             var text = File.ReadAllText(target);
             var root = StreamDetailsNfo.GetRoot(text);
-            if (root != (isEpisode ? StreamDetailsNfo.EpisodeRoot : StreamDetailsNfo.MovieRoot))
+            if (root != (isEpisode ? StreamDetailsNfo.EpisodeRoot : StreamDetailsNfo.MovieRoot) || StreamDetailsNfo.HasStreamDetails(text))
             {
                 continue;
             }

@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.2.4.2",
+        "changelog": "TorrServer settings are pushed even more carefully (a push restarts all torrents): a value TorrServer does not keep is remembered per field and value, so a blinking VPN port file or a new port does not push it again; a request TorrServer rejected (4xx) or never received is retried at most once an hour; after two unclear answers (timeout, 5xx) for the same values the plugin stops pushing them until its settings change or Jellyfin restarts; the same values are never pushed twice within an hour.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.2.4.2/Torr2Jelly_1.2.4.2.zip",
+        "checksum": "5bc1be6b64e14b1072a6923dbf795f8d",
+        "timestamp": "2026-12-26T01:26:59Z"
+      },
+      {
         "version": "1.2.4.1",
         "changelog": "Fixes on top of 1.2.4.0. A failed .torrent download is treated as a temporary error and retried within the hour instead of as 'no such release'. TorrServer settings: a value TorrServer accepted but did not keep is not pushed again until the plugin's settings change or Jellyfin restarts (a push restarts all torrents); a push that did not get through is retried at most once an hour; settings this TorrServer version does not have are left alone; the plugin waits for a VPN port script only while the port really changes.",
         "targetAbi": "10.9.0.0",

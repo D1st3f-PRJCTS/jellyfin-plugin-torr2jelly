@@ -221,6 +221,7 @@ public static partial class Phase3Tests
 
             var report = await svc.RunAsync(true, default);
             var tag = withNew ? "(pack brings a new episode)" : "(pack covers existing episodes)";
+            check(f.Downloads == 1, "upgrade run: the Ukrainian release's .torrent is downloaded once " + tag);
             var entry = svc.Status().Single();
             check(report.Added == 1 && entry.State == "added" && entry.Kind == "season" && entry.Season == 2 && entry.ReleaseTitle!.Contains("UKR"), "upgrade run: state is 'added' " + tag);
             check(entry.Candidates.Any(c => c.Picked && c.Title.Contains("UKR")) && entry.LastCandidatesUtc == f.Now, "upgrade run: candidates recorded, the pick marked " + tag);

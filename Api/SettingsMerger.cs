@@ -34,7 +34,9 @@ internal static class SettingsMerger
     {
         nameof(PluginConfiguration.ProwlarrApiKey),
         nameof(PluginConfiguration.TorznabApiKey),
-        nameof(PluginConfiguration.TmdbApiKey)
+        nameof(PluginConfiguration.TmdbApiKey),
+        nameof(PluginConfiguration.TelegramBotToken),
+        nameof(PluginConfiguration.TelegramChatId)
     };
 
     /// <summary>

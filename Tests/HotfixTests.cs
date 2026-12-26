@@ -316,7 +316,7 @@ public static partial class HotfixTests
     {
         public JsonObject Current = new();
         public int Sets, Gets;
-        public bool IgnoreSet, ThrowOnSet, ErrorOnSet, FailGetAfterSet;
+        public bool IgnoreSet, ThrowOnSet, ErrorOnSet, FailGetAfterSet, TimeoutOnSet;
         // Fields a set does not change (TorrServer does not keep them).
         public HashSet<string> IgnoreFields = new();
         public JsonObject? LastSet;
@@ -325,6 +325,17 @@ public static partial class HotfixTests
         public Action<JsonObject>? AfterSet;
         private Action<JsonObject>? pendingAfterSet;
         public HttpClient CreateClient(string name) => new(this, false);
+        private void ApplySet(JsonNode doc)
+        {
+            if (IgnoreSet) return;
+            var next = (JsonObject)doc["sets"]!.DeepClone();
+            foreach (var field in IgnoreFields)
+            {
+                if (Current.ContainsKey(field)) next[field] = Current[field]!.DeepClone(); else next.Remove(field);
+            }
+
+            Current = next;
+        }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var uri = request.RequestUri!;
@@ -342,19 +353,11 @@ public static partial class HotfixTests
             }
             Sets++;
             LastSet = (JsonObject)doc["sets"]!.DeepClone();
-            if (ThrowOnSet) throw new HttpRequestException("connection reset");
+            if (ThrowOnSet) throw new HttpRequestException(HttpRequestError.ConnectionError, "connection refused");
             if (ErrorOnSet) return new(HttpStatusCode.InternalServerError);
             failNextGet = FailGetAfterSet;
-            if (!IgnoreSet)
-            {
-                var next = (JsonObject)doc["sets"]!.DeepClone();
-                foreach (var field in IgnoreFields)
-                {
-                    if (Current.ContainsKey(field)) next[field] = Current[field]!.DeepClone(); else next.Remove(field);
-                }
-
-                Current = next;
-            }
+            if (TimeoutOnSet) { ApplySet(doc); throw new TaskCanceledException("timed out after the request was sent"); }
+            ApplySet(doc);
             pendingAfterSet = AfterSet;
             return new(HttpStatusCode.OK) { Content = new StringContent("{}") };
         }
@@ -574,27 +577,55 @@ public static partial class HotfixTests
             await mgr2.EnsureCacheSettingsSyncedAsync();
             check(server2.Sets == 8, "not kept: a later mismatch after a delivered set is not retried");
 
-            // a set that did not reach TorrServer: tried once per hour
+            // a set that could not be sent (connection refused, before the request went out): tried once per hour
             server2.IgnoreSet = false; server2.ThrowOnSet = true; cfg.UploadRateLimitKbps = 4100;
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 9, "not delivered: a set that throws");
+            check(server2.Sets == 9, "not sent: the connection is refused");
             await mgr2.EnsureCacheSettingsSyncedAsync();
             now2 = now2.AddMinutes(30);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 9, "not delivered: no retry within the hour");
+            check(server2.Sets == 9, "not sent: no retry within the hour");
             now2 = now2.AddMinutes(31);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 10, "not delivered: one retry after an hour");
+            check(server2.Sets == 10, "not sent: one retry after an hour");
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 10, "not delivered: and then again not before the next hour");
-            server2.ThrowOnSet = false; server2.ErrorOnSet = true; cfg.UploadRateLimitKbps = 4200;
+            check(server2.Sets == 10, "not sent: and then again not before the next hour");
+            server2.ThrowOnSet = false;
+            now2 = now2.AddMinutes(61);
             await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 11 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4100L), "not sent: the hourly retry gets through once TorrServer is reachable");
+
+            // an HTTP error after the set went out: TorrServer may have applied it, so no hourly retry
+            server2.ErrorOnSet = true; cfg.UploadRateLimitKbps = 4200;
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 11, "not delivered: an HTTP error on set is not retried every cycle");
+            check(server2.Sets == 12, "sent: TorrServer answers 500");
             server2.ErrorOnSet = false;
             now2 = now2.AddMinutes(61);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 12 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4200L), "not delivered: the hourly retry gets through once TorrServer accepts it");
+            now2 = now2.AddHours(5);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 12, "sent: after a 500 the set is not repeated, not even hours later");
+
+            // a timeout after the request went out
+            server2.TimeoutOnSet = true; cfg.UploadRateLimitKbps = 4300;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            server2.TimeoutOnSet = false;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 13 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4300L), "sent: a timeout after TorrServer applied the set: nothing more is sent");
+            server2.IgnoreSet = true; server2.TimeoutOnSet = true; cfg.UploadRateLimitKbps = 4400;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            server2.TimeoutOnSet = false;
+            now2 = now2.AddHours(2);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 14, "sent: a timeout is never retried hourly, even when TorrServer did not take the set");
+            server2.IgnoreSet = false;
+
+            check(TorrServerDaemonManager.IsNotSent(new HttpRequestException(HttpRequestError.ConnectionError, "refused")) &&
+                  TorrServerDaemonManager.IsNotSent(new HttpRequestException(HttpRequestError.NameResolutionError, "no such host")),
+                "not sent: a refused connection or an unknown host is a failure before sending");
+            check(!TorrServerDaemonManager.IsNotSent(new HttpRequestException("reset")) && !TorrServerDaemonManager.IsNotSent(new TaskCanceledException()) &&
+                  !TorrServerDaemonManager.IsNotSent(new HttpRequestException(HttpRequestError.ResponseEnded, "ended")),
+                "not sent: a reset, a timeout or a cut answer may have reached TorrServer");
             cfg.ForwardedPortFilePath = "";
 
             // ---- 1.2.4.2: a value TorrServer does not keep is remembered per field: a flickering port file or a new

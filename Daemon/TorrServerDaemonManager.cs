@@ -271,6 +271,23 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         }
     }
 
+    /// <summary>
+    /// True only for a failure before the request left this machine (TorrServer's address did not resolve, the
+    /// connection was refused or could not be set up). After that, TorrServer may already have applied the set and
+    /// dropped its torrents, whatever came back: a timeout, an HTTP error or a broken answer.
+    /// </summary>
+    internal static bool IsNotSent(Exception ex)
+        => ex is HttpRequestException http && http.HttpRequestError is
+            HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError or
+            HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError;
+
+    private void MarkDelivered(List<KeyValuePair<string, object>> effective)
+    {
+        // What TorrServer does not keep is found by the read-back, or by the next cycle when there is none.
+        _stuckFingerprint = null;
+        _lastDelivered = effective.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+    }
+
     private void LogNoRetryBefore(DateTime untilUtc)
     {
         _logger.LogWarning(
@@ -362,38 +379,41 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
             sets = rootObj
         };
 
-        System.Collections.Generic.List<string>? still;
+        List<string>? still;
+        var sent = false;
         try
         {
             using var setResponse = await _settingsClient.PostAsJsonAsync(
                 $"{effectiveUrl}/settings",
                 payload,
                 cancellationToken);
+            sent = true;
+            MarkDelivered(effective);
 
             if (!setResponse.IsSuccessStatusCode)
             {
-                _logger.LogWarning("Failed to apply TorrServer settings, status code: {Code}", setResponse.StatusCode);
-                LogNoRetryBefore(_stuckUntilUtc);
+                // TorrServer received the set and may have applied it (dropping its torrents) before it failed.
+                _logger.LogWarning(
+                    "TorrServer answered {Code} to the settings; it may have applied them, so they are not sent again until a later check shows what it keeps",
+                    setResponse.StatusCode);
                 return;
             }
-
-            // The set reached TorrServer (it has dropped its torrents). What it does not keep is found by the
-            // read-back, or by the next cycle when the read-back gets no answer (TorrServer restarting its client).
-            _stuckFingerprint = null;
-            _lastDelivered = effective.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
 
             var after = await ReadServerSettingsAsync(effectiveUrl, cancellationToken);
             still = after == null ? null : TorrServerSettingsPlan.Mismatched(after, effective);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Applying the TorrServer settings failed");
-            if (_stuckFingerprint != null)
+            if (!sent && IsNotSent(ex))
             {
-                // The set did not reach TorrServer.
+                _logger.LogWarning(ex, "The TorrServer settings could not be sent");
                 LogNoRetryBefore(_stuckUntilUtc);
+                return;
             }
 
+            // A timeout or a broken answer after the request went out: TorrServer may have applied the set.
+            MarkDelivered(effective);
+            _logger.LogWarning(ex, "Applying the TorrServer settings failed after the request was sent; it may have been applied, so it is not sent again until a later check shows what TorrServer keeps");
             return;
         }
 

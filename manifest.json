@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.7.0.1",
+        "changelog": "Built-in engine: an unreadable folder in another tool's library no longer keeps the stream-address pass owed (a pass held only by unreadable folders is retried every 6 hours); credentials of an external TorrServer URL no longer appear in the log.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.7.0.1/Torr2Jelly_1.7.0.1.zip",
+        "checksum": "a5476b49878bcdfaa9f05da198eec24f",
+        "timestamp": "2026-12-26T05:15:25Z"
+      },
+      {
         "version": "1.7.0.0",
         "changelog": "Optional built-in stream engine (t2j-stream) in place of a separate TorrServer, off by default: the plugin downloads the engine for its platform from this release, checks its SHA-256, starts and supervises it. It keeps one disk budget for all torrents, seeds after watching under per-tracker rules, follows BEP 27 for private torrents, can run its own WireGuard tunnel with NAT-PMP port forwarding (fail-closed), and serves the same API, so switching rewrites the stream address in the plugin's .strm files only. External TorrServer stays the default and is untouched. New: a token or user:password for an external TorrServer (sent as Bearer or Basic), private tracker hosts for the engine.",
         "targetAbi": "10.9.0.0",

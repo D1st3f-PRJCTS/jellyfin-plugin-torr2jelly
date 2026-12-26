@@ -17,22 +17,27 @@ internal sealed class EngineInstance : IDisposable
     private readonly string _listen;
     private readonly string _dataDir;
     private readonly string _cacheDir;
+
+    // When the process started, to tell it from a later process that got the same pid.
+    private readonly DateTime? _startTime;
     private volatile string? _lastErrorLine;
     private bool _detached;
     private bool _disposed;
     private Task _drains = Task.CompletedTask;
 
-    private EngineInstance(Process process, string baseUrl, string? instanceId, bool adopted, EngineConfiguration engine, EnginePaths paths, EngineLogForwarder? forwarder)
+    private EngineInstance(Process process, string baseUrl, string? instanceId, bool adopted, bool detached, string dataDir, string cacheDir, EngineLogForwarder? forwarder)
     {
         _process = process;
         BaseUrl = baseUrl;
         InstanceId = instanceId;
         Adopted = adopted;
+        Detached = detached;
         _forwarder = forwarder;
         _listen = baseUrl.StartsWith("http://", StringComparison.Ordinal) ? baseUrl["http://".Length..] : baseUrl;
-        _dataDir = paths.DataDirectory(engine);
-        _cacheDir = paths.CacheDirectory(engine);
+        _dataDir = dataDir;
+        _cacheDir = cacheDir;
         Pid = SafePid(process);
+        _startTime = SafeStartTime(process);
     }
 
     public int Pid { get; }
@@ -44,12 +49,18 @@ internal sealed class EngineInstance : IDisposable
     /// <summary>Picked up after a restart (not started by this plugin instance).</summary>
     public bool Adopted { get; }
 
+    /// <summary>
+    /// Runs without --exit-with-stdin (kept running across Jellyfin restarts). A picked-up engine counts as detached:
+    /// it outlived the plugin instance that started it.
+    /// </summary>
+    public bool Detached { get; }
+
     /// <summary>The last line the process wrote to stderr (errors before its log file opened, e.g. a bad config).</summary>
     public string? LastErrorLine => _lastErrorLine;
 
     public static EngineInstance Start(Process process, string baseUrl, EngineConfiguration engine, EnginePaths paths, EngineLogForwarder forwarder, bool detached, ILogger engineLogger)
     {
-        var instance = new EngineInstance(process, baseUrl, null, adopted: false, engine, paths, forwarder);
+        var instance = new EngineInstance(process, baseUrl, null, adopted: false, detached, paths.DataDirectory(engine), paths.CacheDirectory(engine), forwarder);
 
         // Drained until the end, also after the plugin let go of a detached engine: a full pipe would block it.
         instance._drains = Task.WhenAll(
@@ -58,8 +69,15 @@ internal sealed class EngineInstance : IDisposable
         return instance;
     }
 
-    public static EngineInstance Adopt(Process process, string baseUrl, string instanceId, EngineConfiguration engine, EnginePaths paths, EngineLogForwarder forwarder) =>
-        new(process, baseUrl, instanceId, adopted: true, engine, paths, forwarder);
+    /// <summary>
+    /// An engine found running. Its folders are the ones it reports (<c>data_dir</c>, <c>cache_dir</c> of its health),
+    /// not the current settings, so a change made while Jellyfin was down still restarts it.
+    /// </summary>
+    public static EngineInstance Adopt(Process process, string baseUrl, string instanceId, EngineHealth? health, EngineConfiguration engine, EnginePaths paths, EngineLogForwarder forwarder) =>
+        new(process, baseUrl, instanceId, adopted: true, detached: true,
+            string.IsNullOrWhiteSpace(health?.DataDir) ? paths.DataDirectory(engine) : health!.DataDir!,
+            string.IsNullOrWhiteSpace(health?.CacheDir) ? paths.CacheDirectory(engine) : health!.CacheDir!,
+            forwarder);
 
     private async Task DrainAsync(StreamReader reader, ILogger logger, bool isError)
     {
@@ -114,8 +132,51 @@ internal sealed class EngineInstance : IDisposable
     /// <summary>Whether the engine was started with this address and these folders (otherwise it needs a restart).</summary>
     public bool StartedWith(EngineConfiguration engine, EnginePaths paths) =>
         string.Equals(_listen, EngineConfigBuilder.ListenAddress(engine), StringComparison.Ordinal) &&
-        string.Equals(_dataDir, paths.DataDirectory(engine), StringComparison.Ordinal) &&
-        string.Equals(_cacheDir, paths.CacheDirectory(engine), StringComparison.Ordinal);
+        SamePath(_dataDir, paths.DataDirectory(engine)) &&
+        SamePath(_cacheDir, paths.CacheDirectory(engine)) &&
+        Detached == engine.KeepRunningAcrossRestarts;
+
+    private static bool SamePath(string a, string b)
+    {
+        try
+        {
+            return string.Equals(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return string.Equals(a, b, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// Whether the pid still names the process this instance was made for (and not a later one that got the pid):
+    /// its start time is unchanged, or, where that cannot be read, its name is still the engine's.
+    /// </summary>
+    public bool IsSameProcess()
+    {
+        try
+        {
+            _process.Refresh();
+            if (_process.HasExited)
+            {
+                return false;
+            }
+
+            if (_startTime is { } started)
+            {
+                return SafeStartTime(_process) == started;
+            }
+
+            return _process.ProcessName.Contains("t2j-stream", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
+        {
+            return false;
+        }
+    }
 
     public bool HasExited(out int exitCode)
     {
@@ -181,44 +242,28 @@ internal sealed class EngineInstance : IDisposable
         }
     }
 
-    /// <summary>Sends SIGTERM on Unix (through kill(1)); false where that is not possible.</summary>
+    /// <summary>Sends SIGTERM on Unix (kill(2)); false where that is not possible, or when the pid now names another process.</summary>
     public bool SendTerminate()
     {
-        if (OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows() || !IsSameProcess())
         {
             return false;
         }
 
-        foreach (var kill in new[] { "/bin/kill", "/usr/bin/kill" })
-        {
-            if (!File.Exists(kill))
-            {
-                continue;
-            }
-
-            try
-            {
-                var psi = new ProcessStartInfo(kill) { UseShellExecute = false, CreateNoWindow = true };
-                psi.ArgumentList.Add("-TERM");
-                psi.ArgumentList.Add(Pid.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                using var p = Process.Start(psi);
-                p?.WaitForExit(2000);
-                return p != null && p.HasExited && p.ExitCode == 0;
-            }
-            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
-            {
-                return false;
-            }
-        }
-
-        return false;
+        return UnixSignal.Terminate(Pid);
     }
 
+    /// <summary>Kills the process itself (not its tree), and only when the pid still names it.</summary>
     public void Kill()
     {
+        if (!IsSameProcess())
+        {
+            return;
+        }
+
         try
         {
-            _process.Kill(entireProcessTree: true);
+            _process.Kill();
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
         {
@@ -248,6 +293,18 @@ internal sealed class EngineInstance : IDisposable
         if (!_detached)
         {
             _process.Dispose();
+        }
+    }
+
+    private static DateTime? SafeStartTime(Process process)
+    {
+        try
+        {
+            return process.StartTime.ToUniversalTime();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
+        {
+            return null;
         }
     }
 

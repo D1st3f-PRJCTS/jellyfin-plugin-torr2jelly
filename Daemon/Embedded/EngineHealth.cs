@@ -24,6 +24,13 @@ public sealed class EngineHealth
 
     public long UptimeSeconds { get; set; }
 
+    /// <summary>The folders the engine runs with (not shown on the page; a picked-up engine is compared by them).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? DataDir { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? CacheDir { get; set; }
+
     public int Streams { get; set; }
 
     public int TorrentsStored { get; set; }
@@ -95,6 +102,8 @@ public sealed class EngineHealth
             Pid = (int)Num(root["pid"]),
             InstanceId = Str(root["instance_id"]) ?? string.Empty,
             UptimeSeconds = Num(root["uptime_s"]),
+            DataDir = Str(root["data_dir"]),
+            CacheDir = Str(root["cache_dir"]),
             Streams = (int)Num(root["streams"]),
             TorrentsStored = (int)Num(torrents?["stored"]),
             TorrentsLoaded = (int)Num(torrents?["loaded"]),

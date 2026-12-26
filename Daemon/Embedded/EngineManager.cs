@@ -473,13 +473,21 @@ public sealed class EngineManager : IHostedService, IDisposable
         var cacheDir = _paths.CacheDirectory(engine);
         ValidateFolders(dataDir, cacheDir);
 
-        _paths.EnsureRoot();
-        EnginePaths.CreatePrivateDirectory(dataDir);
-        Directory.CreateDirectory(cacheDir);
+        try
+        {
+            _paths.EnsureRoot();
+            EnginePaths.CreatePrivateDirectory(dataDir);
+            Directory.CreateDirectory(cacheDir);
 
-        // The engine opens --log-file before anything else and exits with 2 when its folder is missing.
-        EnginePaths.CreatePrivateDirectory(Path.GetDirectoryName(_paths.LogFile)!);
-        _paths.GetOrCreateToken();
+            // The engine opens --log-file before anything else and exits with 2 when its folder is missing.
+            EnginePaths.CreatePrivateDirectory(Path.GetDirectoryName(_paths.LogFile)!);
+            _paths.GetOrCreateToken();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A folder that is not private, an unreadable token: the admin has to act; retrying changes nothing.
+            throw new EngineStartException(ex.Message, retry: false);
+        }
 
         SetStatus(EngineState.Installing, "Checking the engine binary");
         var binary = await _binaries.GetAsync(engine, message => SetStatus(EngineState.Installing, message), cancellationToken);
@@ -565,7 +573,7 @@ public sealed class EngineManager : IHostedService, IDisposable
             if (LooksLikeEngine(process))
             {
                 _logger.LogWarning("An engine (pid {Pid}) holds the data folder but does not answer; stopping it", state.Pid);
-                var orphan = EngineInstance.Adopt(process, baseUrl, state.InstanceId, engine, _paths, EngineLogForwarder.StartAtEnd(_engineLogger, _paths.LogFile));
+                var orphan = EngineInstance.Adopt(process, baseUrl, state.InstanceId, null, engine, _paths, EngineLogForwarder.StartAtEnd(_engineLogger, _paths.LogFile));
                 await StopInstanceAsync(orphan, "not answering", cancellationToken);
             }
             else
@@ -576,7 +584,7 @@ public sealed class EngineManager : IHostedService, IDisposable
             return false;
         }
 
-        var instance = EngineInstance.Adopt(process, baseUrl, state.InstanceId, engine, _paths, EngineLogForwarder.StartAtEnd(_engineLogger, _paths.LogFile));
+        var instance = EngineInstance.Adopt(process, baseUrl, state.InstanceId, health, engine, _paths, EngineLogForwarder.StartAtEnd(_engineLogger, _paths.LogFile));
         if (!string.Equals(health!.Version, binary.Info.Version, StringComparison.Ordinal))
         {
             _logger.LogInformation(
@@ -622,12 +630,21 @@ public sealed class EngineManager : IHostedService, IDisposable
         Process process;
         try
         {
-            process = Process.Start(psi) ?? throw new EngineStartException("The engine process could not be started.", retry: true);
+            // Checked again from a handle held until the process runs: the file cannot be swapped in between.
+            using (await _binaries.HoldVerifiedAsync(binary, cancellationToken))
+            {
+                process = Process.Start(psi) ?? throw new EngineStartException("The engine process could not be started.", retry: true);
+            }
         }
         catch (Win32Exception ex)
         {
             forwarder.Dispose();
             throw new EngineStartException(EngineBinaryProvider.DescribeStartFailure(binary.Path, ex), retry: false);
+        }
+        catch
+        {
+            forwarder.Dispose();
+            throw;
         }
 
         var instance = EngineInstance.Start(process, EngineApiClient.BaseUrl(engine), engine, _paths, forwarder, detached, _engineLogger);

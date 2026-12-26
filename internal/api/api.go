@@ -115,7 +115,7 @@ func (s *Server) torrents(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
-		spec, err := engine.SpecFromLink(ctx, req.Link, s.e.HTTPUserAgent())
+		spec, err := s.e.SpecFromLink(ctx, req.Link)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "error parse link: "+err.Error())
 			return
@@ -284,7 +284,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	h, ok := engine.ParseHash(link)
 	if !ok {
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-		spec, err := engine.SpecFromLink(ctx, link, s.e.HTTPUserAgent())
+		spec, err := s.e.SpecFromLink(ctx, link)
 		cancel()
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "error parse link: "+err.Error())

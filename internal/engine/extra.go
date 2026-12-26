@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"runtime/debug"
 	"strings"
@@ -132,4 +133,10 @@ func trimSecret(u string) string {
 		}
 	}
 	return u
+}
+
+// SpecFromLink reads a magnet link, info-hash or .torrent link with the engine's User-Agent and
+// link client.
+func (e *Engine) SpecFromLink(ctx context.Context, link string) (*Spec, error) {
+	return SpecFromLink(ctx, link, e.HTTPUserAgent(), e.linkClient())
 }

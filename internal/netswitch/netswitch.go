@@ -1,15 +1,17 @@
-// Package netswitch provides the peer sockets of the torrent client in a form whose port can change
-// while the client runs, so a new forwarded port does not need a new client (and dropped streams).
+// Package netswitch provides the sockets of the torrent client in a form that can move while the
+// client runs: to another port (a new forwarded port) or to another network (the host network, a
+// WireGuard tunnel, or nothing while the tunnel is down), so neither needs a new client and dropped
+// streams.
 //
-// The client gets a uTP PacketConn (through ClientConfig.ListenPacket) and a TCP Listener and Dialer
-// (registered after NewClient, with the built-in TCP disabled). They keep their identity for the
-// life of the client; Set binds new sockets on the new port and closes the old ones. The client
-// announces the port of its first listener (Client.LocalPort, read on every announce), which these
-// sockets report as the current one.
+// The client gets a uTP PacketConn (through ClientConfig.ListenPacket), a TCP Listener and Dialer
+// (registered after NewClient, with the built-in TCP disabled), a dial function for HTTP trackers
+// and webseeds, and PacketConns for UDP trackers. They keep their identity for the life of the
+// client; Change and Rebind bind new sockets and close the old ones. The client announces the port
+// of its first listener (Client.LocalPort, read on every announce), which these sockets report.
 //
-// What a change costs: uTP connections on the old socket die (the remote end now sees another
-// source port) and are redialled; accepted and dialled TCP connections live on; streams only see
-// the torrent with fewer peers for a moment.
+// What a move costs: uTP connections on the old socket die (the remote end now sees another source
+// port, or another network) and are redialled; TCP connections live on after a port change, and
+// die after a network change; streams only see the torrent with fewer peers for a moment.
 package netswitch
 
 import (
@@ -17,31 +19,31 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"strconv"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
-// Set is the group of sockets that share the peer port.
+// Set is the group of sockets that share the peer port and the network.
 type Set struct {
 	mu   sync.Mutex
+	nw   Network
 	port int
 	tcp  []*Listener
 	udp  []*PacketConn
+	// Port-0 sockets of UDP trackers, moved along on Rebind.
+	ephemeral []*PacketConn
 }
 
-// NewSet prepares sockets for the networks: tcpNets like "tcp4", udpNets like "udp4". Port 0 picks
-// a random port that is free for every network.
-func NewSet(tcpNets, udpNets []string, port int) (*Set, error) {
-	s := &Set{}
+// NewSet binds sockets for the networks on nw: tcpNets like "tcp4", udpNets like "udp4". Port 0
+// picks a random port that is free for every network.
+func NewSet(nw Network, tcpNets, udpNets []string, port int) (*Set, error) {
+	s := &Set{nw: nw}
 	var lastErr error
 	for attempt := 0; attempt < 20; attempt++ {
-		p := port
-		tcp, udp, err := bindAll(tcpNets, udpNets, p)
+		tcp, udp, err := bindAll(nw, tcpNets, udpNets, port)
 		if err == nil {
-			s.port = boundPort(tcp, udp)
+			s.port = boundPort(tcp, udp, port)
 			for i, l := range tcp {
 				s.tcp = append(s.tcp, newListener(tcpNets[i], l))
 			}
@@ -64,6 +66,12 @@ func (s *Set) Port() int {
 	return s.port
 }
 
+func (s *Set) Network() Network {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nw
+}
+
 func (s *Set) Listeners() []*Listener { return s.tcp }
 
 // PacketConn returns the switchable socket for the network ("udp4"/"udp6"), for
@@ -77,8 +85,42 @@ func (s *Set) PacketConn(network string) (*PacketConn, error) {
 	return nil, fmt.Errorf("netswitch: no socket for %s", network)
 }
 
-// Change binds the new port for every network and swaps all sockets to it. On failure nothing
-// changes.
+// ListenPacket gives a UDP tracker socket on the current network (any port), moved along with
+// the network. For ClientConfig.TrackerListenPacket.
+func (s *Set) ListenPacket(network, _ string) (net.PacketConn, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := s.nw.ListenUDP(network, 0)
+	if err != nil {
+		return nil, err
+	}
+	pc := &PacketConn{net: network, cur: c, onClose: s.forget}
+	s.ephemeral = append(s.ephemeral, pc)
+	return pc, nil
+}
+
+func (s *Set) forget(pc *PacketConn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, c := range s.ephemeral {
+		if c == pc {
+			s.ephemeral = append(s.ephemeral[:i], s.ephemeral[i+1:]...)
+			return
+		}
+	}
+}
+
+// DialContext dials on the current network. For trackers, webseeds and peers.
+func (s *Set) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return s.Network().DialContext(ctx, network, addr)
+}
+
+// LookupHost resolves on the current network (the tunnel's DNS in tunnel mode).
+func (s *Set) LookupHost(ctx context.Context, host string) ([]string, error) {
+	return s.Network().LookupHost(ctx, host)
+}
+
+// Change moves the sockets to the port. On failure nothing changes.
 func (s *Set) Change(port int) error {
 	if port <= 0 || port > 65535 {
 		return fmt.Errorf("netswitch: invalid port %d", port)
@@ -88,6 +130,21 @@ func (s *Set) Change(port int) error {
 	if port == s.port {
 		return nil
 	}
+	return s.rebindLocked(s.nw, port)
+}
+
+// Rebind moves the sockets to another network (and port; 0 keeps the current one). On failure
+// nothing changes.
+func (s *Set) Rebind(nw Network, port int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if port <= 0 {
+		port = s.port
+	}
+	return s.rebindLocked(nw, port)
+}
+
+func (s *Set) rebindLocked(nw Network, port int) error {
 	tcpNets := make([]string, len(s.tcp))
 	for i, l := range s.tcp {
 		tcpNets[i] = l.network
@@ -96,9 +153,28 @@ func (s *Set) Change(port int) error {
 	for i, c := range s.udp {
 		udpNets[i] = c.net
 	}
-	tcp, udp, err := bindAll(tcpNets, udpNets, port)
+	tcp, udp, err := bindAll(nw, tcpNets, udpNets, port)
 	if err != nil {
 		return err
+	}
+	var eph []net.PacketConn
+	if nw != s.nw {
+		for _, c := range s.ephemeral {
+			n, err := nw.ListenUDP(c.net, 0)
+			if err != nil {
+				for _, x := range eph {
+					x.Close()
+				}
+				for _, l := range tcp {
+					l.Close()
+				}
+				for _, c := range udp {
+					c.Close()
+				}
+				return err
+			}
+			eph = append(eph, n)
+		}
 	}
 	for i, l := range s.tcp {
 		l.swap(tcp[i])
@@ -106,6 +182,10 @@ func (s *Set) Change(port int) error {
 	for i, c := range s.udp {
 		c.swap(udp[i])
 	}
+	for i, c := range eph {
+		s.ephemeral[i].swap(c)
+	}
+	s.nw = nw
 	s.port = port
 	return nil
 }
@@ -119,7 +199,7 @@ func (s *Set) Close() {
 	}
 }
 
-func bindAll(tcpNets, udpNets []string, port int) (tcp []net.Listener, udp []*net.UDPConn, err error) {
+func bindAll(nw Network, tcpNets, udpNets []string, port int) (tcp []net.Listener, udp []net.PacketConn, err error) {
 	defer func() {
 		if err != nil {
 			for _, l := range tcp {
@@ -133,56 +213,70 @@ func bindAll(tcpNets, udpNets []string, port int) (tcp []net.Listener, udp []*ne
 	}()
 	// With port 0 the first socket picks the port and the rest follow it.
 	for _, n := range udpNets {
-		c, e := net.ListenPacket(n, net.JoinHostPort("", strconv.Itoa(port)))
+		c, e := nw.ListenUDP(n, port)
 		if e != nil {
-			return tcp, udp, fmt.Errorf("listen %s :%d: %w", n, port, e)
+			return tcp, udp, fmt.Errorf("listen %s :%d on %s: %w", n, port, nw.Name(), e)
 		}
-		udp = append(udp, c.(*net.UDPConn))
+		udp = append(udp, c)
 		if port == 0 {
-			port = c.LocalAddr().(*net.UDPAddr).Port
+			port = addrPort(c.LocalAddr())
 		}
 	}
-	lc := net.ListenConfig{KeepAlive: -1}
 	for _, n := range tcpNets {
-		l, e := lc.Listen(context.Background(), n, net.JoinHostPort("", strconv.Itoa(port)))
+		l, e := nw.ListenTCP(n, port)
 		if e != nil {
-			return tcp, udp, fmt.Errorf("listen %s :%d: %w", n, port, e)
+			return tcp, udp, fmt.Errorf("listen %s :%d on %s: %w", n, port, nw.Name(), e)
 		}
 		tcp = append(tcp, l)
 		if port == 0 {
-			port = l.Addr().(*net.TCPAddr).Port
+			port = addrPort(l.Addr())
 		}
 	}
 	return tcp, udp, nil
 }
 
-func boundPort(tcp []net.Listener, udp []*net.UDPConn) int {
-	for _, c := range udp {
-		return c.LocalAddr().(*net.UDPAddr).Port
-	}
-	for _, l := range tcp {
-		return l.Addr().(*net.TCPAddr).Port
+func addrPort(a net.Addr) int {
+	switch a := a.(type) {
+	case *net.UDPAddr:
+		return a.Port
+	case *net.TCPAddr:
+		return a.Port
 	}
 	return 0
 }
 
-// PacketConn is a net.PacketConn whose underlying UDP socket can be replaced.
+func boundPort(tcp []net.Listener, udp []net.PacketConn, want int) int {
+	for _, c := range udp {
+		if p := addrPort(c.LocalAddr()); p != 0 {
+			return p
+		}
+	}
+	for _, l := range tcp {
+		if p := addrPort(l.Addr()); p != 0 {
+			return p
+		}
+	}
+	return want
+}
+
+// PacketConn is a net.PacketConn whose underlying socket can be replaced.
 type PacketConn struct {
-	net    string
-	mu     sync.RWMutex
-	cur    *net.UDPConn
-	closed atomic.Bool
+	net     string
+	mu      sync.RWMutex
+	cur     net.PacketConn
+	closed  atomic.Bool
+	onClose func(*PacketConn)
 
 	deadline, rdeadline, wdeadline time.Time
 }
 
-func (c *PacketConn) current() *net.UDPConn {
+func (c *PacketConn) current() net.PacketConn {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.cur
 }
 
-func (c *PacketConn) swap(n *net.UDPConn) {
+func (c *PacketConn) swap(n net.PacketConn) {
 	c.mu.Lock()
 	old := c.cur
 	c.cur = n
@@ -223,7 +317,12 @@ func (c *PacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 }
 
 func (c *PacketConn) Close() error {
-	c.closed.Store(true)
+	if c.closed.Swap(true) {
+		return nil
+	}
+	if c.onClose != nil {
+		c.onClose(c)
+	}
 	return c.current().Close()
 }
 
@@ -278,7 +377,7 @@ func (l *Listener) acceptLoop(s net.Listener) {
 	for {
 		c, err := s.Accept()
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
+			if errors.Is(err, net.ErrClosed) || l.current() != s {
 				return
 			}
 			select {
@@ -305,6 +404,12 @@ func (l *Listener) acceptLoop(s net.Listener) {
 	}
 }
 
+func (l *Listener) current() net.Listener {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cur
+}
+
 func (l *Listener) swap(n net.Listener) {
 	l.mu.Lock()
 	old := l.cur
@@ -323,40 +428,21 @@ func (l *Listener) Accept() (net.Conn, error) {
 	}
 }
 
-func (l *Listener) Addr() net.Addr {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.cur.Addr()
-}
+func (l *Listener) Addr() net.Addr { return l.current().Addr() }
 
 func (l *Listener) Close() error {
 	l.once.Do(func() { close(l.closed) })
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.cur.Close()
+	return l.current().Close()
 }
 
-// Dialer dials TCP peers the way anacrolix's own TCP sockets do (no keep-alives, no linger).
+// Dialer dials peers on the set's current network.
 type Dialer struct {
 	Net string
-	d   net.Dialer
-}
-
-func NewDialer(network string) *Dialer {
-	return &Dialer{Net: network, d: net.Dialer{
-		FallbackDelay: -1,
-		KeepAlive:     -1,
-		Control: func(_, _ string, c syscall.RawConn) error {
-			_ = c.Control(func(fd uintptr) {
-				_ = syscall.SetsockoptLinger(int(fd), syscall.SOL_SOCKET, syscall.SO_LINGER, &syscall.Linger{Onoff: 1, Linger: 0})
-			})
-			return nil
-		},
-	}}
+	Set *Set
 }
 
 func (d *Dialer) Dial(ctx context.Context, addr string) (net.Conn, error) {
-	return d.d.DialContext(ctx, d.Net, addr)
+	return d.Set.DialContext(ctx, d.Net, addr)
 }
 
 func (d *Dialer) DialerNetwork() string { return d.Net }

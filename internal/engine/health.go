@@ -29,10 +29,20 @@ func (e *Engine) Health() Health {
 			"min_free":  e.cache.MinFree(),
 		},
 		Network: map[string]any{
-			"mode":        "direct",
+			"mode":        e.cfg.NetworkMode,
 			"peer_port":   e.socks.Port(),
 			"port_source": e.portSource(),
 		},
+	}
+	if e.tunnelMode() {
+		th := e.tunnelHealth()
+		h.Network["tunnel"] = th
+		if th["state"] != "up" {
+			h.Status, h.StatusReason = "degraded", "tunnel "+th["state"].(string)+": no torrent traffic"
+			if msg, ok := th["error"].(string); ok {
+				h.StatusReason += " (" + msg + ")"
+			}
+		}
 	}
 	if e.cache.DiskFree() < e.cache.MinFree() {
 		h.Status, h.StatusReason = "degraded", "free disk space below the floor"

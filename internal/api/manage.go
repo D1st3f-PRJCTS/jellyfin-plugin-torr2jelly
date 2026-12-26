@@ -71,19 +71,20 @@ func (s *Server) RegisterManage(m *Manage) {
 		h := s.e.Health()
 		v := Version()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"status":      h.Status,
-			"version":     v.Version,
-			"api":         v.API,
-			"pid":         os.Getpid(),
-			"instance_id": m.InstanceID,
-			"started_at":  m.StartedAt.UTC().Format(time.RFC3339),
-			"uptime_s":    int64(time.Since(m.StartedAt).Seconds()),
-			"data_dir":    s.cfg.DataDir,
-			"cache_dir":   s.cfg.CacheDir,
-			"streams":     h.Streams,
-			"torrents":    h.Torrents,
-			"cache":       h.Cache,
-			"network":     h.Network,
+			"status":        h.Status,
+			"status_reason": h.StatusReason,
+			"version":       v.Version,
+			"api":           v.API,
+			"pid":           os.Getpid(),
+			"instance_id":   m.InstanceID,
+			"started_at":    m.StartedAt.UTC().Format(time.RFC3339),
+			"uptime_s":      int64(time.Since(m.StartedAt).Seconds()),
+			"data_dir":      s.cfg.DataDir,
+			"cache_dir":     s.cfg.CacheDir,
+			"streams":       h.Streams,
+			"torrents":      h.Torrents,
+			"cache":         h.Cache,
+			"network":       h.Network,
 		})
 	})
 	s.mux.HandleFunc("POST /t2j/shutdown", auth(func(w http.ResponseWriter, r *http.Request) {

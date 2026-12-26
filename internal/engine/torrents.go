@@ -54,7 +54,7 @@ func SpecFromTorrentFile(r io.Reader) (*Spec, error) {
 // SpecFromLink reads a magnet link, a bare info-hash (hex or base32) or an http(s) link to a
 // .torrent file (a redirect to a magnet link is followed, as Prowlarr answers for magnet-only
 // indexers).
-func SpecFromLink(ctx context.Context, link string, ua string) (*Spec, error) {
+func SpecFromLink(ctx context.Context, link string, ua string, client *http.Client) (*Spec, error) {
 	link = strings.TrimSpace(strings.ReplaceAll(link, "&amp;", "&"))
 	u, err := url.Parse(link)
 	if err != nil {
@@ -64,7 +64,7 @@ func SpecFromLink(ctx context.Context, link string, ua string) (*Spec, error) {
 	case "magnet":
 		return specFromMagnet(link)
 	case "http", "https":
-		return specFromHTTP(ctx, link, ua)
+		return specFromHTTP(ctx, link, ua, client)
 	case "":
 		h, ok := ParseHash(link)
 		if !ok {
@@ -88,7 +88,10 @@ func specFromMagnet(link string) (*Spec, error) {
 	return &Spec{InfoHash: m.InfoHash, Trackers: cleanTiers(tiers), DisplayName: m.DisplayName, Source: "magnet"}, nil
 }
 
-func specFromHTTP(ctx context.Context, link, ua string) (*Spec, error) {
+func specFromHTTP(ctx context.Context, link, ua string, base *http.Client) (*Spec, error) {
+	if base == nil {
+		base = &http.Client{Timeout: 60 * time.Second}
+	}
 	cur := link
 	for hop := 0; hop < 5; hop++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, cur, nil)
@@ -98,10 +101,8 @@ func specFromHTTP(ctx context.Context, link, ua string) (*Spec, error) {
 		if ua != "" {
 			req.Header.Set("User-Agent", ua)
 		}
-		client := &http.Client{
-			Timeout:       60 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
+		client := *base
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
@@ -209,11 +210,17 @@ func (e *Engine) Add(spec *Spec, meta Meta) (*compat.TorrentStatus, error) {
 	if len(spec.InfoBytes) > 0 && len(infoBytes) == 0 {
 		infoBytes = spec.InfoBytes
 	}
-	// Trackers of a .torrent replace the stored ones (a re-download may carry a new passkey);
-	// magnet trackers are added.
-	if len(spec.InfoBytes) > 0 && len(spec.Trackers) > 0 {
+	// Trackers of a .torrent replace the stored ones (a re-download may carry a new passkey).
+	// Magnet trackers are added, except to a private torrent: BEP 27 allows only the trackers of
+	// its metainfo, so nothing else learns of the info-hash.
+	switch {
+	case len(spec.InfoBytes) > 0 && len(spec.Trackers) > 0:
 		rec.Trackers = spec.Trackers
-	} else {
+	case rec.Private || (info != nil && info.Private != nil && *info.Private && len(rec.Trackers) > 0):
+		if len(spec.Trackers) > 0 {
+			e.log.Info("private torrent: trackers of the link ignored", "hash", hash, "ignored", len(spec.Trackers))
+		}
+	default:
 		rec.Trackers = cleanTiers(append(rec.Trackers, spec.Trackers...))
 	}
 	if spec.DisplayName != "" && rec.DisplayName == "" {

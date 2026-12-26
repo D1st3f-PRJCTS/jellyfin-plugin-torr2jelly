@@ -52,6 +52,7 @@ type Engine struct {
 	ephemeral map[string]*ephemeralTorrent // torrents added with save_to_db=false
 	settings  compat.BTSets
 	portSrc   string
+	ns        netState
 	linger    time.Duration
 	conns     int
 
@@ -110,17 +111,24 @@ func New(cfg *config.Config, log *slog.Logger, st *store.Store) (*Engine, error)
 	} else if e.settings.PeersListenPort > 0 && port == 0 {
 		port, e.portSrc = e.settings.PeersListenPort, "settings"
 	}
+	ipv6 := cfg.EnableIPv6 && !e.tunnelMode() // the tunnel's netstack is IPv4 here
 	tcpNets, udpNets := []string{"tcp4"}, []string{"udp4"}
-	if cfg.EnableIPv6 {
+	if ipv6 {
 		tcpNets, udpNets = append(tcpNets, "tcp6"), append(udpNets, "udp6")
 	}
 	if !cfg.EnableUTP && !cfg.EnableDHT {
 		udpNets = nil
 	}
-	e.socks, err = netswitch.NewSet(tcpNets, udpNets, port)
+	var nw netswitch.Network = netswitch.Host{}
+	if e.tunnelMode() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		nw = e.startTunnel(ctx)
+		cancel()
+	}
+	e.socks, err = netswitch.NewSet(nw, tcpNets, udpNets, port)
 	if err != nil && port != 0 {
 		log.Warn("peer port is taken, using a random one", "port", port, "err", err)
-		e.socks, err = netswitch.NewSet(tcpNets, udpNets, 0)
+		e.socks, err = netswitch.NewSet(nw, tcpNets, udpNets, 0)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("binding peer port: %w", err)
@@ -136,13 +144,23 @@ func New(cfg *config.Config, log *slog.Logger, st *store.Store) (*Engine, error)
 	cc.DisableUTP = !cfg.EnableUTP
 	cc.NoDHT = !cfg.EnableDHT
 	cc.DisablePEX = !cfg.EnablePEX
-	cc.DisableIPv6 = !cfg.EnableIPv6
+	cc.DisableIPv6 = !ipv6
 	cc.NoDefaultPortForwarding = true
+	// Every byte of torrent traffic goes through the sockets of e.socks, so it follows the network
+	// (host or tunnel): peers, HTTP and UDP trackers, webseeds, metainfo sources, DHT bootstrap.
+	// Proxies from the environment are not used. WebTorrent (wss trackers, WebRTC) dials on its own
+	// and is off.
+	cc.TrackerDialContext = e.socks.DialContext
+	cc.TrackerListenPacket = e.socks.ListenPacket
+	cc.HTTPDialContext = e.socks.DialContext
+	cc.HTTPProxy = noProxy
+	cc.DisableWebtorrent = true
+	cc.DhtStartingNodes = e.dhtStartingNodes
 	cc.Seed = true
 	cc.EstablishedConnsPerTorrent = e.conns
 	cc.UploadRateLimiter = e.upLimiter
 	cc.DownloadRateLimiter = e.downLimiter
-	if cfg.EnableLPD {
+	if cfg.EnableLPD && !e.tunnelMode() {
 		cc.LocalServiceDiscovery = &torrent.LocalServiceDiscoveryConfig{Ip6: cfg.EnableIPv6}
 	}
 	if cfg.PeerIDPrefix != "" {
@@ -164,7 +182,7 @@ func New(cfg *config.Config, log *slog.Logger, st *store.Store) (*Engine, error)
 	}
 	for _, l := range e.socks.Listeners() {
 		e.cl.AddListener(l)
-		e.cl.AddDialer(netswitch.NewDialer(l.Network()))
+		e.cl.AddDialer(&netswitch.Dialer{Net: l.Network(), Set: e.socks})
 	}
 	e.M = metrics.New(e.gauges())
 	e.applyMappedSettings(e.settings, false)
@@ -185,7 +203,11 @@ func (e *Engine) Start() {
 		e.wg.Add(1)
 		go e.watchPortFile()
 	}
-	if e.cfg.SeedResume && e.cfg.SeedRatio > 0 {
+	if e.tunnelMode() {
+		e.wg.Add(1)
+		go e.tunnelLoop()
+	}
+	if e.cfg.SeedResume {
 		go e.resumeSeeding()
 	}
 }
@@ -194,12 +216,21 @@ func (e *Engine) Close() {
 	close(e.stop)
 	e.wg.Wait()
 	e.mu.Lock()
+	var drop []*Active
 	for h, a := range e.active {
 		e.persistStats(a)
 		delete(e.active, h)
+		drop = append(drop, a)
 	}
 	e.mu.Unlock()
-	// Close sends "stopped" to the trackers of every torrent it drops.
+	// Drop first, so the client queues "stopped" for every tracker, and give the announces a few
+	// seconds: Client.Close closes the tracker clients right away and would lose them.
+	for _, a := range drop {
+		e.dropActive(a, "shutdown")
+	}
+	if len(drop) > 0 {
+		e.awaitStoppedAnnounces(5 * time.Second)
+	}
 	done := make(chan struct{})
 	go func() {
 		e.cl.Close()
@@ -212,6 +243,27 @@ func (e *Engine) Close() {
 	}
 	e.cache.Close()
 	e.socks.Close()
+	e.ns.mu.Lock()
+	if e.ns.tun != nil {
+		e.ns.tun.Close()
+	}
+	e.ns.mu.Unlock()
+}
+
+// awaitStoppedAnnounces waits until the client has no "stopped" announce queued, or d passes.
+// anacrolix exposes the queue only in its status dump, hence the text match.
+func (e *Engine) awaitStoppedAnnounces(d time.Duration) {
+	deadline := time.Now().Add(d)
+	time.Sleep(200 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		var b strings.Builder
+		e.cl.WriteStatus(&b)
+		if !strings.Contains(b.String(), " stopped ") {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	e.log.Warn("some trackers did not get \"stopped\" before shutdown")
 }
 
 func (e *Engine) Cache() *cache.Manager { return e.cache }

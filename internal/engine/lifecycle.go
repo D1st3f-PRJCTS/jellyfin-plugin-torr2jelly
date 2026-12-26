@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"net/url"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -51,8 +53,8 @@ func (e *Engine) load(h metainfo.Hash, reason string) (*Active, error) {
 		return nil, ErrNotFound
 	}
 	t, _ := e.cl.AddTorrentOpt(torrent.AddTorrentOpts{InfoHash: h, InfoBytes: info})
-	if len(rec.Trackers) > 0 {
-		t.AddTrackers(rec.Trackers)
+	if trs := e.clientTrackers(rec.Trackers); len(trs) > 0 {
+		t.AddTrackers(trs)
 	}
 	if rec.DisplayName != "" && len(info) == 0 {
 		t.SetDisplayName(rec.DisplayName)
@@ -173,8 +175,8 @@ func (e *Engine) readerClosed(a *Active) {
 	e.streams.Add(-1)
 	if last {
 		var until int64
-		if e.cfg.SeedRatio > 0 && e.cfg.SeedTime > 0 {
-			until = now.Add(e.cfg.SeedTime).Unix()
+		if ratio, d := e.seedPolicy(e.meta(a.hashStr)); d > 0 && ratio >= 0 {
+			until = now.Add(d).Unix()
 		}
 		e.updateRecord(a.hashStr, func(r *store.Record) {
 			r.LastWatched = now.Unix()
@@ -262,7 +264,11 @@ func (e *Engine) keepReason(a *Active, rec *store.Record, now time.Time) string 
 // seedOwed: the torrent was watched and its policy has not run out (ratio below target, deadline
 // ahead).
 func (e *Engine) seedOwed(a *Active, rec *store.Record, now time.Time) bool {
-	if e.cfg.SeedRatio <= 0 || rec == nil || rec.SeedUntil == 0 || now.Unix() >= rec.SeedUntil {
+	if rec == nil || rec.SeedUntil == 0 || now.Unix() >= rec.SeedUntil {
+		return false
+	}
+	ratio, d := e.seedPolicy(rec)
+	if d <= 0 {
 		return false
 	}
 	if e.cache.TorrentBytes(a.hash) == 0 {
@@ -271,11 +277,47 @@ func (e *Engine) seedOwed(a *Active, rec *store.Record, now time.Time) bool {
 	ts := a.t.Stats()
 	up := rec.Uploaded + ts.BytesWrittenData.Int64() - a.persistedUp
 	down := rec.Downloaded + ts.BytesReadUsefulData.Int64() - a.persistedDown
-	if down <= 0 {
-		// Nothing downloaded, ever: there is no ratio to reach. Seed for the time instead.
+	if ratio == 0 || down <= 0 {
+		// Time-only rule, or nothing downloaded ever (no ratio to reach): seed until the deadline.
 		return true
 	}
-	return float64(up)/float64(down) < e.cfg.SeedRatio
+	return float64(up)/float64(down) < ratio
+}
+
+// seedPolicy is the target ratio and the seeding time after the last reader for a torrent: the
+// first rule whose tracker host matches one of its trackers, else the defaults. Ratio 0 seeds for
+// the time only; a zero time disables seeding after viewing.
+func (e *Engine) seedPolicy(rec *store.Record) (ratio float64, d time.Duration) {
+	ratio, d = e.cfg.SeedRatio, e.cfg.SeedTime
+	if e.cfg.SeedRatio <= 0 {
+		d = 0
+	}
+	if rec == nil {
+		return
+	}
+	for _, rule := range e.cfg.SeedRules {
+		if rule.TrackerHost == "" {
+			continue
+		}
+		for _, tier := range rec.Trackers {
+			for _, tr := range tier {
+				if hostMatches(tr, rule.TrackerHost) {
+					return rule.Ratio, time.Duration(rule.Hours * float64(time.Hour))
+				}
+			}
+		}
+	}
+	return
+}
+
+func hostMatches(trackerURL, host string) bool {
+	u, err := url.Parse(trackerURL)
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	host = strings.ToLower(strings.TrimPrefix(host, "."))
+	return h == host || strings.HasSuffix(h, "."+host)
 }
 
 func (e *Engine) reap() {
@@ -339,7 +381,8 @@ func (e *Engine) resumeSeeding() {
 		if !ok || e.cache.TorrentBytes(h) == 0 {
 			continue
 		}
-		if r.Downloaded > 0 && float64(r.Uploaded)/float64(r.Downloaded) >= e.cfg.SeedRatio {
+		ratio, d := e.seedPolicy(&r)
+		if d <= 0 || (ratio > 0 && r.Downloaded > 0 && float64(r.Uploaded)/float64(r.Downloaded) >= ratio) {
 			continue
 		}
 		if e.cfg.SeedMaxActive > 0 && n >= e.cfg.SeedMaxActive {

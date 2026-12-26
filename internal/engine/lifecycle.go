@@ -492,29 +492,18 @@ func (e *Engine) reap() {
 			a.seedPin = nil
 		}
 	}
-	// Too many seeding: the ones whose deadline is nearest stop first. Incomplete ones (still
-	// leeching for the trackers) have a limit of their own: trackers cap simultaneous downloads.
+	// Too many seeding: the ones whose deadline is nearest stop first (see seedLimits).
 	sort.Slice(seeders, func(i, j int) bool { return seeders[i].until > seeders[j].until })
 	c := e.conf()
-	kept, incomplete, ruled := 0, 0, 0
-	for _, sd := range seeders {
-		switch {
-		case sd.ruled:
-			// Stopping it early is what the rule is there to prevent: it takes a slot, but no
-			// limit drops it.
-			kept++
-			ruled++
-		case sd.incomplete && c.SeedMaxIncomplete > 0 && incomplete >= c.SeedMaxIncomplete:
+	cands := make([]seedCand, len(seeders))
+	for i, sd := range seeders {
+		cands[i] = seedCand{incomplete: sd.incomplete, ruled: sd.ruled}
+	}
+	keep, why, ruled := seedLimits(cands, c.SeedMaxActive, c.SeedMaxIncomplete)
+	for i, sd := range seeders {
+		if !keep[i] {
 			drop = append(drop, sd.a)
-			reasons = append(reasons, "seed-limit-incomplete")
-		case c.SeedMaxActive > 0 && kept >= c.SeedMaxActive:
-			drop = append(drop, sd.a)
-			reasons = append(reasons, "seed-limit")
-		default:
-			kept++
-			if sd.incomplete {
-				incomplete++
-			}
+			reasons = append(reasons, why[i])
 		}
 	}
 	if c.SeedMaxActive > 0 && ruled > c.SeedMaxActive && now.Sub(e.ruledWarnAt) > 10*time.Minute {
@@ -536,29 +525,92 @@ func (e *Engine) reap() {
 	}
 }
 
-// resumeSeeding loads the torrents whose seeding policy was cut short by a restart.
+// seedCand is a seeding torrent as the limits see it.
+type seedCand struct {
+	// Not complete: still leeching in the trackers' eyes.
+	incomplete bool
+	// Owed seeding by a tracker rule with hours > 0 (hit-and-run hosts).
+	ruled bool
+}
+
+// seedLimits decides which seeders stay, given in order of preference (farthest deadline first).
+// Rule-owed ones stay always and take their slots first (stopping them early is what the rule is
+// there to prevent); the others fill what is left: within seeding.max_incomplete for incomplete
+// ones and seeding.max_active overall. The live limits (reap) and the resumption after a restart
+// use the same rule.
+func seedLimits(cands []seedCand, maxActive, maxIncomplete int) (keep []bool, reason []string, ruled int) {
+	keep, reason = make([]bool, len(cands)), make([]string, len(cands))
+	for i, c := range cands {
+		if c.ruled {
+			keep[i] = true
+			ruled++
+		}
+	}
+	kept, incomplete := ruled, 0
+	for i, c := range cands {
+		switch {
+		case c.ruled:
+		case c.incomplete && maxIncomplete > 0 && incomplete >= maxIncomplete:
+			reason[i] = "seed-limit-incomplete"
+		case maxActive > 0 && kept >= maxActive:
+			reason[i] = "seed-limit"
+		default:
+			keep[i] = true
+			kept++
+			if c.incomplete {
+				incomplete++
+			}
+		}
+	}
+	return keep, reason, ruled
+}
+
+// resumeSeeding loads the torrents whose seeding policy was cut short by a restart, within the
+// same limits as live seeding (rule-owed torrents always, the others by the nearest deadline last).
 func (e *Engine) resumeSeeding() {
 	now := time.Now().Unix()
-	n := 0
+	type resume struct {
+		h     metainfo.Hash
+		until int64
+		seedCand
+	}
+	var list []resume
 	for _, r := range e.store.List() {
 		if r.SeedUntil <= now || !r.HasInfo {
 			continue
 		}
 		h, ok := ParseHash(r.Hash)
-		if !ok || e.cache.TorrentBytes(h) == 0 {
+		if !ok {
+			continue
+		}
+		have := e.cache.TorrentBytes(h)
+		if have == 0 {
 			continue
 		}
 		ratio, d := e.seedPolicy(&r)
 		if d <= 0 || (ratio > 0 && r.Downloaded > 0 && float64(r.Uploaded)/float64(r.Downloaded) >= ratio) {
 			continue
 		}
-		if e.conf().SeedMaxIncomplete > 0 && r.Size > 0 && e.cache.TorrentBytes(h) < r.Size && n >= e.conf().SeedMaxIncomplete {
+		rule, ruled := e.seedRule(&r)
+		list = append(list, resume{h, r.SeedUntil, seedCand{
+			incomplete: r.Size > 0 && have < r.Size,
+			ruled:      ruled && rule.Hours > 0,
+		}})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].until > list[j].until })
+	cands := make([]seedCand, len(list))
+	for i, x := range list {
+		cands[i] = x.seedCand
+	}
+	c := e.conf()
+	keep, _, ruled := seedLimits(cands, c.SeedMaxActive, c.SeedMaxIncomplete)
+	n, skipped := 0, 0
+	for i, x := range list {
+		if !keep[i] {
+			skipped++
 			continue
 		}
-		if e.conf().SeedMaxActive > 0 && n >= e.conf().SeedMaxActive {
-			break
-		}
-		a, err := e.load(h, "seed-resume")
+		a, err := e.load(x.h, "seed-resume")
 		if err != nil {
 			continue
 		}
@@ -568,8 +620,12 @@ func (e *Engine) resumeSeeding() {
 		e.mu.Unlock()
 		n++
 	}
-	if n > 0 {
-		e.log.Info("seeding resumed after restart", "torrents", n)
+	if c.SeedMaxActive > 0 && ruled > c.SeedMaxActive {
+		e.log.Warn("more torrents owed seeding by tracker rules than seeding.max_active; all of them resume",
+			"owed", ruled, "max_active", c.SeedMaxActive)
+	}
+	if n > 0 || skipped > 0 {
+		e.log.Info("seeding resumed after restart", "torrents", n, "over_limits", skipped)
 	}
 }
 

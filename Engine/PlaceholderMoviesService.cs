@@ -111,8 +111,11 @@ public sealed class PlaceholderMoviesService
         }
     }
 
-    /// <summary>One pass over the movie placeholders; <paramref name="force"/> ignores the per-movie schedule.</summary>
-    public async Task<MoviesRunReport> RunAsync(bool force, CancellationToken ct)
+    /// <summary>
+    /// One pass over the movie placeholders; <paramref name="force"/> ignores the per-movie schedule.
+    /// <paramref name="onlyFolder"/> limits the pass to the placeholder in that folder (the item page's "check now").
+    /// </summary>
+    public async Task<MoviesRunReport> RunAsync(bool force, CancellationToken ct, string? onlyFolder = null)
     {
         var report = new MoviesRunReport();
         await _gate.WaitAsync(ct);
@@ -121,13 +124,19 @@ public sealed class PlaceholderMoviesService
         {
             var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
             var placeholders = _engine.ListMoviePlaceholders();
-            Forget(placeholders);
+            if (onlyFolder == null)
+            {
+                Forget(placeholders);
+            }
+
             var now = Clock();
+            var only = onlyFolder == null ? null : Path.GetFullPath(onlyFolder);
             var due = placeholders
+                .Where(p => only == null || string.Equals(Path.GetFullPath(p.Folder), only, StringComparison.Ordinal))
                 .Select(p => (Placeholder: p, State: StateOf(p)))
                 .Where(x => force || x.State.NextCheckUtc == null || x.State.NextCheckUtc <= now)
                 .OrderBy(x => x.State.NextCheckUtc ?? DateTime.MinValue)
-                .Take(Math.Max(1, config.AutoMoviesMaxPerRun))
+                .Take(only != null ? 1 : Math.Max(1, config.AutoMoviesMaxPerRun))
                 .ToList();
 
             for (var i = 0; i < due.Count; i++)

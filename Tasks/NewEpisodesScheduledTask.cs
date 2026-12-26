@@ -13,12 +13,14 @@ public class NewEpisodesScheduledTask : IScheduledTask
     private readonly ILogger<NewEpisodesScheduledTask> _logger;
     private readonly NewEpisodesService _service;
     private readonly PlaceholderMoviesService _movies;
+    private readonly RunJournal? _journal;
 
-    public NewEpisodesScheduledTask(ILogger<NewEpisodesScheduledTask> logger, NewEpisodesService service, PlaceholderMoviesService movies)
+    public NewEpisodesScheduledTask(ILogger<NewEpisodesScheduledTask> logger, NewEpisodesService service, PlaceholderMoviesService movies, RunJournal? journal = null)
     {
         _logger = logger;
         _service = service;
         _movies = movies;
+        _journal = journal;
     }
 
     public string Name => "Torr2Jelly New Episodes & Placeholders";
@@ -55,10 +57,20 @@ public class NewEpisodesScheduledTask : IScheduledTask
         {
             if (config.AutoEpisodesEnabled)
             {
-                var report = await _service.RunAsync(force: false, onlyItem: null, cancellationToken, new Progress<double>(p => progress?.Report(p * 0.7)));
-                _logger.LogInformation(
-                    "Torr2Jelly new-episode check: {Checked} series checked, {Searched} searched, {Added} episode(s) added",
-                    report.Checked, report.Searched, report.Added);
+                using var run = _journal?.Begin("episodes");
+                try
+                {
+                    var report = await _service.RunAsync(force: false, onlyItem: null, cancellationToken, new Progress<double>(p => progress?.Report(p * 0.7)));
+                    _logger.LogInformation(
+                        "Torr2Jelly new-episode check: {Checked} series checked, {Searched} searched, {Added} episode(s) added",
+                        report.Checked, report.Searched, report.Added);
+                    run?.Succeed(RunSummaries.Episodes(report));
+                }
+                catch (Exception ex)
+                {
+                    run?.Fail(ex);
+                    throw;
+                }
             }
             else
             {
@@ -67,8 +79,18 @@ public class NewEpisodesScheduledTask : IScheduledTask
 
             if (config.AutoMoviesFillPlaceholders)
             {
-                var movies = await _movies.RunAsync(force: false, cancellationToken);
-                _logger.LogInformation("Torr2Jelly placeholder movies: {Checked} checked, {Added} filled", movies.Checked, movies.Added);
+                using var run = _journal?.Begin("movies");
+                try
+                {
+                    var movies = await _movies.RunAsync(force: false, cancellationToken);
+                    _logger.LogInformation("Torr2Jelly placeholder movies: {Checked} checked, {Added} filled", movies.Checked, movies.Added);
+                    run?.Succeed(RunSummaries.Movies(movies));
+                }
+                catch (Exception ex)
+                {
+                    run?.Fail(ex);
+                    throw;
+                }
             }
         }
         finally

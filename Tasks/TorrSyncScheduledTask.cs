@@ -18,6 +18,7 @@ public class TorrSyncScheduledTask : IScheduledTask
     private readonly ILogger<TorrSyncScheduledTask> _logger;
     private readonly TorrClientService _torrClient;
     private readonly StrmEngine _strmEngine;
+    private readonly RunJournal? _journal;
 
     public string Name => "Torr2Jelly Library Sync";
 
@@ -30,11 +31,13 @@ public class TorrSyncScheduledTask : IScheduledTask
     public TorrSyncScheduledTask(
         ILogger<TorrSyncScheduledTask> logger,
         TorrClientService torrClient,
-        StrmEngine strmEngine)
+        StrmEngine strmEngine,
+        RunJournal? journal = null)
     {
         _logger = logger;
         _torrClient = torrClient;
         _strmEngine = strmEngine;
+        _journal = journal;
     }
 
     /// <summary>
@@ -101,11 +104,13 @@ public class TorrSyncScheduledTask : IScheduledTask
 
         _logger.LogInformation("Starting Torr2Jelly scheduled sync...");
         progress?.Report(0);
+        using var run = _journal?.Begin("sync");
 
         try
         {
             // Orphans are never purged by the scheduled run: that is left to the explicit Library/Scan.
             var report = await _strmEngine.FullSyncFromServerAsync(_torrClient, cancellationToken, progress);
+            run?.Succeed(RunSummaries.Sync(report));
 
             _logger.LogInformation(
                 "Torr2Jelly scheduled sync completed: {Synced} synced, {Failed} failed, {NotReady} waiting for metadata.",
@@ -119,14 +124,16 @@ public class TorrSyncScheduledTask : IScheduledTask
                     string.Join("; ", report.Errors.Take(5)));
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
             _logger.LogWarning("Torr2Jelly scheduled sync was cancelled.");
+            run?.Fail(ex);
             throw;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error occurred during Torr2Jelly scheduled sync");
+            run?.Fail(ex);
             throw;
         }
         finally

@@ -1,4 +1,6 @@
 using Jellyfin.Plugin.Torr2Jelly.Engine;
+using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -16,14 +18,29 @@ public class EpisodesController : ControllerBase
 
     private readonly NewEpisodesService _service;
     private readonly PlaceholderMoviesService _movies;
+    private readonly ILibraryManager _library;
+    private readonly StrmEngine _engine;
+    private readonly RunJournal? _journal;
     private readonly ILogger<EpisodesController> _logger;
 
-    public EpisodesController(NewEpisodesService service, PlaceholderMoviesService movies, ILogger<EpisodesController> logger)
+    public EpisodesController(
+        NewEpisodesService service,
+        PlaceholderMoviesService movies,
+        ILibraryManager library,
+        StrmEngine engine,
+        ILogger<EpisodesController> logger,
+        RunJournal? journal = null)
     {
         _service = service;
         _movies = movies;
+        _library = library;
+        _engine = engine;
         _logger = logger;
+        _journal = journal;
     }
+
+    /// <summary>A manual check started here is still running.</summary>
+    internal static bool IsRunning => Volatile.Read(ref _running) > 0;
 
     /// <summary>Every series the check has seen: what is missing, what was added last, when it is looked at next.</summary>
     [HttpGet]
@@ -42,19 +59,32 @@ public class EpisodesController : ControllerBase
             entry.Key = string.Empty;
         }
 
-        return Ok(new { running = Volatile.Read(ref _running) > 0, series, movies });
+        return Ok(new { running = IsRunning, series, movies });
     }
 
     /// <summary>
-    /// Starts a check in the background, for one series (<paramref name="itemId"/>) or for all series and then the
-    /// movie placeholders (as many as one scheduled run takes), ignoring the per-item schedule. Returns at once;
-    /// <c>GET Episodes</c> shows the result.
+    /// Starts a check in the background, ignoring the per-item schedule: for one series or one movie placeholder
+    /// (<paramref name="itemId"/>), or for all series and then the movie placeholders (as many as one scheduled run
+    /// takes). Returns at once; <c>GET Episodes</c> shows the result.
     /// </summary>
     [HttpPost("Check")]
     [ProducesResponseType(StatusCodes.Status202Accepted)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public ActionResult Check([FromQuery] Guid? itemId)
     {
+        // A movie placeholder is checked by its folder; anything else goes to the new-episode check (which ignores
+        // an id that is not one of its series).
+        string? movieFolder = null;
+        if (itemId != null && _library.GetItemById(itemId.Value) is Movie)
+        {
+            movieFolder = _engine.ResolveItemDirectory(itemId.Value);
+            if (string.IsNullOrEmpty(movieFolder))
+            {
+                return BadRequest(new { error = "The folder of this movie could not be resolved." });
+            }
+        }
+
         if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
         {
             return Conflict(new { error = "A check is already running." });
@@ -64,13 +94,31 @@ public class EpisodesController : ControllerBase
         {
             try
             {
-                var report = await _service.RunAsync(force: true, onlyItem: itemId, CancellationToken.None);
-                _logger.LogInformation("Manual new-episode check: {Checked} checked, {Added} episode(s) added", report.Checked, report.Added);
+                if (movieFolder != null)
+                {
+                    await RunMoviesAsync(movieFolder);
+                    return;
+                }
+
+                using (var run = _journal?.Begin("episodes", "manual"))
+                {
+                    try
+                    {
+                        var report = await _service.RunAsync(force: true, onlyItem: itemId, CancellationToken.None);
+                        _logger.LogInformation("Manual new-episode check: {Checked} checked, {Added} episode(s) added", report.Checked, report.Added);
+                        run?.Succeed(RunSummaries.Episodes(report));
+                    }
+                    catch (Exception ex)
+                    {
+                        run?.Fail(ex);
+                        throw;
+                    }
+                }
+
                 var config = Plugin.Instance?.Configuration;
                 if (itemId == null && config?.AutoMoviesFillPlaceholders == true)
                 {
-                    var movies = await _movies.RunAsync(force: true, CancellationToken.None);
-                    _logger.LogInformation("Manual placeholder-movie check: {Checked} checked, {Added} filled", movies.Checked, movies.Added);
+                    await RunMoviesAsync(null);
                 }
             }
             catch (Exception ex)
@@ -84,5 +132,21 @@ public class EpisodesController : ControllerBase
         });
 
         return Accepted(new { started = true });
+    }
+
+    private async Task RunMoviesAsync(string? onlyFolder)
+    {
+        using var run = _journal?.Begin("movies", "manual");
+        try
+        {
+            var movies = await _movies.RunAsync(force: true, CancellationToken.None, onlyFolder);
+            _logger.LogInformation("Manual placeholder-movie check: {Checked} checked, {Added} filled", movies.Checked, movies.Added);
+            run?.Succeed(RunSummaries.Movies(movies));
+        }
+        catch (Exception ex)
+        {
+            run?.Fail(ex);
+            throw;
+        }
     }
 }

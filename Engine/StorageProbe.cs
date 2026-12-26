@@ -1,0 +1,130 @@
+using System.Diagnostics;
+using Jellyfin.Plugin.Torr2Jelly.Api.Dtos;
+using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.Torr2Jelly.Engine;
+
+/// <summary>
+/// Free space of the file systems the plugin uses and the size of TorrServer's cache folder. The folder size is
+/// measured in the background, at most every ten minutes and within a time budget, so the status tab never waits on
+/// a walk of a large cache.
+/// </summary>
+public sealed class StorageProbe
+{
+    private static readonly TimeSpan MeasureEvery = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan WalkBudget = TimeSpan.FromSeconds(5);
+
+    private readonly ILogger<StorageProbe> _logger;
+    private readonly object _lock = new();
+    private string? _measuredPath;
+    private long? _usedBytes;
+    private DateTime? _measuredUtc;
+    private bool _measuring;
+
+    public StorageProbe(ILogger<StorageProbe> logger)
+    {
+        _logger = logger;
+    }
+
+    /// <summary>One entry per file system (paths that share free and total space are taken as one).</summary>
+    public List<StorageInfoDto> Describe(IEnumerable<(string Use, string? Path)> paths)
+    {
+        var list = new List<(StorageInfoDto Info, long Total, long Free)>();
+        foreach (var (use, path) in paths)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+            {
+                continue;
+            }
+
+            try
+            {
+                var drive = new DriveInfo(path);
+                var total = drive.TotalSize;
+                var free = drive.AvailableFreeSpace;
+                var same = list.FirstOrDefault(e => e.Total == total && e.Free == free);
+                if (same.Info != null)
+                {
+                    if (!same.Info.Uses.Contains(use))
+                    {
+                        same.Info.Uses.Add(use);
+                    }
+
+                    continue;
+                }
+
+                list.Add((new StorageInfoDto { Uses = new List<string> { use }, Path = path, TotalBytes = total, FreeBytes = free }, total, free));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                _logger.LogDebug(ex, "Free space of {Path} could not be read", path);
+            }
+        }
+
+        return list.Select(e => e.Info).ToList();
+    }
+
+    /// <summary>The cache folder's last measured size; starts a new measurement when it is due.</summary>
+    public CacheInfoDto Cache(PluginConfiguration config)
+    {
+        var path = (config.DiskCachePath ?? string.Empty).Trim();
+        var info = new CacheInfoDto { Path = path, BudgetMb = config.CacheSizeMb, UseDiskCache = config.UseDiskCache };
+        if (path.Length == 0 || !Directory.Exists(path))
+        {
+            return info;
+        }
+
+        lock (_lock)
+        {
+            if (_measuredPath == path)
+            {
+                info.UsedBytes = _usedBytes;
+                info.MeasuredUtc = _measuredUtc;
+            }
+
+            var due = _measuredPath != path || _measuredUtc == null || DateTime.UtcNow - _measuredUtc >= MeasureEvery;
+            if (due && !_measuring)
+            {
+                _measuring = true;
+                _ = Task.Run(() => Measure(path));
+            }
+        }
+
+        return info;
+    }
+
+    private void Measure(string path)
+    {
+        long? total = 0;
+        try
+        {
+            var watch = Stopwatch.StartNew();
+            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+            foreach (var file in new DirectoryInfo(path).EnumerateFiles("*", options))
+            {
+                total += file.Length;
+                if (watch.Elapsed > WalkBudget)
+                {
+                    total = null; // too large to walk quickly: report it as unknown rather than a wrong number
+                    break;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "The cache folder could not be measured");
+            total = null;
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _measuredPath = path;
+                _usedBytes = total;
+                _measuredUtc = DateTime.UtcNow;
+                _measuring = false;
+            }
+        }
+    }
+}

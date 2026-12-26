@@ -123,6 +123,18 @@ window._t2jCreateRequests = function (host) {
         return map[code] || code || '';
     }
 
+    // A language's name for the item page texts (ISO 639-1; the server recognises these).
+    function langName(code) {
+        var names = {
+            uk: ['Українська', 'Ukrainian'], en: ['Англійська', 'English'], pl: ['Польська', 'Polish'], de: ['Німецька', 'German'],
+            fr: ['Французька', 'French'], es: ['Іспанська', 'Spanish'], it: ['Італійська', 'Italian'], ja: ['Японська', 'Japanese'],
+            ko: ['Корейська', 'Korean'], zh: ['Китайська', 'Chinese'], cs: ['Чеська', 'Czech'], pt: ['Португальська', 'Portuguese'],
+            tr: ['Турецька', 'Turkish'], ru: ['Російська', 'Russian']
+        };
+        var n = names[String(code || '').toLowerCase()];
+        return n ? t(n[0], n[1]) : String(code || '').toUpperCase();
+    }
+
     function rejectionText(code) {
         var map = {
             not_freeleech: t('не freeleech', 'not freeleech'),
@@ -137,7 +149,7 @@ window._t2jCreateRequests = function (host) {
             metadata_unavailable: t('.torrent не завантажився', '.torrent not downloaded'),
             hash_mismatch: t('хеш не збігається', 'hash mismatch'),
             torrent_already_present: t('торент уже є', 'torrent already present'),
-            no_ukrainian: t('без української озвучки', 'no Ukrainian audio'),
+            no_ukrainian: t('немає озвучки бажаною мовою', 'not in the preferred audio language'),
             resolution_too_high: t('роздільність понад межу', 'resolution above the limit'),
             too_large: t('завеликий', 'too large'),
             too_small: t('замалий', 'too small'),
@@ -155,15 +167,23 @@ window._t2jCreateRequests = function (host) {
             file_metadata_mismatch: t('файли не збігаються з .torrent', 'files differ from the .torrent'),
             intake_superseded: t('перебито іншим додаванням', 'superseded by another add'),
             recovery_pending: t('чекає відновлення', 'recovery pending'),
-            ukr_external_only: t('UKR лише окремим аудіофайлом', 'UKR only as a separate audio file'),
-            ukr_not_delivered: t('ця роздача вже не дала UKR', 'this release did not deliver UKR before'),
+            ukr_external_only: t('бажана мова лише окремим аудіофайлом', 'the preferred language only as a separate audio file'),
+            ukr_not_delivered: t('ця роздача вже не дала бажаної мови', 'this release did not deliver the preferred language before'),
             stale_release: t('той самий мертвий торент', 'the dead torrent itself'),
             same_torrent: t('знову той самий торент', 'the same torrent again'),
             missing_episodes: t('бракує серій старого', 'lacks episodes of the old one'),
             season_numbering: t('інша нумерація', 'numbered differently'),
-            playing: t('чекає: старе зараз дивляться', 'waits: the old one is playing')
+            playing: t('чекає: старе зараз дивляться', 'waits: the old one is playing'),
         };
-        return map[code] || code || '';
+        // The rejections about the preferred audio language name it; without a known language, in general words.
+        var pref = host.preferredLang ? host.preferredLang() : '';
+        var lang = pref ? langName(pref) : '';
+        var langMap = {
+            no_preferred_audio: lang ? t('немає озвучки мовою «' + lang.toLowerCase() + '»', 'no ' + lang + ' audio') : t('немає озвучки бажаною мовою', 'not in the preferred audio language'),
+            preferred_audio_external_only: lang ? t('мова «' + lang.toLowerCase() + '» лише окремим аудіофайлом', lang + ' only as a separate audio file') : t('бажана мова лише окремим аудіофайлом', 'the preferred language only as a separate audio file'),
+            preferred_audio_not_delivered: lang ? t('ця роздача вже не дала мову «' + lang.toLowerCase() + '»', 'this release did not deliver ' + lang + ' audio before') : t('ця роздача вже не дала бажаної мови', 'this release did not deliver the preferred language before')
+        };
+        return langMap[code] || map[code] || code || '';
     }
 
     function errorText(error) {
@@ -568,14 +588,13 @@ window._t2jCreateRequests = function (host) {
     async function loadWhy(itemId) {
         var mySeq = why.seq;
         why.loading = true;
+        // The out-of-date releases come on their own: the panel does not wait for them (the user's admin state may
+        // still be resolving right after sign-in), they are drawn in once they arrive.
+        var stalePromise = loadStale(itemId);
         try {
-            var results = await Promise.all([
-                api('Items/' + encodeURIComponent(itemId) + '/Availability').catch(function () { return null; }),
-                loadStale(itemId)
-            ]);
+            var data = await api('Items/' + encodeURIComponent(itemId) + '/Availability');
             if (mySeq !== why.seq || stopped) return;
-            why.data = results[0];
-            why.stale = results[1].items;
+            why.data = data;
             why.version++;
         } catch (error) {
             if (mySeq !== why.seq) return;
@@ -585,6 +604,14 @@ window._t2jCreateRequests = function (host) {
             if (mySeq === why.seq) { why.loading = false; why.at = Date.now(); }
         }
         var page = host.itemPage();
+        if (page && host.itemId(page) === itemId) renderWhy(page);
+        var stale = await stalePromise;
+        if (mySeq !== why.seq || stopped) return;
+        // Unchanged (the usual case, also for a non-administrator): nothing to draw again.
+        if (JSON.stringify(stale.items) === JSON.stringify(why.stale || [])) return;
+        why.stale = stale.items;
+        why.version++;
+        page = host.itemPage();
         if (page && host.itemId(page) === itemId) renderWhy(page);
     }
 

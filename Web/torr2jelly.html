@@ -377,13 +377,13 @@
                 <summary class="t2j-fold-head" data-t2j-ep="moviesTitle">Placeholder movies</summary>
                 <div id="t2jMoviesList"></div>
             </details>
-            <details class="t2j-fold hidden" id="t2jUkrSection" open>
-                <summary class="t2j-fold-head" data-t2j-p3="ukrTitle">Waiting for Ukrainian audio</summary>
+            <details class="t2j-fold hidden" id="t2jAudioSection" open>
+                <summary class="t2j-fold-head" data-t2j-p3="audioTitle">Waiting for a version in the preferred language</summary>
                 <div style="display:flex;align-items:center;gap:1em;flex-wrap:wrap;margin:.4em 0 .8em;">
-                    <button is="emby-button" type="button" class="button-flat" id="t2jUkrCheckBtn"><span class="material-icons t2j-btn-icon" aria-hidden="true">manage_search</span><span data-t2j-p3="checkNow">Check now</span></button>
-                    <span class="fieldDescription" id="t2jUkrNote"></span>
+                    <button is="emby-button" type="button" class="button-flat" id="t2jAudioCheckBtn"><span class="material-icons t2j-btn-icon" aria-hidden="true">manage_search</span><span data-t2j-p3="checkNow">Check now</span></button>
+                    <span class="fieldDescription" id="t2jAudioNote"></span>
                 </div>
-                <div id="t2jUkrList"></div>
+                <div id="t2jAudioList"></div>
             </details>
         </div>
 
@@ -519,7 +519,7 @@
 
 
             <details class="t2j-group" data-group="automation">
-                <summary class="t2j-group-head"><span class="t2j-group-title" data-t2j-ui="grpAutomation">Automation</span><span class="t2j-group-desc" data-t2j-ui="grpAutomationDesc">New episodes, placeholders, Ukrainian audio, quality, requests</span></summary>
+                <summary class="t2j-group-head"><span class="t2j-group-title" data-t2j-ui="grpAutomation">Automation</span><span class="t2j-group-desc" data-t2j-ui="grpAutomationDesc">New episodes, placeholders, audio language, quality, requests</span></summary>
                 <div class="t2j-group-body">
                     <div class="t2j-sub">
                         <h3 class="t2j-sub-title" data-t2j-ui="subEpisodes">New episodes and placeholders</h3>
@@ -538,16 +538,31 @@
                         <div class="fieldDescription checkboxFieldDescription" data-t2j-ep="titleMatchSub">Toloka and Mazepa file no IMDb/TMDb ids, so by default only UTOPIA releases are picked automatically.</div>
                     </div>
                     <div class="t2j-sub" id="t2jQualitySettings">
-                        <h3 class="t2j-sub-title" data-t2j-ui="subQuality">Quality and audio</h3>
+                        <h3 class="t2j-sub-title" data-t2j-ui="subQuality">Quality and audio language</h3>
                         <div class="fieldDescription" data-t2j-p3="qDesc">Used by the automatic pick of new episodes, placeholder movies and requests.</div>
                         <div class="t2j-fieldRow">
                             <div class="selectContainer">
-                                <select is="emby-select" id="cfgQualityUkrSelect" label="Ukrainian audio">
-                                    <option value="required" data-t2j-p3="qUkrRequired">Required</option>
-                                    <option value="preferred" data-t2j-p3="qUkrPreferred">Preferred</option>
-                                    <option value="any" data-t2j-p3="qUkrAny">Does not matter</option>
+                                <select is="emby-select" id="cfgAudioLangSelect" label="Preferred audio language">
+                                    <option value="" data-t2j-lang="none">Not set</option>
+                                    <option value="uk" data-t2j-lang="uk">Ukrainian</option>
+                                    <option value="en" data-t2j-lang="en">English</option>
+                                    <option value="pl" data-t2j-lang="pl">Polish</option>
+                                    <option value="de" data-t2j-lang="de">German</option>
+                                    <option value="fr" data-t2j-lang="fr">French</option>
+                                    <option value="es" data-t2j-lang="es">Spanish</option>
+                                    <option value="it" data-t2j-lang="it">Italian</option>
+                                    <option value="ja" data-t2j-lang="ja">Japanese</option>
                                 </select>
                             </div>
+                            <div class="selectContainer" id="cfgAudioModeBox">
+                                <select is="emby-select" id="cfgAudioModeSelect" label="Language is">
+                                    <option value="preferred" data-t2j-p3="qModePreferred">Preferred (releases in it come first)</option>
+                                    <option value="required" data-t2j-p3="qModeRequired">Required (others are refused)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="fieldDescription" data-t2j-p3="qLangDesc" style="margin:-1em 0 1.2em;">The language the automatic pick looks for in the audio. Not set: the language is ignored.</div>
+                        <div class="t2j-fieldRow">
                             <div class="selectContainer">
                                 <select is="emby-select" id="cfgQualityResSelect" label="Maximum resolution">
                                     <option value="0" data-t2j-p3="qResAny">No limit</option>
@@ -571,7 +586,8 @@
                             <div class="inputContainer" style="flex:1 1 10em;max-width:14em;margin-bottom:0;"><input is="emby-input" type="number" min="0" step="100" id="cfgQualityMaxEpisodeInput" label="Episode at most (MB)"></div>
                         </div>
                         <div class="fieldDescription" data-t2j-p3="qSizeSub" style="margin-bottom:1em;">0 = no limit.</div>
-                        <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgUkrUpgradeCheck"><span data-t2j-p3="qUkrUpgrade">Add a Ukrainian-audio version once one appears (the old version stays)</span></label>
+                        <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgAudioUpgradeCheck"><span data-t2j-p3="qAudioUpgrade">Add a version in the preferred language once one appears (the old version stays)</span></label>
+                        <div class="fieldDescription checkboxFieldDescription hidden" id="cfgAudioUpgradeOff" data-t2j-p3="qAudioUpgradeOff">Adding a version in the preferred language is off: no preferred audio language is set.</div>
                     </div>
                     <div class="t2j-sub">
                         <h3 class="t2j-sub-title" data-t2j-ui="subRequests">Requests</h3>
@@ -931,7 +947,7 @@
                         <div class="inputContainer"><input is="emby-input" type="password" id="cfgTelegramChatInput" label="Chat id" autocomplete="off"></div>
                         <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyEpisodesCheck"><span data-t2j-p3="tgEpisodes">New episodes</span></label>
                         <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyPlaceholdersCheck"><span data-t2j-p3="tgPlaceholders">Placeholder filled</span></label>
-                        <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyUkrCheck"><span data-t2j-p3="tgUkr">Ukrainian version added</span></label>
+                        <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyAudioCheck"><span data-t2j-p3="tgAudio">Version in the preferred language added</span></label>
                         <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyRequestsCheck"><span data-t2j-p3="tgRequests">Requests</span></label>
                         <label class="checkboxContainer hidden" id="cfgNotifyStaleRow"><input is="emby-checkbox" type="checkbox" id="cfgNotifyStaleCheck"><span data-t2j-stale="notify">Out-of-date releases (replaced, or no replacement found)</span></label>
                         <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyFailuresCheck"><span data-t2j-p3="tgFailures">Failures (a job failed, TorrServer down)</span></label>
@@ -1948,6 +1964,7 @@
         t2jUiApply(page);
         t2jStaleApply(page);
         if (window.t2jState.staleData) t2jStaleRender(page, window.t2jState.staleData);
+        t2jAudioLangUi(page);
         t2jTabEdges(page);
     }
     window.t2jApplyTranslations = applyTranslations;
@@ -2006,11 +2023,11 @@
             rqAutoApproveSub: 'Otherwise a request waits on the Requests tab until you approve it. Your own requests are always approved.',
             rqLimit: 'Requests per user', rqDays: 'Within (days)', rqLimitSub: '0 = no limit. Administrators have no limit.',
             qTitle: 'Quality and audio profile', qDesc: 'Used by the automatic pick of new episodes, placeholder movies and requests.',
-            qUkr: 'Ukrainian audio', qUkrRequired: 'Required', qUkrPreferred: 'Preferred', qUkrAny: 'Does not matter',
+            qLang: 'Preferred audio language', qLangNone: 'Not set', qLangDesc: 'The language the automatic pick looks for in the audio. Not set: the language is ignored.', qMode: 'Language is', qModePreferred: 'Preferred (releases in it come first)', qModeRequired: 'Required (others are refused)',
             qRes: 'Maximum resolution', qResAny: 'No limit', qHdr: 'HDR / Dolby Vision', qHdrAny: 'Does not matter', qHdrPrefer: 'Prefer', qHdrAvoid: 'Avoid',
             qDv: 'Skip Dolby Vision without an HDR10 layer (TVs and projectors without DV)',
             qMinMovie: 'Movie at least (MB)', qMaxMovie: 'Movie at most (MB)', qMaxEpisode: 'Episode at most (MB)', qSizeSub: '0 = no limit.',
-            qUkrUpgrade: 'Add a Ukrainian-audio version once one appears (the old version stays)',
+            qAudioUpgrade: 'Add a version in the preferred language once one appears (the old version stays)', qAudioUpgradeOff: 'Adding a version in the preferred language is off: no preferred audio language is set.',
             qPrewarm: 'Warm up the next episode while one is playing', qPrewarmMb: 'Warm-up size (MB)',
             torrServer: 'TorrServer', online: 'connected', offline: 'not reachable', torrents: 'torrents', version: 'version',
             storage: 'Disk', free: 'free', of: 'of', uses: { cache: 'cache', media: 'library', data: 'Jellyfin data' },
@@ -2036,12 +2053,13 @@
             nextCheck: 'next check', open: 'Open', savedWatch: 'Saved.', kindMovie: 'Movie', kindSeries: 'Series',
             tgTitle: 'Telegram notifications', tgDesc: 'New episodes, filled placeholders, requests and failures go to a Telegram chat through your bot.',
             tgEnabled: 'Send notifications', tgToken: 'Bot token', tgChat: 'Chat id', tgEpisodes: 'New episodes', tgPlaceholders: 'Placeholder filled',
-            tgUkr: 'Ukrainian version added', tgRequests: 'Requests', tgFailures: 'Failures (a job failed, streaming is down)', tgDisk: 'Warn when free space is below (GB)',
+            tgAudio: 'Version in the preferred language added', tgRequests: 'Requests', tgFailures: 'Failures (a job failed, streaming is down)', tgDisk: 'Warn when free space is below (GB)',
             tgTest: 'Send a test message', tgTestOk: 'Sent. Check the chat.', tgTesting: 'Sending…',
             tgCodes: { not_configured: 'Enter the bot token and the chat id, then save.', unauthorized: 'Telegram rejected the bot token.', chat_not_found: 'Telegram does not know this chat id (write to the bot first).', rate_limited: 'Telegram asks to wait; try again later.', timeout: 'Telegram did not answer in time.', failed: 'Sending failed.' },
-            ukrTitle: 'Waiting for Ukrainian audio', checkNow: 'Check now', ukrNone: 'Nothing waits for a Ukrainian version.', ukrOff: 'Off in the settings (Settings → Automation).',
-            ukrStates: { waiting: 'waiting', added: 'added', error: 'error', attention: 'needs a look' },
-            ukrReset: 'Look again', ukrResetDone: 'Reset: {n}. It is searched for again on the next run.', ukrEvidence: { nfo: 'by the audio tracks', streams: 'by the audio tracks', release_name: 'by the release name' },
+            audioTitle: 'Waiting for a version in the preferred language', checkNow: 'Check now', audioNone: 'Nothing waits for a version in the preferred language ({lang}).',
+            audioOff: 'Off in the settings (Settings → Automation).', audioNoLang: 'Off: no preferred audio language is set (Settings → Automation).',
+            audioStates: { waiting: 'waiting', added: 'added', error: 'error', attention: 'needs a look' },
+            audioReset: 'Look again', audioResetDone: 'Reset: {n}. It is searched for again on the next run.', audioEvidence: { nfo: 'by the audio tracks', streams: 'by the audio tracks', release_name: 'by the release name' },
             prewarmTitle: 'Next-episode warm-up', prewarmNone: 'Nothing warmed up yet.', prewarmOff: 'Off in the settings (Settings → Library → Playback).',
             prewarmResults: { done: 'warmed up', failed: 'failed', skipped: 'skipped' }
         },
@@ -2056,11 +2074,11 @@
             rqAutoApproveSub: 'Інакше запит чекає на вкладці «Запити», доки ви його не схвалите. Ваші власні запити схвалюються одразу.',
             rqLimit: 'Запитів на користувача', rqDays: 'За (днів)', rqLimitSub: '0 = без обмеження. Для адміністраторів обмеження немає.',
             qTitle: 'Профіль якості й озвучки', qDesc: 'Діє в автопідборі нових серій, фільмів-заглушок і запитів.',
-            qUkr: 'Українська озвучка', qUkrRequired: 'Обов\'язково', qUkrPreferred: 'Бажано', qUkrAny: 'Байдуже',
+            qLang: 'Бажана мова озвучки', qLangNone: 'Не задано', qLangDesc: 'Мова, яку автопідбір шукає в озвучці. Не задано — мова не враховується.', qMode: 'Мова', qModePreferred: 'Бажана (роздачі нею йдуть першими)', qModeRequired: 'Обов\'язкова (інші відкидаються)',
             qRes: 'Максимальна роздільність', qResAny: 'Без межі', qHdr: 'HDR / Dolby Vision', qHdrAny: 'Байдуже', qHdrPrefer: 'Віддавати перевагу', qHdrAvoid: 'Уникати',
             qDv: 'Пропускати Dolby Vision без шару HDR10 (ТВ і проєктори без DV)',
             qMinMovie: 'Фільм щонайменше (МБ)', qMaxMovie: 'Фільм щонайбільше (МБ)', qMaxEpisode: 'Серія щонайбільше (МБ)', qSizeSub: '0 = без межі.',
-            qUkrUpgrade: 'Додавати версію з українською озвучкою, щойно вона з\'явиться (стара версія лишається)',
+            qAudioUpgrade: 'Додавати версію бажаною мовою, щойно вона з\'явиться (стара версія лишається)', qAudioUpgradeOff: 'Додавання версії бажаною мовою вимкнено: бажану мову озвучки не задано.',
             qPrewarm: 'Прогрівати наступну серію, поки дивляться поточну', qPrewarmMb: 'Обсяг прогріву (МБ)',
             torrServer: 'TorrServer', online: 'підключено', offline: 'недоступний', torrents: 'торентів', version: 'версія',
             storage: 'Диск', free: 'вільно', of: 'з', uses: { cache: 'кеш', media: 'медіатека', data: 'дані Jellyfin' },
@@ -2086,12 +2104,13 @@
             nextCheck: 'наступна перевірка', open: 'Відкрити', savedWatch: 'Збережено.', kindMovie: 'Фільм', kindSeries: 'Серіал',
             tgTitle: 'Сповіщення в Telegram', tgDesc: 'Нові серії, заповнені заглушки, запити й збої надходять у чат Telegram через вашого бота.',
             tgEnabled: 'Надсилати сповіщення', tgToken: 'Токен бота', tgChat: 'Chat id', tgEpisodes: 'Нові серії', tgPlaceholders: 'Заглушку заповнено',
-            tgUkr: 'Додано версію з українською озвучкою', tgRequests: 'Запити', tgFailures: 'Збої (задача впала, стрімінг недоступний)', tgDisk: 'Попереджати, коли вільно менше (ГБ)',
+            tgAudio: 'Додано версію бажаною мовою', tgRequests: 'Запити', tgFailures: 'Збої (задача впала, стрімінг недоступний)', tgDisk: 'Попереджати, коли вільно менше (ГБ)',
             tgTest: 'Надіслати тестове повідомлення', tgTestOk: 'Надіслано. Перевірте чат.', tgTesting: 'Надсилаємо…',
             tgCodes: { not_configured: 'Введіть токен бота й chat id, потім збережіть.', unauthorized: 'Telegram відхилив токен бота.', chat_not_found: 'Telegram не знає цього chat id (спершу напишіть ботові).', rate_limited: 'Telegram просить зачекати; спробуйте пізніше.', timeout: 'Telegram не відповів вчасно.', failed: 'Не вдалося надіслати.' },
-            ukrTitle: 'Чекає на українську озвучку', checkNow: 'Перевірити зараз', ukrNone: 'Нічого не чекає на українську версію.', ukrOff: 'Вимкнено в налаштуваннях («Налаштування» → «Автоматизація»).',
-            ukrStates: { waiting: 'чекає', added: 'додано', error: 'помилка', attention: 'потребує уваги' },
-            ukrReset: 'Шукати знову', ukrResetDone: 'Скинуто: {n}. Шукатиметься знову в наступному прогоні.', ukrEvidence: { nfo: 'за доріжками', streams: 'за доріжками', release_name: 'за назвою роздачі' },
+            audioTitle: 'Чекають на версію бажаною мовою', checkNow: 'Перевірити зараз', audioNone: 'Нічого не чекає на версію бажаною мовою ({lang}).',
+            audioOff: 'Вимкнено в налаштуваннях («Налаштування» → «Автоматизація»).', audioNoLang: 'Вимкнено: бажану мову озвучки не задано («Налаштування» → «Автоматизація»).',
+            audioStates: { waiting: 'чекає', added: 'додано', error: 'помилка', attention: 'потребує уваги' },
+            audioReset: 'Шукати знову', audioResetDone: 'Скинуто: {n}. Шукатиметься знову в наступному прогоні.', audioEvidence: { nfo: 'за доріжками', streams: 'за доріжками', release_name: 'за назвою роздачі' },
             prewarmTitle: 'Прогрів наступної серії', prewarmNone: 'Ще нічого не прогрівали.', prewarmOff: 'Вимкнено в налаштуваннях («Налаштування» → «Медіатека» → «Відтворення»).',
             prewarmResults: { done: 'прогріто', failed: 'помилка', skipped: 'пропущено' }
         }
@@ -2107,13 +2126,13 @@
             libCleanupDesc: 'Brings the library in line with the torrent list and looks for files of torrents that are gone. Nothing is deleted before you see the list and confirm it.',
             advanced: 'Advanced',
             grpSources: 'Sources', grpSourcesDesc: 'Indexers, TMDb, trackers',
-            grpAutomation: 'Automation', grpAutomationDesc: 'New episodes, placeholders, Ukrainian audio, quality, out-of-date releases, requests',
+            grpAutomation: 'Automation', grpAutomationDesc: 'New episodes, placeholders, audio language, quality, out-of-date releases, requests',
             grpLibrary: 'Library', grpLibraryDesc: 'Categories and folders, names, playback',
             grpEngine: 'Streaming', grpEngineDesc: 'Built-in engine or external TorrServer',
             grpNotify: 'Notifications', grpNotifyDesc: 'Telegram',
             grpUi: 'Interface', grpUiDesc: 'Language',
             subIndexers: 'Indexers', subSearchFilter: 'Search results', subTmdb: 'TMDb', subTrackers: 'Trackers',
-            subEpisodes: 'New episodes and placeholders', subQuality: 'Quality and Ukrainian audio', subRequests: 'Requests', subOthers: 'Other users',
+            subEpisodes: 'New episodes and placeholders', subQuality: 'Quality and audio language', subRequests: 'Requests', subOthers: 'Other users',
             subCategories: 'Categories and folders', subNaming: 'File and folder names', subPlayback: 'Playback', subTelegram: 'Telegram',
             backendEmbedded: 'Built-in engine', backendExternal: 'TorrServer', backendSettings: 'Streaming settings',
             engineStates: { Disabled: 'off', Installing: 'installing', Starting: 'starting', Running: 'works', Degraded: 'works with problems', Waiting: 'waiting to retry', Stopping: 'stopping', Failed: 'failed' },
@@ -2121,7 +2140,7 @@
             portSource: { natpmp: 'opened through the VPN', 'port-file': 'given by the VPN client' },
             tunnel: { up: 'connected', connecting: 'connecting', down: 'down', error: 'error' },
             freeOnDisk: 'free on the disk', engineCache: 'Engine cache', nothingWaits: 'Nothing waits.',
-            ukrWaiting: 'wait for Ukrainian audio', ukrAttention: 'Ukrainian versions need a look',
+            audioWaiting: 'wait for a version in the preferred language', audioAttention: 'versions in the preferred language need a look',
             engineOnline: 'Built-in engine works', engineOffline: 'Built-in engine does not run',
             sideBySide: 'The built-in engine runs next to TorrServer', sideBySideOff: 'Turn it off',
             torrentStates: { 0: 'added', 1: 'getting the torrent details', 2: 'preloading', 3: 'active', 4: 'closed', 5: 'saved, not active' }
@@ -2133,13 +2152,13 @@
             libCleanupDesc: 'Звіряє медіатеку зі списком торентів і шукає файли торентів, яких уже немає. Нічого не видаляється, доки ви не побачите список і не підтвердите.',
             advanced: 'Додатково',
             grpSources: 'Джерела', grpSourcesDesc: 'Індексатори, TMDb, трекери',
-            grpAutomation: 'Автоматизація', grpAutomationDesc: 'Нові серії, заглушки, українська озвучка, якість, неактуальні роздачі, запити',
+            grpAutomation: 'Автоматизація', grpAutomationDesc: 'Нові серії, заглушки, мова озвучки, якість, неактуальні роздачі, запити',
             grpLibrary: 'Медіатека', grpLibraryDesc: 'Категорії й теки, назви, відтворення',
             grpEngine: 'Стрімінг', grpEngineDesc: 'Вбудований двигун або зовнішній TorrServer',
             grpNotify: 'Сповіщення', grpNotifyDesc: 'Telegram',
             grpUi: 'Інтерфейс', grpUiDesc: 'Мова',
             subIndexers: 'Індексатори', subSearchFilter: 'Результати пошуку', subTmdb: 'TMDb', subTrackers: 'Трекери',
-            subEpisodes: 'Нові серії й заглушки', subQuality: 'Якість і українська озвучка', subRequests: 'Запити', subOthers: 'Інші користувачі',
+            subEpisodes: 'Нові серії й заглушки', subQuality: 'Якість і мова озвучки', subRequests: 'Запити', subOthers: 'Інші користувачі',
             subCategories: 'Категорії й теки', subNaming: 'Назви файлів і тек', subPlayback: 'Відтворення', subTelegram: 'Telegram',
             backendEmbedded: 'Вбудований двигун', backendExternal: 'TorrServer', backendSettings: 'Налаштування стрімінгу',
             engineStates: { Disabled: 'вимкнено', Installing: 'встановлюється', Starting: 'запускається', Running: 'працює', Degraded: 'працює з проблемами', Waiting: 'чекає повтору', Stopping: 'зупиняється', Failed: 'помилка' },
@@ -2147,13 +2166,51 @@
             portSource: { natpmp: 'прокинуто через VPN', 'port-file': 'від клієнта VPN' },
             tunnel: { up: 'підключено', connecting: 'підключається', down: 'не працює', error: 'помилка' },
             freeOnDisk: 'вільно на диску', engineCache: 'Кеш двигуна', nothingWaits: 'Нічого не чекає.',
-            ukrWaiting: 'чекають на українську озвучку', ukrAttention: 'українських версій потребують уваги',
+            audioWaiting: 'чекають на версію бажаною мовою', audioAttention: 'версій бажаною мовою потребують уваги',
             engineOnline: 'Вбудований двигун працює', engineOffline: 'Вбудований двигун не працює',
             sideBySide: 'Вбудований двигун працює поруч із TorrServer', sideBySideOff: 'Вимкнути',
             torrentStates: { 0: 'додано', 1: 'отримує дані торента', 2: 'попереднє завантаження', 3: 'активний', 4: 'закритий', 5: 'збережено, не активний' }
         }
     };
     function t2jUiText() { return T2J_UI_TEXT[getLang()] || T2J_UI_TEXT.en; }
+
+    // Audio languages the server recognises (ISO 639-1), their short labels (as the server's) and names. The select
+    // offers the first eight; a stored code beyond them is kept and shown by its label.
+    var T2J_LANGS = {
+        uk: ['UKR', 'Ukrainian', 'Українська'], en: ['ENG', 'English', 'Англійська'], pl: ['POL', 'Polish', 'Польська'],
+        de: ['GER', 'German', 'Німецька'], fr: ['FRE', 'French', 'Французька'], es: ['SPA', 'Spanish', 'Іспанська'],
+        it: ['ITA', 'Italian', 'Італійська'], ja: ['JPN', 'Japanese', 'Японська'], ko: ['KOR', 'Korean', 'Корейська'],
+        zh: ['CHI', 'Chinese', 'Китайська'], cs: ['CZE', 'Czech', 'Чеська'], pt: ['POR', 'Portuguese', 'Португальська'],
+        tr: ['TUR', 'Turkish', 'Турецька'], ru: ['RUS', 'Russian', 'Російська']
+    };
+    function t2jLangName(code) {
+        var l = T2J_LANGS[String(code || '').toLowerCase()];
+        return l ? (getLang() === 'uk' ? l[2] : l[1]) : String(code || '').toUpperCase();
+    }
+    function t2jLangLabel(code) {
+        var l = T2J_LANGS[String(code || '').toLowerCase()];
+        return l ? l[0] : String(code || '').toUpperCase();
+    }
+    // The language select in the page's language; the mode and the "add a version" switch only matter with a language.
+    function t2jAudioLangUi(page) {
+        page = page || getPage();
+        var sel = page && page.querySelector('#cfgAudioLangSelect');
+        if (!sel) return;
+        var t = p3Text();
+        Array.prototype.forEach.call(sel.options, function (o) {
+            var k = o.getAttribute('data-t2j-lang');
+            if (k === 'none') o.textContent = t.qLangNone;
+            else if (k) o.textContent = t2jLangName(k);
+        });
+        var hasLang = !!sel.value;
+        var modeBox = page.querySelector('#cfgAudioModeBox');
+        if (modeBox) modeBox.classList.toggle('hidden', !hasLang);
+        var upgrade = page.querySelector('#cfgAudioUpgradeCheck');
+        var upgradeRow = upgrade && upgrade.closest('label');
+        if (upgradeRow) upgradeRow.classList.toggle('hidden', !hasLang);
+        var off = page.querySelector('#cfgAudioUpgradeOff');
+        if (off) off.classList.toggle('hidden', hasLang);
+    }
     // A torrent's state in the page's language: TorrServer and the built-in engine report the same codes (0-5) and
     // English words ("Torrent in db"); an unknown state keeps the backend's own words.
     var T2J_TORRENT_STATE_WORDS = { 'Torrent added': 0, 'Torrent getting info': 1, 'Torrent preload': 2, 'Torrent working': 3, 'Torrent closed': 4, 'Torrent in db': 5 };
@@ -2358,10 +2415,32 @@
 
     // Rejection codes of the automatic pick (see the server's PickCandidateDto), as short words.
     var T2J_REJECTIONS = {
-        en: { not_freeleech: 'not freeleech', no_seeders: 'no seeders', id_conflict: 'another id', id_missing: 'no IMDb/TMDb id', not_single_movie: 'not a single movie', title_or_year_mismatch: 'title or year differ', unsafe_files: 'unsafe files', ambiguous_files: 'not exactly one video file', file_title_mismatch: 'file name differs', metadata_unavailable: '.torrent not downloaded', hash_mismatch: 'hash mismatch', torrent_already_present: 'torrent already present', no_ukrainian: 'no Ukrainian audio', resolution_too_high: 'resolution above the limit', too_large: 'too large', too_small: 'too small', dv_without_hdr: 'DV without HDR10', title_mismatch: 'no id, title not exact', wrong_season: 'another season', nothing_new: 'nothing new', no_wanted_episodes: 'no wanted episodes', already_held: 'already held', other_release: 'other release (off)', no_torrent_file: 'magnet only', torrserver_rejected: 'TorrServer refused it', torrserver_unavailable: 'TorrServer not reachable', write_failed: 'write failed', file_metadata_mismatch: 'files differ from the .torrent', intake_superseded: 'superseded', recovery_pending: 'recovery pending', ukr_external_only: 'UKR only as a separate audio file', ukr_not_delivered: 'this release did not deliver UKR before', stale_release: 'the dead torrent itself', same_torrent: 'the same torrent again', missing_episodes: 'lacks episodes of the old one', season_numbering: 'numbered differently', playing: 'waits: the old one is playing' },
-        uk: { not_freeleech: 'не freeleech', no_seeders: 'немає сідів', id_conflict: 'інший id', id_missing: 'без IMDb/TMDb id', not_single_movie: 'не один фільм', title_or_year_mismatch: 'назва чи рік не збігаються', unsafe_files: 'небезпечні файли', ambiguous_files: 'не рівно один відеофайл', file_title_mismatch: 'назва файлу не збігається', metadata_unavailable: '.torrent не завантажився', hash_mismatch: 'хеш не збігається', torrent_already_present: 'торент уже є', no_ukrainian: 'без української озвучки', resolution_too_high: 'роздільність понад межу', too_large: 'завеликий', too_small: 'замалий', dv_without_hdr: 'DV без HDR10', title_mismatch: 'без id, назва не точна', wrong_season: 'інший сезон', nothing_new: 'немає нових серій', no_wanted_episodes: 'немає потрібних серій', already_held: 'уже є', other_release: 'інший реліз (вимкнено)', no_torrent_file: 'лише magnet', torrserver_rejected: 'TorrServer не прийняв', torrserver_unavailable: 'TorrServer недоступний', write_failed: 'не вдалося записати', file_metadata_mismatch: 'файли не збігаються з .torrent', intake_superseded: 'перебито іншим додаванням', recovery_pending: 'чекає відновлення', ukr_external_only: 'UKR лише окремим аудіофайлом', ukr_not_delivered: 'ця роздача вже не дала UKR', stale_release: 'той самий мертвий торент', same_torrent: 'знову той самий торент', missing_episodes: 'бракує серій старого', season_numbering: 'інша нумерація', playing: 'чекає: старе зараз дивляться' }
+        en: { not_freeleech: 'not freeleech', no_seeders: 'no seeders', id_conflict: 'another id', id_missing: 'no IMDb/TMDb id', not_single_movie: 'not a single movie', title_or_year_mismatch: 'title or year differ', unsafe_files: 'unsafe files', ambiguous_files: 'not exactly one video file', file_title_mismatch: 'file name differs', metadata_unavailable: '.torrent not downloaded', hash_mismatch: 'hash mismatch', torrent_already_present: 'torrent already present', no_ukrainian: 'not in the preferred audio language', resolution_too_high: 'resolution above the limit', too_large: 'too large', too_small: 'too small', dv_without_hdr: 'DV without HDR10', title_mismatch: 'no id, title not exact', wrong_season: 'another season', nothing_new: 'nothing new', no_wanted_episodes: 'no wanted episodes', already_held: 'already held', other_release: 'other release (off)', no_torrent_file: 'magnet only', torrserver_rejected: 'TorrServer refused it', torrserver_unavailable: 'TorrServer not reachable', write_failed: 'write failed', file_metadata_mismatch: 'files differ from the .torrent', intake_superseded: 'superseded', recovery_pending: 'recovery pending', ukr_external_only: 'the preferred language only as a separate audio file', ukr_not_delivered: 'this release did not deliver the preferred language before', stale_release: 'the dead torrent itself', same_torrent: 'the same torrent again', missing_episodes: 'lacks episodes of the old one', season_numbering: 'numbered differently', playing: 'waits: the old one is playing' },
+        uk: { not_freeleech: 'не freeleech', no_seeders: 'немає сідів', id_conflict: 'інший id', id_missing: 'без IMDb/TMDb id', not_single_movie: 'не один фільм', title_or_year_mismatch: 'назва чи рік не збігаються', unsafe_files: 'небезпечні файли', ambiguous_files: 'не рівно один відеофайл', file_title_mismatch: 'назва файлу не збігається', metadata_unavailable: '.torrent не завантажився', hash_mismatch: 'хеш не збігається', torrent_already_present: 'торент уже є', no_ukrainian: 'немає озвучки бажаною мовою', resolution_too_high: 'роздільність понад межу', too_large: 'завеликий', too_small: 'замалий', dv_without_hdr: 'DV без HDR10', title_mismatch: 'без id, назва не точна', wrong_season: 'інший сезон', nothing_new: 'немає нових серій', no_wanted_episodes: 'немає потрібних серій', already_held: 'уже є', other_release: 'інший реліз (вимкнено)', no_torrent_file: 'лише magnet', torrserver_rejected: 'TorrServer не прийняв', torrserver_unavailable: 'TorrServer недоступний', write_failed: 'не вдалося записати', file_metadata_mismatch: 'файли не збігаються з .torrent', intake_superseded: 'перебито іншим додаванням', recovery_pending: 'чекає відновлення', ukr_external_only: 'бажана мова лише окремим аудіофайлом', ukr_not_delivered: 'ця роздача вже не дала бажаної мови', stale_release: 'той самий мертвий торент', same_torrent: 'знову той самий торент', missing_episodes: 'бракує серій старого', season_numbering: 'інша нумерація', playing: 'чекає: старе зараз дивляться' }
     };
+    // The rejections about the preferred audio language name it ("no English audio"); without a language set (an
+    // entry from before the change of the setting) they speak of the preferred language in general.
+    var T2J_LANG_REJECTIONS = {
+        en: {
+            no_preferred_audio: ['no {lang} audio', 'not in the preferred audio language'],
+            preferred_audio_external_only: ['{lang} only as a separate audio file', 'the preferred language only as a separate audio file'],
+            preferred_audio_not_delivered: ['this release did not deliver {lang} audio before', 'this release did not deliver the preferred language before']
+        },
+        uk: {
+            no_preferred_audio: ['немає озвучки мовою «{lang}»', 'немає озвучки бажаною мовою'],
+            preferred_audio_external_only: ['мова «{lang}» лише окремим аудіофайлом', 'бажана мова лише окремим аудіофайлом'],
+            preferred_audio_not_delivered: ['ця роздача вже не дала мову «{lang}»', 'ця роздача вже не дала бажаної мови']
+        }
+    };
+    function t2jPreferredLang() { return String(((window.t2jState && window.t2jState.config) || {}).PreferredAudioLanguage || '').toLowerCase(); }
     function rejectionWord(code) {
+        var langWords = (T2J_LANG_REJECTIONS[getLang()] || T2J_LANG_REJECTIONS.en)[code];
+        if (langWords) {
+            var pref = t2jPreferredLang();
+            var name = pref ? t2jLangName(pref) : '';
+            if (name && getLang() === 'uk') name = name.toLowerCase();
+            return name ? langWords[0].replace('{lang}', name) : langWords[1];
+        }
         var map = T2J_REJECTIONS[getLang()] || T2J_REJECTIONS.en;
         return map[code] || code || '';
     }
@@ -2376,7 +2455,7 @@
         });
         var labels = {
             cfgRequestsLimitInput: t.rqLimit, cfgRequestsDaysInput: t.rqDays, t2jRequestsFilter: t.rqFilterLabel,
-            cfgQualityUkrSelect: t.qUkr, cfgQualityResSelect: t.qRes, cfgQualityHdrSelect: t.qHdr,
+            cfgAudioLangSelect: t.qLang, cfgAudioModeSelect: t.qMode, cfgQualityResSelect: t.qRes, cfgQualityHdrSelect: t.qHdr,
             cfgQualityMinMovieInput: t.qMinMovie, cfgQualityMaxMovieInput: t.qMaxMovie, cfgQualityMaxEpisodeInput: t.qMaxEpisode,
             cfgPrewarmMbInput: t.qPrewarmMb, cfgTelegramTokenInput: t.tgToken, cfgTelegramChatInput: t.tgChat, cfgNotifyDiskInput: t.tgDisk
         };
@@ -2550,7 +2629,7 @@
     // The "check now" followers of the Library tab: stopped when the user leaves the tab (the button state is
     // read again from the server when the tab is shown next).
     function t2jClearStatusTimers() {
-        ['epCheckTimer', 'ukrCheckTimer', 'staleCheckTimer'].forEach(function (k) {
+        ['epCheckTimer', 'audioCheckTimer', 'staleCheckTimer'].forEach(function (k) {
             if (window.t2jState[k]) { clearInterval(window.t2jState[k]); window.t2jState[k] = null; }
         });
     }
@@ -2575,7 +2654,7 @@
                 .then(async function (res) { if (!res.ok) throw new Error(await readHttpError(res)); return res.json(); })
                 .catch(function (e) { return { error: e }; }),
             t2jOptionalJson('Plugins/Torr2Jelly/Engine/Status'),
-            t2jOptionalJson('Plugins/Torr2Jelly/UkrUpgrade'),
+            t2jOptionalJson('Plugins/Torr2Jelly/AudioUpgrade'),
             t2jOptionalJson('Plugins/Torr2Jelly/Stale')
         ]);
         if (seq !== window.t2jState.overviewSeq) return;
@@ -2585,7 +2664,7 @@
             return;
         }
         data.Engine = results[1];
-        data.Ukr = results[2];
+        data.Audio = results[2];
         data.Stale = results[3];
         window.t2jState.overviewData = data;
         t2jStatusMsg(page, '');
@@ -2593,7 +2672,7 @@
         t2jSetRequestsBadge(page, data.RequestsPending);
     }
 
-    // Library tab: what waits for a release (series, placeholder movies, Ukrainian audio). Only reads.
+    // Library tab: what waits for a release (series, placeholder movies, the preferred audio language). Only reads.
     async function t2jLibraryLoad(page) {
         page = page || getPage();
         if (!page) return;
@@ -2610,7 +2689,7 @@
             } catch (e) { }
         }
         t2jEpisodesLoad(page);
-        t2jUkrLoad(page);
+        t2jAudioLoad(page);
         t2jStaleBind(page);
         t2jStaleLoad(page).then(function (d) { window.t2jState.staleData = d; });
     }
@@ -2727,13 +2806,13 @@
             }
 
             var series = data.Series || {}, movies = data.Movies || {};
-            var ukrItems = data.Ukr && data.Ukr.enabled !== false ? (data.Ukr.items || data.Ukr.Items || []) : [];
-            var ukrWaiting = ukrItems.filter(function (x) { return x.State === 'waiting'; }).length;
-            var ukrAttention = ukrItems.filter(function (x) { return x.State === 'attention' || x.State === 'error'; }).length;
+            var audioItems = data.Audio && data.Audio.enabled !== false ? (data.Audio.items || data.Audio.Items || []) : [];
+            var audioWaiting = audioItems.filter(function (x) { return x.State === 'waiting'; }).length;
+            var audioAttention = audioItems.filter(function (x) { return x.State === 'attention' || x.State === 'error'; }).length;
             var backlog = [
                 [series.missing, t.seriesMissing, 'library'], [series.placeholder, t.seriesPlaceholder, 'library'], [(series.error || 0) + (series.no_id || 0) + (series.duplicate || 0), t.seriesError, 'library'],
                 [movies.waiting, t.moviesWaiting, 'library'], [(movies.error || 0) + (movies.no_id || 0), t.moviesError, 'library'],
-                [ukrWaiting, u.ukrWaiting, 'library'], [ukrAttention, u.ukrAttention, 'library'],
+                [audioWaiting, u.audioWaiting, 'library'], [audioAttention, u.audioAttention, 'library'],
                 [data.RequestsPending, t.requestsPending, 'requests'], [data.RequestsOpen, t.requestsOpen, 'requests']
             ];
             // Out-of-date releases: only those that wait for something ("suspect" and "watched" stay in the Library list).
@@ -2785,7 +2864,7 @@
         }
     }
 
-    // UKR upgrade and next-episode warm-up (newer servers): shown only when the server answers the route.
+    // Preferred-language versions and next-episode warm-up (newer servers): shown only when the server answers the route.
     async function t2jOptionalJson(path) {
         try {
             var res = await fetch(getApiUrl(path), { headers: getAuthHeaders() });
@@ -2793,32 +2872,33 @@
         } catch (e) { return null; }
     }
 
-    async function t2jUkrLoad(page) {
-        var section = page.querySelector('#t2jUkrSection');
-        var data = await t2jOptionalJson('Plugins/Torr2Jelly/UkrUpgrade');
+    async function t2jAudioLoad(page) {
+        var section = page.querySelector('#t2jAudioSection');
+        var data = await t2jOptionalJson('Plugins/Torr2Jelly/AudioUpgrade');
         if (!section) return data;
         section.classList.toggle('hidden', !data);
         if (!data) return null;
-        var t = p3Text(), list = page.querySelector('#t2jUkrList');
-        var button = page.querySelector('#t2jUkrCheckBtn');
+        var t = p3Text(), list = page.querySelector('#t2jAudioList');
+        var button = page.querySelector('#t2jAudioCheckBtn');
         if (button) button.disabled = !!data.running || data.enabled === false;
         var items = data.items || data.Items || [];
         if (!list) return data;
-        if (data.enabled === false) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.ukrOff) + '</div>'; return data; }
-        if (!items.length) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.ukrNone) + '</div>'; return data; }
+        var lang = data.language || data.Language || '';
+        if (data.enabled === false) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(lang ? t.audioOff : t.audioNoLang) + '</div>'; return data; }
+        if (!items.length) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(fmt(t.audioNone, { lang: getLang() === 'uk' ? t2jLangName(lang).toLowerCase() : t2jLangName(lang) })) + '</div>'; return data; }
         var tEp = t2jEpText();
         list.innerHTML = '<div class="t2j-table-wrap"><table class="t2j-table"><thead><tr>'
             + [tEp.movie + ' / ' + tEp.series, tEp.state, tEp.next].map(function (h) { return '<th>' + escapeHtml(h) + '</th>'; }).join('')
             + '</tr></thead><tbody>' + items.map(function (u) {
                 var name = (u.Name || '') + (u.Kind === 'season' && u.Season ? ' · S' + (u.Season < 10 ? '0' : '') + u.Season : '');
                 var link = u.ItemId ? '<a is="emby-linkbutton" class="button-link" href="#/details?id=' + encodeURIComponent(u.ItemId) + '">' + escapeHtml(name) + '</a>' : escapeHtml(name);
-                var detail = [u.Message, (u.Episodes || []).join(', '), (t.ukrEvidence && t.ukrEvidence[u.Evidence]) || ''].filter(Boolean).join(' · ');
-                // A version that turned out to have no Ukrainian track (attention), or an error: look for it again.
+                var detail = [u.Message, (u.Episodes || []).join(', '), (t.audioEvidence && t.audioEvidence[u.Evidence]) || ''].filter(Boolean).join(' · ');
+                // A version that turned out not to have the language (attention), or an error: look for it again.
                 var reset = u.ItemId && (u.State === 'attention' || u.State === 'error')
-                    ? '<div><button type="button" is="emby-button" class="button-flat" data-ukr-reset="' + escapeHtml(u.ItemId) + '"' + (u.Season ? ' data-season="' + escapeHtml(String(u.Season)) + '"' : '') + '><span>' + escapeHtml(t.ukrReset) + '</span></button></div>'
+                    ? '<div><button type="button" is="emby-button" class="button-flat" data-audio-reset="' + escapeHtml(u.ItemId) + '"' + (u.Season ? ' data-season="' + escapeHtml(String(u.Season)) + '"' : '') + '><span>' + escapeHtml(t.audioReset) + '</span></button></div>'
                     : '';
                 return '<tr><td data-label="' + escapeHtml(tEp.movie) + '">' + link + '</td>'
-                    + '<td data-label="' + escapeHtml(tEp.state) + '">' + escapeHtml((t.ukrStates && t.ukrStates[u.State]) || u.State || '')
+                    + '<td data-label="' + escapeHtml(tEp.state) + '">' + escapeHtml((t.audioStates && t.audioStates[u.State]) || u.State || '')
                     + (detail ? '<div class="fieldDescription">' + escapeHtml(detail) + '</div>' : '') + t2jWhyDetails(u) + reset + '</td>'
                     + '<td data-label="' + escapeHtml(tEp.next) + '" style="white-space:nowrap;">' + t2jEpDate(u.State === 'added' ? u.AddedUtc : u.NextCheckUtc) + '</td></tr>';
             }).join('') + '</tbody></table></div>';
@@ -2848,40 +2928,40 @@
     function t2jBindOptional(page) {
         if (page.dataset.t2jP3Bound) return;
         page.dataset.t2jP3Bound = '1';
-        var ukrBtn = page.querySelector('#t2jUkrCheckBtn');
-        if (ukrBtn) ukrBtn.addEventListener('click', async function () {
-            ukrBtn.disabled = true;
-            var note = page.querySelector('#t2jUkrNote');
+        var audioBtn = page.querySelector('#t2jAudioCheckBtn');
+        if (audioBtn) audioBtn.addEventListener('click', async function () {
+            audioBtn.disabled = true;
+            var note = page.querySelector('#t2jAudioNote');
             if (note) note.textContent = t2jEpText().running;
             try {
-                var res = await fetch(getApiUrl('Plugins/Torr2Jelly/UkrUpgrade/Check'), { method: 'POST', headers: getAuthHeaders() });
+                var res = await fetch(getApiUrl('Plugins/Torr2Jelly/AudioUpgrade/Check'), { method: 'POST', headers: getAuthHeaders() });
                 if (!res.ok && res.status !== 409) throw new Error(await readHttpError(res));
-            } catch (e) { showToast(t2jEpText().failed + e.message); ukrBtn.disabled = false; if (note) note.textContent = ''; return; }
+            } catch (e) { showToast(t2jEpText().failed + e.message); audioBtn.disabled = false; if (note) note.textContent = ''; return; }
             var polls = 0;
-            if (window.t2jState.ukrCheckTimer) clearInterval(window.t2jState.ukrCheckTimer);
-            window.t2jState.ukrCheckTimer = setInterval(async function () {
+            if (window.t2jState.audioCheckTimer) clearInterval(window.t2jState.audioCheckTimer);
+            window.t2jState.audioCheckTimer = setInterval(async function () {
                 if (document.hidden) return;
-                var data = await t2jUkrLoad(page);
+                var data = await t2jAudioLoad(page);
                 if (++polls > 150 || !data || !data.running) {
-                    clearInterval(window.t2jState.ukrCheckTimer);
-                    window.t2jState.ukrCheckTimer = null;
+                    clearInterval(window.t2jState.audioCheckTimer);
+                    window.t2jState.audioCheckTimer = null;
                     if (note) note.textContent = '';
                 }
             }, 4000);
         });
-        var ukrList = page.querySelector('#t2jUkrList');
-        if (ukrList) ukrList.addEventListener('click', async function (e) {
-            var btn = e.target.closest ? e.target.closest('[data-ukr-reset]') : null;
+        var audioList = page.querySelector('#t2jAudioList');
+        if (audioList) audioList.addEventListener('click', async function (e) {
+            var btn = e.target.closest ? e.target.closest('[data-audio-reset]') : null;
             if (!btn || btn.disabled) return;
             btn.disabled = true;
-            var url = 'Plugins/Torr2Jelly/UkrUpgrade/Reset?itemId=' + encodeURIComponent(btn.getAttribute('data-ukr-reset'));
+            var url = 'Plugins/Torr2Jelly/AudioUpgrade/Reset?itemId=' + encodeURIComponent(btn.getAttribute('data-audio-reset'));
             if (btn.getAttribute('data-season')) url += '&season=' + encodeURIComponent(btn.getAttribute('data-season'));
             try {
                 var res = await fetch(getApiUrl(url), { method: 'POST', headers: getAuthHeaders() });
                 var body = await res.json().catch(function () { return {}; });
                 if (!res.ok) throw new Error(body.error || body.Error || ('HTTP ' + res.status));
-                showToast(fmt(p3Text().ukrResetDone, { n: body.reset != null ? body.reset : (body.Reset || 0) }));
-                t2jUkrLoad(page);
+                showToast(fmt(p3Text().audioResetDone, { n: body.reset != null ? body.reset : (body.Reset || 0) }));
+                t2jAudioLoad(page);
             } catch (err) {
                 showToast(err.message);
                 btn.disabled = false;
@@ -3562,14 +3642,17 @@
         return '<div class="mediaInfoItem mediaInfoText' + (gold ? ' t2j-chip-gold' : '') + '">' + escapeHtml(text) + '</div>';
     }
 
-    // The labels the server parsed from a release name (UKR audio, resolution, HDR / DV, source), as chips.
+    // The labels the server parsed from a release name (audio languages, resolution, HDR / DV, source), as chips.
     function labelChipsHtml(item) {
         var l = item && (item.Labels || item.labels);
         if (!l) return '';
         function get(name) { var v = l[name]; return v === undefined ? l[name.charAt(0).toLowerCase() + name.slice(1)] : v; }
         var html = '';
-        if (get('Ukrainian')) html += chipHtml('UKR', true);
-        else if (get('UkrainianSubtitles')) html += chipHtml('UKR sub', false);
+        // Only the preferred audio language is named: its audio, or else its subtitles. Without one, no language chip.
+        var pref = t2jPreferredLang();
+        var lower = function (list) { return Array.isArray(list) ? list.map(function (c) { return String(c).toLowerCase(); }) : []; };
+        if (pref && lower(get('AudioLanguages')).indexOf(pref) >= 0) html += chipHtml(t2jLangLabel(pref), true);
+        else if (pref && lower(get('SubtitleLanguages')).indexOf(pref) >= 0) html += chipHtml(t2jLangLabel(pref) + ' sub', false);
         if (get('Resolution')) html += chipHtml(String(get('Resolution')), false);
         var hdr = get('Hdr');
         if (Array.isArray(hdr)) hdr.forEach(function (h) { if (h) html += chipHtml(String(h), false); });
@@ -4527,20 +4610,32 @@
             // Quality profile: only when this server version has it (the section stays hidden otherwise and its
             // fields are not sent).
             var quality = page.querySelector('#t2jQualitySettings');
-            var hasQuality = cfg.QualityUkrainianAudio !== undefined;
+            var hasQuality = cfg.QualityMaxResolution !== undefined;
             if (quality) quality.classList.toggle('hidden', !hasQuality);
             window.t2jState.hasQuality = hasQuality;
             if (hasQuality) {
                 var setVal = function (id, v) { var el = page.querySelector(id); if (el) el.value = v; };
                 var setChk = function (id, v) { var el = page.querySelector(id); if (el) el.checked = !!v; };
-                setVal('#cfgQualityUkrSelect', cfg.QualityUkrainianAudio || 'preferred');
+                // The preferred audio language: a stored code the select does not offer is added so it is kept.
+                var langSel = page.querySelector('#cfgAudioLangSelect');
+                var langCode = String(cfg.PreferredAudioLanguage || '').toLowerCase();
+                if (langSel && langCode && !Array.prototype.some.call(langSel.options, function (o) { return o.value === langCode; })) {
+                    var extra = document.createElement('option');
+                    extra.value = langCode;
+                    extra.setAttribute('data-t2j-lang', langCode);
+                    extra.textContent = t2jLangName(langCode);
+                    langSel.appendChild(extra);
+                }
+                setVal('#cfgAudioLangSelect', langCode);
+                setVal('#cfgAudioModeSelect', cfg.PreferredAudioMode === 'required' ? 'required' : 'preferred');
                 setVal('#cfgQualityResSelect', String(cfg.QualityMaxResolution || 0));
                 setVal('#cfgQualityHdrSelect', cfg.QualityHdrPreference || 'any');
                 setChk('#cfgQualityDvCheck', cfg.QualityRejectDolbyVisionWithoutHdr === true);
                 setVal('#cfgQualityMinMovieInput', cfg.QualityMinMovieSizeMb || 0);
                 setVal('#cfgQualityMaxMovieInput', cfg.QualityMaxMovieSizeMb || 0);
                 setVal('#cfgQualityMaxEpisodeInput', cfg.QualityMaxEpisodeSizeMb || 0);
-                setChk('#cfgUkrUpgradeCheck', cfg.UkrUpgradeEnabled !== false);
+                setChk('#cfgAudioUpgradeCheck', cfg.AudioUpgradeEnabled !== false);
+                t2jAudioLangUi(page);
                 setChk('#cfgPrewarmCheck', cfg.PrewarmNextEpisodeEnabled !== false);
                 setVal('#cfgPrewarmMbInput', cfg.PrewarmMegabytes || 64);
             }
@@ -4557,7 +4652,7 @@
                 setSecretField(page.querySelector('#cfgTelegramChatInput'), cfg.HasTelegramChatId || !!cfg.TelegramChatId);
                 setTg('#cfgNotifyEpisodesCheck', cfg.NotifyNewEpisodes !== false);
                 setTg('#cfgNotifyPlaceholdersCheck', cfg.NotifyPlaceholderFilled !== false);
-                setTg('#cfgNotifyUkrCheck', cfg.NotifyUkrUpgrade !== false);
+                setTg('#cfgNotifyAudioCheck', cfg.NotifyAudioUpgrade !== false);
                 setTg('#cfgNotifyRequestsCheck', cfg.NotifyRequests !== false);
                 setTg('#cfgNotifyFailuresCheck', cfg.NotifyFailures !== false);
                 var disk = page.querySelector('#cfgNotifyDiskInput');
@@ -4754,14 +4849,19 @@
         putInt('RequestsPerUserLimit', page.querySelector('#cfgRequestsLimitInput'));
         putInt('RequestsPerUserDays', page.querySelector('#cfgRequestsDaysInput'));
         if (window.t2jState.hasQuality) {
-            putStr('QualityUkrainianAudio', page.querySelector('#cfgQualityUkrSelect'));
+            putStr('PreferredAudioLanguage', page.querySelector('#cfgAudioLangSelect'));
+            // The mode and the "add a version" switch mean something only with a language: without one they are
+            // hidden and not sent, so what is stored stays as it is.
+            var audioLangSel = page.querySelector('#cfgAudioLangSelect');
+            var hasAudioLang = !!(audioLangSel && audioLangSel.value);
+            if (hasAudioLang) putStr('PreferredAudioMode', page.querySelector('#cfgAudioModeSelect'));
             putInt('QualityMaxResolution', page.querySelector('#cfgQualityResSelect'));
             putStr('QualityHdrPreference', page.querySelector('#cfgQualityHdrSelect'));
             putBool('QualityRejectDolbyVisionWithoutHdr', page.querySelector('#cfgQualityDvCheck'));
             putInt('QualityMinMovieSizeMb', page.querySelector('#cfgQualityMinMovieInput'));
             putInt('QualityMaxMovieSizeMb', page.querySelector('#cfgQualityMaxMovieInput'));
             putInt('QualityMaxEpisodeSizeMb', page.querySelector('#cfgQualityMaxEpisodeInput'));
-            putBool('UkrUpgradeEnabled', page.querySelector('#cfgUkrUpgradeCheck'));
+            if (hasAudioLang) putBool('AudioUpgradeEnabled', page.querySelector('#cfgAudioUpgradeCheck'));
             putBool('PrewarmNextEpisodeEnabled', page.querySelector('#cfgPrewarmCheck'));
             putInt('PrewarmMegabytes', page.querySelector('#cfgPrewarmMbInput'));
         }
@@ -4771,7 +4871,7 @@
             putSecret('TelegramChatId', page.querySelector('#cfgTelegramChatInput'));
             putBool('NotifyNewEpisodes', page.querySelector('#cfgNotifyEpisodesCheck'));
             putBool('NotifyPlaceholderFilled', page.querySelector('#cfgNotifyPlaceholdersCheck'));
-            putBool('NotifyUkrUpgrade', page.querySelector('#cfgNotifyUkrCheck'));
+            putBool('NotifyAudioUpgrade', page.querySelector('#cfgNotifyAudioCheck'));
             putBool('NotifyRequests', page.querySelector('#cfgNotifyRequestsCheck'));
             putBool('NotifyFailures', page.querySelector('#cfgNotifyFailuresCheck'));
             putInt('NotifyLowDiskSpaceGb', page.querySelector('#cfgNotifyDiskInput'));
@@ -5830,6 +5930,7 @@
         on(q('#cfgLanguageSelect'), 'change', function () { setLang(this.value); });
         on(q('#cfgUseDiskCacheCheck'), 'change', function () { window.t2jToggleDiskCacheUI(this.checked); });
         on(q('#cfgManageTorrServerCheck'), 'change', function () { t2jToggleManagedUi(view); });
+        on(q('#cfgAudioLangSelect'), 'change', function () { t2jAudioLangUi(view); });
         on(q('#cfgCacheSizeInput'), 'input', function () { window.t2jUpdateCacheHuman(this.value); });
         on(q('#cfgPreloadCacheInput'), 'input', function () { window.t2jUpdatePreloadHuman(this.value); });
         on(q('#cfgReaderReadAHeadInput'), 'input', function () { window.t2jUpdateReaderHuman(this.value); });

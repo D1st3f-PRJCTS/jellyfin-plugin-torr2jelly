@@ -661,15 +661,24 @@
         return isFreeleech(item) ? chipHtml(i18n.freeleechBadge, true) : '';
     }
 
-    // The labels the server parsed from the release (Labels: Ukrainian audio, resolution, HDR / DV, source), as
+    // Short labels of the audio languages the server recognises (ISO 639-1 → as the server writes them).
+    var LANG_LABELS = { uk: 'UKR', en: 'ENG', pl: 'POL', de: 'GER', fr: 'FRE', es: 'SPA', it: 'ITA', ja: 'JPN', ko: 'KOR', zh: 'CHI', cs: 'CZE', pt: 'POR', tr: 'TUR', ru: 'RUS' };
+    function langLabel(code) { var c = String(code || '').toLowerCase(); return LANG_LABELS[c] || c.toUpperCase(); }
+    // The preferred audio language as the last Capabilities answer gave it ("" until known or when not set).
+    function preferredLang() { return (_caps && _caps.lang) || ''; }
+
+    // The labels the server parsed from the release (Labels: audio languages, resolution, HDR / DV, source), as
     // chips in a fixed order. Nothing when the server sent none.
     function labelChipsHtml(item) {
         var l = item && (item.Labels || item.labels);
         if (!l) return '';
         function get(name) { var v = l[name]; return v === undefined ? l[name.charAt(0).toLowerCase() + name.slice(1)] : v; }
         var html = '';
-        if (get('Ukrainian')) html += chipHtml('UKR', true);
-        else if (get('UkrainianSubtitles')) html += chipHtml('UKR sub', false);
+        // Only the preferred audio language is named: its audio, or else its subtitles. Without one, no language chip.
+        var pref = preferredLang();
+        var audio = get('AudioLanguages'), subs = get('SubtitleLanguages');
+        if (pref && Array.isArray(audio) && audio.map(String).map(function (c) { return c.toLowerCase(); }).indexOf(pref) >= 0) html += chipHtml(langLabel(pref), true);
+        else if (pref && Array.isArray(subs) && subs.map(String).map(function (c) { return c.toLowerCase(); }).indexOf(pref) >= 0) html += chipHtml(langLabel(pref) + ' sub', false);
         if (get('Resolution')) html += chipHtml(String(get('Resolution')), false);
         var hdr = get('Hdr');
         if (Array.isArray(hdr)) {
@@ -797,7 +806,12 @@
         var entry = { user: uid, at: now, promise: null };
         entry.promise = fetch(getApiUrl('Plugins/Torr2Jelly/Capabilities'), { headers: getAuthHeaders() })
             .then(function (r) { return r.ok ? r.json() : null; })
-            .then(function (c) { return { canSearch: capValue(c, 'CanSearch'), canAdd: capValue(c, 'CanAdd') }; })
+            .then(function (c) {
+                // The preferred audio language (ISO 639-1, "" when not set): the only language a release chip names.
+                var lang = c ? (c.PreferredAudioLanguage !== undefined ? c.PreferredAudioLanguage : c.preferredAudioLanguage) : '';
+                entry.lang = String(lang || '').toLowerCase();
+                return { canSearch: capValue(c, 'CanSearch'), canAdd: capValue(c, 'CanAdd'), lang: entry.lang };
+            })
             .catch(function () { if (_caps === entry) _caps = null; return { canSearch: true, canAdd: true }; });
         _caps = entry;
         return entry.promise;
@@ -2675,6 +2689,7 @@
         user: getCurrentUserIdSafe, toast: showToast, setAct: setActState, formatSize: formatSize, pickLink: pickLink,
         // true / false / null (still resolving): out-of-date releases on the item page are for administrators only.
         isAdmin: getIsAdminCached,
+        preferredLang: preferredLang,
         actionButton: actionButtonHtml,
         releaseRow: function (item, idx, actionsHtml, extraChipsHtml, leadIcon, extraBodyHtml) {
             return releaseRowHtml(item, idx, getI18n(), actionsHtml, extraChipsHtml, leadIcon, extraBodyHtml);
@@ -2703,6 +2718,8 @@
     }) : null; } catch (error) { console.warn('[Torr2Jelly] Requests initialization failed', error); }
 
     function checkAllPages() {
+        // Knows the preferred audio language before any release chip is drawn (cached; one request per 5 minutes).
+        if (getCurrentUserIdSafe()) { try { getCaps(); } catch (e) { } }
         if (disposed) return;
         if (discovery) {
             try { discovery.check(); } catch (error) { console.warn('[Torr2Jelly] Discovery update failed', error); }

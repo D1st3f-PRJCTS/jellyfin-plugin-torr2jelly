@@ -73,7 +73,8 @@ public sealed class ReleaseOrigins
 
     private static readonly HashSet<string> SecretParams = new(StringComparer.OrdinalIgnoreCase)
     {
-        "apikey", "jackett_apikey", "api_key", "passkey", "torrent_pass", "rsskey", "token", "key", "auth", "authkey", "sid", "secret", "uid", "pid"
+        "apikey", "jackett_apikey", "api_key", "api_token", "apitoken", "access_token", "auth_token", "passkey", "torrent_pass", "rsskey",
+        "token", "key", "auth", "authkey", "sid", "secret", "uid", "pid"
     };
 
     private static readonly HashSet<string> IdParams = new(StringComparer.OrdinalIgnoreCase)
@@ -121,8 +122,10 @@ public sealed class ReleaseOrigins
     }
 
     /// <summary>
-    /// The key of a release page: host and topic number ("toloka.to/t702288", "mazepa.to/t104652", "utp.to/torrents/42115").
-    /// The same page gives the same key whatever its title or link style; null when the link names no page of its own.
+    /// The key of a release page: its host and its number, nothing else ("toloka.to/702288", "mazepa.to/104652",
+    /// "utp.to/42115"). The same page gives the same key whatever its title or link style; null when the link carries no
+    /// number. The number is, in this order: a forum topic parameter (<c>t=</c>), a topic number at the end of the path
+    /// ("…-t=104652.html", "/t702288"), an id parameter, the last path segment that is a number, the last group of digits.
     /// </summary>
     public static string? TopicKey(string? detailsUrl)
     {
@@ -143,30 +146,38 @@ public sealed class ReleaseOrigins
             .Select(kv => (Name: Uri.UnescapeDataString(kv[0]).ToLowerInvariant(), Value: kv.Length > 1 ? Uri.UnescapeDataString(kv[1]) : string.Empty))
             .ToList();
 
-        // A forum topic: by its number, however the link spells it.
-        var topic = parameters.FirstOrDefault(p => p.Name is "t" or "topic" && IsNumber(p.Value)).Value;
-        if (string.IsNullOrEmpty(topic))
+        var path = uri.AbsolutePath;
+        var number = parameters.FirstOrDefault(p => p.Name is "t" or "topic" && IsNumber(p.Value)).Value;
+        if (string.IsNullOrEmpty(number) && PathTopic.Match(path) is { Success: true } topic)
         {
-            var match = PathTopic.Match(uri.AbsolutePath);
-            topic = match.Success ? match.Groups[1].Value : null;
+            number = topic.Groups[1].Value;
         }
 
-        if (!string.IsNullOrEmpty(topic))
+        if (string.IsNullOrEmpty(number))
         {
-            return host + "/t" + topic.TrimStart('0');
+            number = parameters.Where(p => IdParams.Contains(p.Name) && IsNumber(p.Value)).OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => p.Value).FirstOrDefault();
         }
 
-        var path = uri.AbsolutePath.TrimEnd('/');
-        var ids = parameters.Where(p => IdParams.Contains(p.Name) && p.Value.Length > 0).OrderBy(p => p.Name, StringComparer.Ordinal).Select(p => p.Name + "=" + p.Value).ToList();
+        if (string.IsNullOrEmpty(number))
+        {
+            number = path.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault(IsNumber);
+        }
 
-        // A page of its own has something that tells it apart: a number in the path or an id parameter.
-        if (ids.Count == 0 && !path.Any(char.IsDigit))
+        if (string.IsNullOrEmpty(number) && LastDigits.Matches(path) is { Count: > 0 } digits)
+        {
+            number = digits[^1].Value;
+        }
+
+        if (string.IsNullOrEmpty(number))
         {
             return null;
         }
 
-        return host + path + (ids.Count > 0 ? "?" + string.Join("&", ids) : string.Empty);
+        var trimmed = number.TrimStart('0');
+        return host + "/" + (trimmed.Length > 0 ? trimmed : "0");
     }
+
+    private static readonly Regex LastDigits = new(@"\d{1,12}", RegexOptions.CultureInvariant);
 
     /// <summary>The page key of a search result: its details link, else its id when that is a lasting link to the release.</summary>
     public static string? TopicKeyOf(TorrentSearchResult release)

@@ -39,7 +39,7 @@ public sealed class StaleEntryDto
     /// <summary>known | unknown (searched, not recognised) | pending (not searched yet).</summary>
     public string Origin { get; set; } = "pending";
 
-    /// <summary>The release's tracker pages ("Toloka.to: toloka.to/t702288").</summary>
+    /// <summary>The release's tracker pages ("Toloka.to: toloka.to/702288").</summary>
     public List<string> Topics { get; set; } = new();
 
     public int BootstrapTries { get; set; }

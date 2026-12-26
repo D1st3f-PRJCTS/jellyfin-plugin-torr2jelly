@@ -128,12 +128,20 @@ public static class StaleSignals
             if (those.Count > 0)
             {
                 var worst = those.OrderByDescending(x => x.Tracker.Fails).First().Tracker;
-                return new TrackerSummary(verdict, Math.Max(1, worst.Fails), Truncate(worst.Error, 200), at, false);
+                return new TrackerSummary(verdict, Math.Max(1, worst.Fails), Mask(worst.Error), at, false);
             }
         }
 
-        return new TrackerSummary(null, 0, Truncate(answered.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.Error))?.Error, 200), at, false);
+        return new TrackerSummary(null, 0, Mask(answered.FirstOrDefault(t => !string.IsNullOrWhiteSpace(t.Error))?.Error), at, false);
     }
+
+    // Long runs of letters and digits in a tracker's answer: an info-hash, a passkey, a token. Never kept.
+    private static readonly System.Text.RegularExpressions.Regex LongToken =
+        new(@"[A-Za-z0-9+/=_%\-]{20,}", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>A tracker's answer as it may be kept and shown: long tokens masked, at most 200 characters.</summary>
+    internal static string? Mask(string? error) =>
+        string.IsNullOrEmpty(error) ? error : Truncate(LongToken.Replace(error, "…"), 200);
 
     // ------------------------------------------------------------------------------------------------------------
     // Searches

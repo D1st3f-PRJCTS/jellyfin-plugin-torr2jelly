@@ -167,6 +167,7 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
 - `POST /t2j/import/torrserver` — multipart, поле `db` (копія config.db), або `{"path": "/abs/config.db"}`. Відповідь `{"imported","updated","skipped","errors"}`. `data` переноситься дослівно.
 - `POST /t2j/import/torrserver-cache` — `{"path": "/abs/<TorrentsSavePath>", "hashes": [...]}`, `hashes` необов'язковий. Фоново копіює шматки з кешу TorrServer (`<hash>/<index>`) для торентів, відомих двигуну разом з info. Беруться лише файли повної довжини з правильним SHA-1, свіжіші за mtime першими, поки є місце в бюджеті й над нижньою межею вільного місця. Джерело лише читається.
 - `GET /t2j/import/status` — `{"state": "idle|running|done|failed", "torrents_done", "torrents_total", "pieces_ok", "pieces_bad", "pieces_skipped", "bytes_imported", "stopped_by", "error"}`.
+- `GET /t2j/trackers/private-hosts` — підказка для `network.private_tracker_hosts`: зареєстровані домени (eTLD+1) першого рівня трекерів приватних торентів у базі. Відповідь: `{"hosts":[{"host":"example.org","torrents":12,"trackers":["bt.example.org"]}],"private_torrents":12,"torrents_without_trackers":0}`, за `torrents` спаданням. Лише імена хостів (IP і однослівні імена — як є), нічого не будить. Вимагає токена (без токена — лише з loopback).
 - `POST /t2j/shutdown`.
 - `GET /t2j/debug/client` — текстовий стан клієнта anacrolix (трекери, піри).
 

@@ -124,6 +124,11 @@ func (s *Server) RegisterManage(m *Manage) {
 	s.mux.HandleFunc("GET /t2j/import/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.e.CacheImportStatus())
 	})
+	// A suggestion for network.private_tracker_hosts: registered domains of the private torrents'
+	// trackers, host names only.
+	s.mux.HandleFunc("GET /t2j/trackers/private-hosts", admin(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.e.PrivateTrackerHosts())
+	}))
 	s.mux.HandleFunc("GET /t2j/config", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.e.ConfigView())
 	})

@@ -9,6 +9,11 @@
 #   port there are no incoming peer connections, outgoing ones work. Do not set T2J_PORT_FILE here.
 # - Its own data and cache directories: never share TorrServer's cache directory.
 # - user: a uid that owns ./t2j-stream/data and ./t2j-stream/cache on the host.
+# - API token (required: the engine listens beyond loopback and exits without one). Before the
+#   first start:  openssl rand -hex 32 > ./t2j-stream/data/api-token && chmod 600 ./t2j-stream/data/api-token
+#   Mutating calls then need "Authorization: Bearer $(cat ./t2j-stream/data/api-token)"; streams
+#   (/stream?link=<hash>&index=N&play) and reads stay open.
+# - Do not import TorrServer's database for the shadow run; test with public torrents.
 services:
   t2j-stream:
     build:
@@ -28,6 +33,7 @@ services:
       T2J_MIN_FREE: "100G"
       T2J_UPLOAD_LIMIT: "5M"
       T2J_LOG_FORMAT: "json"
+      T2J_API_TOKEN_FILE: "/data/api-token"
       # T2J_SEED_TIME: "168h"
       # T2J_USER_AGENT / T2J_PEER_ID_PREFIX: identity, see README
     volumes:

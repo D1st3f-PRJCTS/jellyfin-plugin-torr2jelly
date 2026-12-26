@@ -22,9 +22,12 @@ COPY --from=build /out/t2j-stream /t2j-stream
 COPY --from=build --chown=65532:65532 /out/data /data
 COPY --from=build --chown=65532:65532 /out/cache /cache
 USER 65532:65532
+# Listening beyond loopback needs an API token: create /data/api-token (e.g. openssl rand -hex 32)
+# before the first start, or point T2J_API_TOKEN_FILE elsewhere. Without it the engine exits (2).
 ENV T2J_HTTP_ADDR=:8090 \
     T2J_DATA_DIR=/data \
-    T2J_CACHE_DIR=/cache
+    T2J_CACHE_DIR=/cache \
+    T2J_API_TOKEN_FILE=/data/api-token
 VOLUME ["/data", "/cache"]
 EXPOSE 8090
 ENTRYPOINT ["/t2j-stream"]

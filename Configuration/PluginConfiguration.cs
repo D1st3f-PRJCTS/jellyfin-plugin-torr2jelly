@@ -93,6 +93,12 @@ public class PluginConfiguration : BasePluginConfiguration
     public List<TrackerRule> TrackerRules { get; set; } = new();
     public string DefaultLanguage { get; set; } = "uk"; // "uk" (default) or "en"
 
+    /// <summary>Users who are not administrators may search the trackers (GET Search). Off: 403, and the page hides it.</summary>
+    public bool AllowNonAdminSearch { get; set; } = false;
+
+    /// <summary>Users who are not administrators may add releases (POST Torrents). Off: 403.</summary>
+    public bool AllowNonAdminAdd { get; set; } = false;
+
     // Library & Storage
     public string MediaRootPath { get; set; } = "/media";
     public bool AutoSyncTorrents { get; set; } = true;

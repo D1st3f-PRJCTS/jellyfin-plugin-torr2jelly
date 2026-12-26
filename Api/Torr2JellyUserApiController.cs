@@ -92,8 +92,26 @@ public class Torr2JellyUserApiController : ControllerBase
         return false;
     }
 
+    /// <summary>What the calling user may do: the search page hides tracker search and Add buttons accordingly.</summary>
+    [HttpGet("Capabilities")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult GetCapabilities()
+    {
+        var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+        var isAdmin = IsAdministrator;
+        return Ok(new
+        {
+            IsAdmin = isAdmin,
+            CanSearch = isAdmin || config.AllowNonAdminSearch,
+            CanAdd = isAdmin || config.AllowNonAdminAdd
+        });
+    }
+
+    private string CallerId => User.FindFirst("Jellyfin-UserId")?.Value ?? User.Identity?.Name ?? "unknown";
+
     [HttpGet("Search")]
     [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     public async Task<ActionResult<List<TorrentSearchResult>>> Search(
         [FromQuery] string? query = null,
         [FromQuery] string? category = null,
@@ -101,6 +119,13 @@ public class Torr2JellyUserApiController : ControllerBase
         [FromQuery] bool? onlyTags = null,
         CancellationToken cancellationToken = default)
     {
+        var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+        var isAdmin = IsAdministrator;
+        if (!isAdmin && !config.AllowNonAdminSearch)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Searching the trackers is only available to administrators." });
+        }
+
         if (string.IsNullOrWhiteSpace(query))
         {
             return Ok(new List<TorrentSearchResult>());
@@ -113,7 +138,13 @@ public class Torr2JellyUserApiController : ControllerBase
         }
 
         // onlyGold / onlyTags are obsolete and ignored: the FreeleechOnly setting decides what is returned.
-        var results = await _searchService.SearchAsync(query, category, null, isUserAdmin: IsAdministrator, cancellationToken);
+        var results = await _searchService.SearchAsync(query, category, null, isUserAdmin: isAdmin, cancellationToken);
+        if (!isAdmin)
+        {
+            // Release links can carry a tracker passkey: other users only get opaque ids (see UserResultLinks).
+            results = results.Select(UserResultLinks.Redact).ToList();
+        }
+
         return Ok(results);
     }
 
@@ -170,6 +201,7 @@ public class Torr2JellyUserApiController : ControllerBase
     [HttpPost("Torrents")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     [ProducesResponseType(StatusCodes.Status502BadGateway)]
     public async Task<ActionResult<StrmSyncResult>> AddTorrent(
@@ -178,6 +210,26 @@ public class Torr2JellyUserApiController : ControllerBase
     {
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         var isAdmin = IsAdministrator;
+        if (!isAdmin && !config.AllowNonAdminAdd)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Adding releases is only available to administrators." });
+        }
+
+        if (UserResultLinks.IsOpaque(req.Link))
+        {
+            var real = UserResultLinks.Resolve(req.Link);
+            if (real == null)
+            {
+                return BadRequest(new { error = "This search result has expired; search again." });
+            }
+
+            req.Link = real;
+        }
+
+        if (!isAdmin)
+        {
+            _logger.LogInformation("User {UserId} adds a release to category {Category}", CallerId, req.Category);
+        }
 
         // The server fetches http(s) links itself (to follow redirects to magnet links), so a regular user may only
         // hand it links of the configured indexers; magnet links and bare hashes involve no request.

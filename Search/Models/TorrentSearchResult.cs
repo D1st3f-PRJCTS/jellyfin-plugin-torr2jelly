@@ -43,6 +43,9 @@ public class TorrentSearchResult
 
     private static readonly string[] SizeSuffixes = { "B", "KB", "MB", "GB", "TB", "PB", "EB" };
 
+    /// <summary>A shallow copy (lists shared): lets a result be redacted for one caller without touching cached results.</summary>
+    public TorrentSearchResult ShallowCopy() => (TorrentSearchResult)MemberwiseClone();
+
     public static string FormatBytes(long bytes)
     {
         if (bytes < 0)

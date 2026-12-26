@@ -740,10 +740,44 @@
         removeResultsContainer();
     }
 
+    // Tracker search runs from 3 characters, after a 1 s pause in typing or at once on Enter: every search goes to
+    // the private trackers.
+    var SEARCH_MIN_CHARS = 3;
+    var SEARCH_DEBOUNCE_MS = 1000;
+
+    // What the server lets this user do (tracker search, Add). Cached for a few minutes per user; when the answer
+    // cannot be read the server's own 403 still applies.
+    var _caps = null;
+    function capValue(c, name) {
+        if (!c) return true;
+        var v = c[name];
+        if (v === undefined) v = c[name.charAt(0).toLowerCase() + name.slice(1)];
+        return v !== false;
+    }
+    function getCaps() {
+        var uid = getCurrentUserIdSafe();
+        var now = Date.now();
+        if (_caps && _caps.user === uid && now - _caps.at < 5 * 60 * 1000) return _caps.promise;
+        var entry = { user: uid, at: now, promise: null };
+        entry.promise = fetch(getApiUrl('Plugins/Torr2Jelly/Capabilities'), { headers: getAuthHeaders() })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (c) { return { canSearch: capValue(c, 'CanSearch'), canAdd: capValue(c, 'CanAdd') }; })
+            .catch(function () { if (_caps === entry) _caps = null; return { canSearch: true, canAdd: true }; });
+        _caps = entry;
+        return entry.promise;
+    }
+
     async function performSearch(query) {
         query = (query || '').trim();
-        if (query.length < 2) {
+        if (query.length < SEARCH_MIN_CHARS) {
             cancelPendingSearch();
+            removeResultsContainer();
+            return;
+        }
+
+        var caps = await getCaps();
+        if (!caps.canSearch) {
+            // Not allowed for this user: no tracker search and nothing shown.
             removeResultsContainer();
             return;
         }
@@ -971,9 +1005,12 @@
             + '<select is="emby-select" id="t2j-cat-select" class="emby-select-withcolor" label="' + escapeHtml(i18n.addTo) + '" aria-label="' + escapeHtml(i18n.addTo) + '">'
             + catOptionsHtml + '</select></div>';
 
+        var canAdd = (await getCaps()).canAdd;
+        if (requestId !== searchRequestId) return;
+        if (!canAdd) toolsHtml = '';
         var rowsHtml = '';
         for (var i = 0; i < visibleCount; i++) {
-            rowsHtml += releaseRowHtml(list[i], i, i18n, actionButtonHtml('add', i, 'add', i18n.addBtn), '');
+            rowsHtml += releaseRowHtml(list[i], i, i18n, canAdd ? actionButtonHtml('add', i, 'add', i18n.addBtn) : '', '');
         }
 
         var bodyHtml = '<div class="padded-left padded-right">';
@@ -1364,7 +1401,7 @@
                 var val = (searchInput.value || '').trim();
                 if (val === currentQuery) return;
                 currentQuery = val;
-                if (val.length < 2) {
+                if (val.length < SEARCH_MIN_CHARS) {
                     // Box cleared (or too short): stop the running search and drop its results.
                     cancelPendingSearch();
                     removeResultsContainer();
@@ -1373,7 +1410,16 @@
                 clearTimeout(debounceTimer);
                 debounceTimer = setTimeout(function () {
                     performSearch(currentQuery);
-                }, 450);
+                }, SEARCH_DEBOUNCE_MS);
+            });
+            searchInput.addEventListener('keydown', function (e) {
+                if (disposed || (e.key !== 'Enter' && e.keyCode !== 13)) return;
+                var val = (searchInput.value || '').trim();
+                if (val.length < SEARCH_MIN_CHARS) return;
+                searchInput._t2jTyped = true;
+                currentQuery = val;
+                clearTimeout(debounceTimer);
+                performSearch(val);
             });
         }
 
@@ -1389,7 +1435,7 @@
         var effectiveQuery = rawEffective.trim();
 
         if (effectiveQuery !== currentQuery) {
-            if (effectiveQuery.length < 2) {
+            if (effectiveQuery.length < SEARCH_MIN_CHARS) {
                 // Cleared programmatically (no input event fired)
                 cancelPendingSearch();
                 currentQuery = effectiveQuery;
@@ -1399,7 +1445,7 @@
                 clearTimeout(debounceTimer);
                 debounceTimer = setTimeout(function () {
                     performSearch(currentQuery);
-                }, 450);
+                }, SEARCH_DEBOUNCE_MS);
             }
         }
     }

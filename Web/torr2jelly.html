@@ -345,6 +345,10 @@
                 <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgFreeleechOnlyCheck" checked><span id="lblCfgFreeleechOnly">Show only freeleech torrents</span></label>
                 <div class="fieldDescription checkboxFieldDescription" id="lblCfgFreeleechOnlySub">Hides every torrent that counts against your download statistics on the tracker. Turn it off to see all releases; freeleech ones are marked.</div>
 
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgAllowNonAdminSearchCheck"><span id="lblCfgAllowNonAdminSearch">Non-admins can search releases</span></label>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgAllowNonAdminAddCheck"><span id="lblCfgAllowNonAdminAdd">Non-admins can add releases</span></label>
+                <div class="fieldDescription checkboxFieldDescription" id="lblCfgAllowNonAdminSub">Off by default. Every search asks your private trackers, and every add fills the shared library. Other users never see the release links themselves.</div>
+
                 <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgAutoPickTitleCheck"><span data-t2j-ep="titleMatch">"Trending now": allow releases without ids when title and year match exactly</span></label>
                 <div class="fieldDescription checkboxFieldDescription" data-t2j-ep="titleMatchSub">Toloka and Mazepa file no IMDb/TMDb ids, so by default only UTOPIA releases are picked automatically.</div>
 
@@ -595,6 +599,9 @@
             btnRestartTorrServer: 'Test Connection / Sync Cache',
             restarting: 'Restarting...',
             lblCfgFreeleechOnly: 'Show only freeleech torrents',
+            lblCfgAllowNonAdminSearch: 'Non-admins can search releases',
+            lblCfgAllowNonAdminAdd: 'Non-admins can add releases',
+            lblCfgAllowNonAdminSub: 'Off by default. Every search asks your private trackers, and every add fills the shared library. Other users never see the release links themselves.',
             lblCfgFreeleechOnlySub: 'Hides every torrent that counts against your download statistics on the tracker. Turn it off to see all releases; freeleech ones are marked.',
             lblCfgTrackersDesc: 'Enable or disable individual trackers for search.',
             btnTestTorrServer: 'Test TorrServer',
@@ -830,6 +837,9 @@
             btnRestartTorrServer: 'Перевірити зв\'язок / Синхронізувати кеш',
             restarting: 'Перезапуск...',
             lblCfgFreeleechOnly: 'Показувати лише freeleech-торенти',
+            lblCfgAllowNonAdminSearch: 'Не-адміни можуть шукати роздачі',
+            lblCfgAllowNonAdminAdd: 'Не-адміни можуть додавати роздачі',
+            lblCfgAllowNonAdminSub: 'За замовчуванням вимкнено. Кожен пошук звертається до ваших приватних трекерів, кожне додавання наповнює спільну медіатеку. Інші користувачі не бачать самих посилань на роздачі.',
             lblCfgFreeleechOnlySub: 'Приховує всі торенти, що враховуються в статистиці завантажень на трекері. Вимкніть, щоб бачити всі роздачі; freeleech-роздачі буде позначено.',
             lblCfgTrackersDesc: 'Увімкнення або вимкнення окремих трекерів для пошуку.',
             btnTestTorrServer: 'Перевірити зв\'язок з TorrServer',
@@ -1220,6 +1230,9 @@
             lblCfgManageTorrServer: t.lblCfgManageTorrServer,
             lblCfgManageTorrServerSub: t.lblCfgManageTorrServerSub,
             lblCfgCacheSizeSub: t.lblCfgCacheSizeSub,
+            lblCfgAllowNonAdminSearch: t.lblCfgAllowNonAdminSearch,
+            lblCfgAllowNonAdminAdd: t.lblCfgAllowNonAdminAdd,
+            lblCfgAllowNonAdminSub: t.lblCfgAllowNonAdminSub,
             lblCfgDisableDht: t.lblCfgDisableDht,
             lblCfgDisablePex: t.lblCfgDisablePex,
             lblCfgDhtPexSub: t.lblCfgDhtPexSub,
@@ -2831,6 +2844,10 @@
             // On unless the stored configuration explicitly turned it off (a missing value means the default, on).
             var cfgFreeleechOnlyCheck = page.querySelector('#cfgFreeleechOnlyCheck');
             if (cfgFreeleechOnlyCheck) cfgFreeleechOnlyCheck.checked = cfg.FreeleechOnly !== false;
+            var cfgAllowNonAdminSearchCheck = page.querySelector('#cfgAllowNonAdminSearchCheck');
+            if (cfgAllowNonAdminSearchCheck) cfgAllowNonAdminSearchCheck.checked = cfg.AllowNonAdminSearch === true;
+            var cfgAllowNonAdminAddCheck = page.querySelector('#cfgAllowNonAdminAddCheck');
+            if (cfgAllowNonAdminAddCheck) cfgAllowNonAdminAddCheck.checked = cfg.AllowNonAdminAdd === true;
 
             // The TMDb key is only sent on save when the user changed it.
             var cfgTmdbKeyInput = page.querySelector('#cfgTmdbKeyInput');
@@ -2976,6 +2993,8 @@
         putSecret('TorznabApiKey', cfgTorznabKeyInput);
         putStr('MediaRootPath', cfgMediaDirInput);
         putBool('FreeleechOnly', page.querySelector('#cfgFreeleechOnlyCheck'));
+        putBool('AllowNonAdminSearch', page.querySelector('#cfgAllowNonAdminSearchCheck'));
+        putBool('AllowNonAdminAdd', page.querySelector('#cfgAllowNonAdminAddCheck'));
         putBool('AutoPickAllowTitleMatch', page.querySelector('#cfgAutoPickTitleCheck'));
         putBool('AutoEpisodesEnabled', page.querySelector('#cfgAutoEpisodesCheck'));
         putInt('AutoEpisodesIntervalMinutes', page.querySelector('#cfgAutoEpisodesIntervalInput'));

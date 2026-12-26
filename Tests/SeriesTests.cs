@@ -23,7 +23,7 @@ public static class SeriesTests
         foreach (var (title, seasons, last) in new (string, int[], int?)[]
         {
             ("Show S02E01-07 1080p", new[] { 2 }, 7),
-            ("Дім дракона (Сезон 2, серії 1-5 з 8) / House of the Dragon (Season 2) (2024) WEB-DL 1080p", new[] { 2 }, 5),
+            ("Зала виверни (Сезон 2, серії 1-5 з 8) / Hall of the Wyvern (Season 2) (2024) WEB-DL 1080p", new[] { 2 }, 5),
             ("Show.S03.1080p.WEB-DL", new[] { 3 }, null),
             ("Show S01-S03 BDRip", new[] { 1, 2, 3 }, null),
             ("Show (2 сезон) 6 з 10 WEB-DLRip", new[] { 2 }, 6),

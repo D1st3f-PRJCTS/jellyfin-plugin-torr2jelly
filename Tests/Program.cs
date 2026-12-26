@@ -398,68 +398,68 @@ using (var f = new Fixture())
 
 // Ukrainian audio in release names as the trackers actually write them.
 foreach (var (title, expected) in new[] {
-    ("Dune: Part Two (2024) BDRemux 1080p 2xUkr/Eng | Sub Ukr/Eng", true),
-    ("Dune. Part Two (2024) BDRip 1080p x265 [2xUKR_ENG] [Hurtom].mkv", true),
-    ("Spider-Man: Brand New Day (2026) WEB-DL 1080p Eng | sub Ukr/Multi", false),
-    ("The Matrix (1999) BDRip Ukr/Eng Sub Eng", true),
-    ("The Matrix 1999 1080p Eng Sub Ukr", false),
+    ("Sand Planet: Part Two (2024) BDRemux 1080p 2xUkr/Eng | Sub Ukr/Eng", true),
+    ("Sand Planet. Part Two (2024) BDRip 1080p x265 [2xUKR_ENG] [GroupX].mkv", true),
+    ("Web-Hero: Brand New Day (2026) WEB-DL 1080p Eng | sub Ukr/Multi", false),
+    ("The Grid (1999) BDRip Ukr/Eng Sub Eng", true),
+    ("The Grid 1999 1080p Eng Sub Ukr", false),
     ("Subway.1985.1080p.UKR", true),
-    ("Матриця / The Matrix (1999) 3хУкр/Eng", true),
-    ("Dune.Part.Two.2024.BDRemux.2160p-UTOPIA.mkv", false) })
+    ("Ґрати / The Grid (1999) 3хУкр/Eng", true),
+    ("Sand.Planet.Part.Two.2024.BDRemux.2160p-GRPX.mkv", false) })
 {
     var r = Release(); r.Title = title;
     Check(MovieReleaseVerifier.HasUkrainianAudioHint(r) == expected, "Ukrainian audio hint: " + title);
 }
 
 // Searching by id.
-Check(ProwlarrSearchProvider.BuildIdQuery(new MediaSearchIds(false, "TT0133093", 603)) == "{ImdbId:tt0133093}", "Prowlarr id query prefers the IMDb id");
-Check(ProwlarrSearchProvider.BuildIdQuery(new MediaSearchIds(true, null, 1399, 121361)) == "{TvdbId:121361}", "a series without an IMDb id is asked for by TVDB id");
-Check(ProwlarrSearchProvider.BuildIdQuery(new MediaSearchIds(false, "not-an-id", 603, 121361)) == "{TmdbId:603}", "a movie never uses a TVDB id and ignores a malformed IMDb id");
+Check(ProwlarrSearchProvider.BuildIdQuery(new MediaSearchIds(false, "TT7000001", 7001)) == "{ImdbId:tt7000001}", "Prowlarr id query prefers the IMDb id");
+Check(ProwlarrSearchProvider.BuildIdQuery(new MediaSearchIds(true, null, 7002, 7003)) == "{TvdbId:7003}", "a series without an IMDb id is asked for by TVDB id");
+Check(ProwlarrSearchProvider.BuildIdQuery(new MediaSearchIds(false, "not-an-id", 7001, 7003)) == "{TmdbId:7001}", "a movie never uses a TVDB id and ignores a malformed IMDb id");
 Check(ProwlarrSearchProvider.BuildIdQuery(new MediaSearchIds(false, null, null)) == null, "no ids means no id search");
-Check(TorznabSearchProvider.BuildIdParameter(new MediaSearchIds(false, "tt0133093", 603)) == ("imdbid", "0133093"), "Torznab gets the IMDb digits without the tt prefix");
-var matrixIds = new MediaSearchIds(false, "tt0133093", 603);
-Check(matrixIds.Matches("tt0133093", null) == true && matrixIds.Matches(null, 603) == true, "one matching id identifies a release");
-Check(matrixIds.Matches("tt0133093", 604) == false && matrixIds.Matches("tt0234215", 603) == false, "one conflicting id disqualifies a release");
-Check(matrixIds.Matches(null, null) == null && matrixIds.Matches("", 0) == null, "a release without ids is neither confirmed nor refuted");
+Check(TorznabSearchProvider.BuildIdParameter(new MediaSearchIds(false, "tt7000001", 7001)) == ("imdbid", "7000001"), "Torznab gets the IMDb digits without the tt prefix");
+var gridIds = new MediaSearchIds(false, "tt7000001", 7001);
+Check(gridIds.Matches("tt7000001", null) == true && gridIds.Matches(null, 7001) == true, "one matching id identifies a release");
+Check(gridIds.Matches("tt7000001", 7004) == false && gridIds.Matches("tt7000002", 7001) == false, "one conflicting id disqualifies a release");
+Check(gridIds.Matches(null, null) == null && gridIds.Matches("", 0) == null, "a release without ids is neither confirmed nor refuted");
 
 // Titles as search queries.
-foreach (var (title, searchable) in new[] { ("House of the Dragon", true), ("Дім дракона", true), ("Amélie", true), ("1917", true), ("ダンダダン", false), ("君の名は。", false), ("", false), ("...", false) })
+foreach (var (title, searchable) in new[] { ("Hall of the Wyvern", true), ("Зала виверни", true), ("Amélie", true), ("1922", true), ("ふしぎな森", false), ("君の名は。", false), ("", false), ("...", false) })
     Check(SearchTitles.IsSearchable(title) == searchable, "searchable title: '" + title + "'");
-Check(SearchTitles.BuildQueries(new[] { "ダンダダン", "ДанДаДан", "дандадан", null }, null).SequenceEqual(new[] { "ДанДаДан" }), "a series is searched by its searchable names, once each, without a year");
-Check(SearchTitles.BuildQueries(new[] { "Dune: Part Two", "Дюна: Частина друга" }, 2024).SequenceEqual(new[] { "Dune: Part Two 2024", "Дюна: Частина друга 2024" }), "a movie is searched by name and year");
+Check(SearchTitles.BuildQueries(new[] { "ふしぎな森", "ДивоЛіс", "диволіс", null }, null).SequenceEqual(new[] { "ДивоЛіс" }), "a series is searched by its searchable names, once each, without a year");
+Check(SearchTitles.BuildQueries(new[] { "Sand Planet: Part Two", "Піщана планета: Частина друга" }, 2024).SequenceEqual(new[] { "Sand Planet: Part Two 2024", "Піщана планета: Частина друга 2024" }), "a movie is searched by name and year");
 
 // Ranking the releases found for one library item.
 TorrentSearchResult Found(string title, int seeders, string? imdb = null, int? tmdb = null, string hash = "", string link = "") =>
     new() { Title = title, Seeders = seeders, ImdbId = imdb, TmdbId = tmdb, InfoHash = hash, DownloadUrl = link, Indexer = "T", Id = title };
-var houseIds = new MediaSearchIds(true, "tt0412142", 1408, 73255);
+var hallIds = new MediaSearchIds(true, "tt9000001", 90001, 90002);
 var ranked = TorrentSearchService.RankForItem(new[] {
-    Found("House of the Dragon (S3) (2026) WEB-DL 1080p", 52),
-    Found("Desperate Housewives (S1-8) (2004-2012)", 25),
-    Found("House.of.Flying.Daggers.2004.1080p", 30, imdb: "tt0385004"),
-    Found("House M.D. (S1) (2004-2005) BDRip 1080p", 20),
-    Found("Dr.House.S01.1080p", 5, imdb: "tt0412142"),
-    Found("Доктор Хаус / House M.D. (S1-8)", 1) }, houseIds, new[] { "House", "Доктор Хаус" }, 2004);
+    Found("Hall of the Wyvern (S3) (2026) WEB-DL 1080p", 52),
+    Found("Desperate Hallwives (S1-8) (2004-2012)", 25),
+    Found("Hall.of.Flying.Daggers.2004.1080p", 30, imdb: "tt9000003"),
+    Found("Hall M.D. (S1) (2004-2005) BDRip 1080p", 20),
+    Found("Dr.Hall.S01.1080p", 5, imdb: "tt9000001"),
+    Found("Доктор Хол / Hall M.D. (S1-8)", 1) }, hallIds, new[] { "Hall", "Доктор Хол" }, 2004);
 Check(ranked.Select(r => r.Seeders).SequenceEqual(new[] { 20, 5, 1, 52, 25, 30 }), "series releases: the series itself first, other titles containing its name next, unrelated ones after, a conflicting id last");
 Check(ranked.Count == 6, "ranking never drops a release");
-var dragonIds = new MediaSearchIds(true, null, null);
-var dragon = TorrentSearchService.RankForItem(new[] {
-    Found("House of the Dragon: Behind the Scenes", 90),
-    Found("House of the Dragon (S1) (2022) BDRip", 28),
-    Found("House.of.the.Dragon.S03E01.1080p.WEB", 40),
-    Found("Дім дракона (Сезон 3) / House of the Dragon (Season 3) (2026)", 52) }, dragonIds, new[] { "House of the Dragon", "Дім дракона" }, 2022);
-Check(dragon.Select(r => r.Seeders).SequenceEqual(new[] { 52, 40, 28, 90 }), "later seasons rank with the first one although they carry another year");
-var duneIds = new MediaSearchIds(false, null, null);
-var dune = TorrentSearchService.RankForItem(new[] {
-    Found("Dune (1984) BDRip 1080p", 60),
-    Found("Dune: Part One (2021) UHD BDRemux", 59),
-    Found("Дюна / Dune (2021) WEB-DL", 12) }, duneIds, new[] { "Dune", "Дюна" }, 2021);
-Check(dune.Select(r => r.Seeders).SequenceEqual(new[] { 59, 12, 60 }), "a movie's remake from another year ranks below the releases of its own year");
+var wyvernIds = new MediaSearchIds(true, null, null);
+var wyvern = TorrentSearchService.RankForItem(new[] {
+    Found("Hall of the Wyvern: Behind the Scenes", 90),
+    Found("Hall of the Wyvern (S1) (2022) BDRip", 28),
+    Found("Hall.of.the.Wyvern.S03E01.1080p.WEB", 40),
+    Found("Зала виверни (Сезон 3) / Hall of the Wyvern (Season 3) (2026)", 52) }, wyvernIds, new[] { "Hall of the Wyvern", "Зала виверни" }, 2022);
+Check(wyvern.Select(r => r.Seeders).SequenceEqual(new[] { 52, 40, 28, 90 }), "later seasons rank with the first one although they carry another year");
+var mirageIds = new MediaSearchIds(false, null, null);
+var mirage = TorrentSearchService.RankForItem(new[] {
+    Found("Mirage (1984) BDRip 1080p", 60),
+    Found("Mirage: Part One (2021) UHD BDRemux", 59),
+    Found("Міраж / Mirage (2021) WEB-DL", 12) }, mirageIds, new[] { "Mirage", "Міраж" }, 2021);
+Check(mirage.Select(r => r.Seeders).SequenceEqual(new[] { 59, 12, 60 }), "a movie's remake from another year ranks below the releases of its own year");
 foreach (var (name, title, expected) in new[] {
-    ("House of the Dragon (S3) (2026)", "House of the Dragon", TitleMatch.Exact), ("House of the Dragon (S3) (2026)", "House", TitleMatch.Contained),
-    ("Spartacus: House of Ashur (S1)", "House", TitleMatch.Contained), ("Desperate Housewives", "House", TitleMatch.None),
-    ("House 2004 DVDRip", "House", TitleMatch.Exact), ("Rocky 2 (1979)", "Rocky", TitleMatch.Contained),
+    ("Hall of the Wyvern (S3) (2026)", "Hall of the Wyvern", TitleMatch.Exact), ("Hall of the Wyvern (S3) (2026)", "Hall", TitleMatch.Contained),
+    ("Spartacus: Hall of Ashur (S1)", "Hall", TitleMatch.Contained), ("Desperate Hallwives", "Hall", TitleMatch.None),
+    ("Hall 2004 DVDRip", "Hall", TitleMatch.Exact), ("Rocky 2 (1979)", "Rocky", TitleMatch.Contained),
     ("Amelie.2001.1080p", "Amélie", TitleMatch.Exact), ("Oceans Eleven (2001)", "Ocean's Eleven", TitleMatch.Exact),
-    ("Серіал / Доктор Хаус (Сезон 1)", "Доктор Хаус", TitleMatch.Exact) })
+    ("Серіал / Доктор Хол (Сезон 1)", "Доктор Хол", TitleMatch.Exact) })
     Check(SearchTitles.Match(name, new[] { SearchTitles.Tokenize(title) }) == expected, "title match: '" + title + "' in '" + name + "'");
 var merged = TorrentSearchService.MergeDistinct(
     new[] { Found("A", 1, hash: new string('a', 40)), Found("B", 1, link: "http://x/b") },
@@ -477,10 +477,10 @@ using (var f = new Fixture())
 using (var f = new Fixture())
 {
     var search = f.Search;
-    var series = await search.SearchForItemAsync(new MediaSearchIds(true, "tt11198330", 94997, 371572), new[] { "House of the Dragon", "Дім дракона" }, 2022);
-    Check(f.Searches.Any(q => q.Contains("type=tvsearch") && q.Contains("query={ImdbId:tt11198330}")), "a series is asked for by id with a tv search");
-    Check(f.Searches.Any(q => q.Contains("type=search") && q.Contains("query=House of the Dragon&")), "a series is searched by its name alone, so later seasons are not hidden behind its first year");
-    Check(f.Searches.Any(q => q.Contains("type=search") && q.Contains("query=House of the Dragon 2022&")), "a series is also searched by name and year, which narrows a common name down");
+    var series = await search.SearchForItemAsync(new MediaSearchIds(true, "tt9100001", 91001, 91002), new[] { "Hall of the Wyvern", "Зала виверни" }, 2022);
+    Check(f.Searches.Any(q => q.Contains("type=tvsearch") && q.Contains("query={ImdbId:tt9100001}")), "a series is asked for by id with a tv search");
+    Check(f.Searches.Any(q => q.Contains("type=search") && q.Contains("query=Hall of the Wyvern&")), "a series is searched by its name alone, so later seasons are not hidden behind its first year");
+    Check(f.Searches.Any(q => q.Contains("type=search") && q.Contains("query=Hall of the Wyvern 2022&")), "a series is also searched by name and year, which narrows a common name down");
     Check(f.Searches.Count == 3, "a title that finds something makes the item's other titles unnecessary");
     Check(series.Count == 1, "the same release found by id and by name is listed once");
     f.Searches.Clear();

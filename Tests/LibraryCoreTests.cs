@@ -451,9 +451,9 @@ public static class LibraryCoreTests
         // A single movie, real release names.
         foreach (var (raw, file, folder) in new[]
         {
-            ("The.Matrix.1999.1080p.BluRay.x264-GRP", "The.Matrix.1999.1080p.BluRay.x264-GRP.mkv", "The Matrix (1999)"),
+            ("The.Grid.1999.1080p.BluRay.x264-GRP", "The.Grid.1999.1080p.BluRay.x264-GRP.mkv", "The Grid (1999)"),
             ("Blade Runner 2049 (2017) 2160p UHD Remux", "Blade.Runner.2049.2017.2160p.mkv", "Blade Runner 2049 (2017)"),
-            ("Матриця / The Matrix (1999) BDRip 1080p UKR", "The.Matrix.1999.mkv", "The Matrix (1999)"),
+            ("Ґрати / The Grid (1999) BDRip 1080p UKR", "The.Grid.1999.mkv", "The Grid (1999)"),
         })
         {
             var (f, plan) = PlanMovie(cfg, raw, hash, null, (7, file));
@@ -463,17 +463,17 @@ public static class LibraryCoreTests
 
         // Changed templates change the names of what is planned now.
         var changed = new PluginConfiguration { MovieFolderTemplate = "{Title} [{Year}]", MovieFileTemplate = "{Title}.strm", EnableMovieRenaming = true };
-        var (cf, cplan) = PlanMovie(changed, "The.Matrix.1999.1080p.BluRay", hash, null, (1, "m.mkv"));
-        check(cf == "The Matrix [1999]" && Rel(cplan[0], cf, "movies") == "The Matrix.strm", "layout: the templates name new movies");
+        var (cf, cplan) = PlanMovie(changed, "The.Grid.1999.1080p.BluRay", hash, null, (1, "m.mkv"));
+        check(cf == "The Grid [1999]" && Rel(cplan[0], cf, "movies") == "The Grid.strm", "layout: the templates name new movies");
 
         // Renaming off: the torrent's own names.
         var plain = new PluginConfiguration { EnableMovieRenaming = false, EnableShowRenaming = false };
-        var (pf, pplan) = PlanMovie(plain, "The.Matrix.1999.1080p.BluRay", hash, null, (1, "Release/The.Matrix.1999.1080p.mkv"));
-        check(pf == "The.Matrix.1999.1080p.BluRay" && Rel(pplan[0], pf, "movies") == "The.Matrix.1999.1080p.strm", "layout: with renaming off the folder is the torrent title and the .strm the video's name");
+        var (pf, pplan) = PlanMovie(plain, "The.Grid.1999.1080p.BluRay", hash, null, (1, "Release/The.Grid.1999.1080p.mkv"));
+        check(pf == "The.Grid.1999.1080p.BluRay" && Rel(pplan[0], pf, "movies") == "The.Grid.1999.1080p.strm", "layout: with renaming off the folder is the torrent title and the .strm the video's name");
 
         // A collection: one .strm per video in ordinal path order, each named after its own file.
-        var (colF, col) = PlanMovie(cfg, "The Matrix Trilogy 1999-2003", hash, null,
-            (3, "Matrix.Revolutions.2003.mkv"), (1, "Matrix.1999.mkv"), (2, "Matrix.Reloaded.2003.mkv"));
+        var (colF, col) = PlanMovie(cfg, "The Grid Trilogy 1999-2003", hash, null,
+            (3, "Grid.Revolutions.2003.mkv"), (1, "Grid.1999.mkv"), (2, "Grid.Reloaded.2003.mkv"));
         check(col.Count == 3 && col.Select(p => p.FileId).SequenceEqual(new[] { 1, 2, 3 }) && col.Select(p => p.Path).Distinct().Count() == 3,
             "layout: a collection gets one distinct .strm per video, in ordinal order of the torrent paths (" + string.Join(", ", col.Select(p => Path.GetFileName(p.Path))) + ")");
         check(col.All(p => p.StreamUrl.Contains("index=" + p.FileId)), "layout: every .strm of a collection plays its own file");
@@ -483,11 +483,11 @@ public static class LibraryCoreTests
         check(same.Count == 2 && same.Select(p => p.Path).Distinct().Count() == 2, "layout: two videos with the same name do not share a .strm");
 
         // A path that belongs to another torrent: [hash8] is added; then [hash8-fileId]; same-plan collisions use [fileId].
-        var first = Path.Combine("/lib", "movies", "The Matrix (1999)", "The Matrix (1999).strm");
-        var (_, taken) = PlanMovie(cfg, "The.Matrix.1999.1080p", hash, p => p == first, (1, "m.mkv"));
-        check(Path.GetFileName(taken[0].Path) == $"The Matrix (1999) [{hash[..8]}].strm", "layout: a name taken by another torrent gets [hash8]");
-        var (_, taken2) = PlanMovie(cfg, "The.Matrix.1999.1080p", hash, p => p == first || p.Contains("[" + hash[..8] + "].strm"), (4, "m.mkv"));
-        check(Path.GetFileName(taken2[0].Path) == $"The Matrix (1999) [{hash[..8]}-4].strm", "layout: ...then [hash8-fileId]");
+        var first = Path.Combine("/lib", "movies", "The Grid (1999)", "The Grid (1999).strm");
+        var (_, taken) = PlanMovie(cfg, "The.Grid.1999.1080p", hash, p => p == first, (1, "m.mkv"));
+        check(Path.GetFileName(taken[0].Path) == $"The Grid (1999) [{hash[..8]}].strm", "layout: a name taken by another torrent gets [hash8]");
+        var (_, taken2) = PlanMovie(cfg, "The.Grid.1999.1080p", hash, p => p == first || p.Contains("[" + hash[..8] + "].strm"), (4, "m.mkv"));
+        check(Path.GetFileName(taken2[0].Path) == $"The Grid (1999) [{hash[..8]}-4].strm", "layout: ...then [hash8-fileId]");
         var used = new HashSet<string>(RootPolicy.PathComparer);
         var warnings = new List<string>();
         var a = LayoutPlanner.ResolveStrmPath("/d", "Ep.strm", 1, hash, used, _ => false, warnings);
@@ -512,7 +512,7 @@ public static class LibraryCoreTests
         check(season == "Season 01" && fileName == "Show Name - S01E01.strm", "layout: the placeholder episode is S01E01 in the first season folder (" + season + "/" + fileName + ")");
 
         // Pure: same inputs, same plan.
-        var (_, again) = PlanMovie(cfg, "The Matrix Trilogy 1999-2003", hash, null, (3, "Matrix.Revolutions.2003.mkv"), (1, "Matrix.1999.mkv"), (2, "Matrix.Reloaded.2003.mkv"));
+        var (_, again) = PlanMovie(cfg, "The Grid Trilogy 1999-2003", hash, null, (3, "Grid.Revolutions.2003.mkv"), (1, "Grid.1999.mkv"), (2, "Grid.Reloaded.2003.mkv"));
         check(again.Select(p => p.Path).SequenceEqual(col.Select(p => p.Path)), "layout: planning is deterministic");
         _ = colF;
     }
@@ -538,9 +538,9 @@ public static class LibraryCoreTests
             var foreign = Path.Combine(movie, "foreign.strm");
             File.WriteAllText(s1, $"http://ts/stream?link={h1.ToUpperInvariant()}&index=12&play\n", new UTF8Encoding(true));
             File.WriteAllText(s2, $"http://ts/stream?link={h2}&index=3&play\n");
-            File.WriteAllText(ph, "http://ts/t2j-placeholder?imdb=tt0133093&tmdb=603\n");
+            File.WriteAllText(ph, "http://ts/t2j-placeholder?imdb=tt7000001&tmdb=7001\n");
             File.WriteAllText(foreign, "http://elsewhere/video.mp4\n");
-            File.WriteAllText(Path.Combine(movie, "movie.nfo"), "<movie><uniqueid type=\"tmdb\">603</uniqueid><uniqueid type=\"imdb\">tt0133093</uniqueid></movie>");
+            File.WriteAllText(Path.Combine(movie, "movie.nfo"), "<movie><uniqueid type=\"tmdb\">7001</uniqueid><uniqueid type=\"imdb\">tt7000001</uniqueid></movie>");
             File.WriteAllText(Path.Combine(show, "tvshow.nfo"), "<tvshow><tmdbid>1399</tmdbid><tvdbid>121361</tvdbid><imdb_id>tt0944947</imdb_id></tvshow>");
             File.WriteAllText(Path.Combine(movie, "A.mkv"), "x");
 
@@ -549,10 +549,10 @@ public static class LibraryCoreTests
             var snap = index.Rebuild(new[] { root });
             check(snap.StrmCount == 4 && index.Current == snap, "index: Rebuild publishes every .strm");
             check(snap.FilesOf(h1).Single().FileIndex == 12 && snap.FilesOf(h1).Single().Hash == h1 && snap.FilesOf(h1.ToUpperInvariant()).Count == 1, "index: hash is normalised to lowercase and the file index is read");
-            check(snap.At(ph)!.IsPlaceholder && snap.At(ph)!.PlaceholderQuery!.Contains("tmdb=603") && snap.At(ph)!.Hash == null, "index: a placeholder carries its query, no hash");
+            check(snap.At(ph)!.IsPlaceholder && snap.At(ph)!.PlaceholderQuery!.Contains("tmdb=7001") && snap.At(ph)!.Hash == null, "index: a placeholder carries its query, no hash");
             check(snap.At(foreign)!.Hash == null && !snap.At(foreign)!.IsPlaceholder, "index: a foreign .strm is recorded without hash or placeholder");
             var nfoKeys = snap.Nfos.ToDictionary(n => Path.GetFileName(n.Path), n => n.Keys);
-            check(nfoKeys["movie.nfo"].OrderBy(x => x).SequenceEqual(new[] { "tmdb:603", "tt0133093" }.OrderBy(x => x)), "index: movie.nfo ids are keyed (tmdb:ID movie, imdb)");
+            check(nfoKeys["movie.nfo"].OrderBy(x => x).SequenceEqual(new[] { "tmdb:7001", "tt7000001" }.OrderBy(x => x)), "index: movie.nfo ids are keyed (tmdb:ID movie, imdb)");
             check(nfoKeys["tvshow.nfo"].OrderBy(x => x).SequenceEqual(new[] { "tmdbtv:1399", "tvdb:121361", "tt0944947" }.OrderBy(x => x)), "index: tvshow.nfo ids are keyed (tmdbtv:ID, tvdb:ID, imdb)");
             check(snap.HasVideoBelow(movie) && !snap.HasVideoBelow(show), "index: a real video file is remembered per folder");
             check(snap.StrmsBelow(movie).Count() == 3 && snap.StrmsBelow(show).Count() == 1, "index: StrmsBelow lists by folder");
@@ -659,9 +659,9 @@ public static class LibraryCoreTests
     // 6. The engine, end to end
     // ------------------------------------------------------------------------------------------------------------
 
-    private const string MatrixFile = "The.Matrix.1999.1080p.mkv";
+    private const string GridFile = "The.Grid.1999.1080p.mkv";
 
-    private static TorrTorrent Matrix(string hash, string? category = "Movies") => LibFixture.Torrent(hash, "The.Matrix.1999.1080p.BluRay", category, (1, MatrixFile));
+    private static TorrTorrent Grid(string hash, string? category = "Movies") => LibFixture.Torrent(hash, "The.Grid.1999.1080p.BluRay", category, (1, GridFile));
 
     private static TorrTorrent ShowTorrent(string hash, string title, string category, params int[] episodes) =>
         LibFixture.Torrent(hash, title, category, episodes.Select(e => (e, $"Show.S01E{e:D2}.mkv")).ToArray());
@@ -690,15 +690,15 @@ public static class LibraryCoreTests
         using var f = new LibFixture();
         var hMovie = LibFixture.Hash("sticky-movie");
         var hShow = LibFixture.Hash("sticky-show");
-        var moviePath = Path.Combine(f.Media, "movies", "The Matrix (1999)", "The Matrix (1999).strm");
+        var moviePath = Path.Combine(f.Media, "movies", "The Grid (1999)", "The Grid (1999).strm");
 
         // A fresh install: the category folder is created, the movie placed by its name.
-        var r = await Add(f, Matrix(hMovie));
+        var r = await Add(f, Grid(hMovie));
         check(r.Success && r.CreatedStrmFiles.SequenceEqual(new[] { moviePath }), "engine: a new movie is placed by its name in a category folder that did not exist yet (" + r.ErrorMessage + ")");
         var bytes = File.ReadAllBytes(moviePath);
         check(bytes.Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF }) && Text(moviePath) == $"{LibFixture.StreamBase}/stream?link={hMovie}&index=1&play\n", "engine: the .strm holds the stream line, UTF-8 with BOM");
         var entry = f.Engine.GetManifestEntry(hMovie)!;
-        check(entry.Kind == "movie" && entry.Category == "Movies" && entry.AddedBy == "sync" && entry.Files["1"] == "The Matrix (1999).strm" && entry.Dir == Path.GetDirectoryName(moviePath), "engine: the manifest records kind, category, folder and the file relative to it");
+        check(entry.Kind == "movie" && entry.Category == "Movies" && entry.AddedBy == "sync" && entry.Files["1"] == "The Grid (1999).strm" && entry.Dir == Path.GetDirectoryName(moviePath), "engine: the manifest records kind, category, folder and the file relative to it");
         check(File.Exists(f.ManifestPath) && File.Exists(f.ManifestPath + ".bak"), "engine: the manifest is on disk after the first sync");
         check(f.Notified.Any(p => RootPolicy.IsInsideOrEqual(p, Path.GetDirectoryName(moviePath)!)), "engine: Jellyfin is told about the changed folder (ReportFileSystemChanged)");
 
@@ -711,7 +711,7 @@ public static class LibraryCoreTests
         var manifestStamp = DateTime.UtcNow.AddHours(-1);
         File.SetLastWriteTimeUtc(f.ManifestPath, manifestStamp);
         f.Notified.Clear();
-        var again = await f.Engine.FullSyncAsync(new[] { Matrix(hMovie), ShowTorrent(hShow, "Show.Name.2020.S01.1080p", "Shows", 1, 2) });
+        var again = await f.Engine.FullSyncAsync(new[] { Grid(hMovie), ShowTorrent(hShow, "Show.Name.2020.S01.1080p", "Shows", 1, 2) });
         check(again.Failed == 0 && again.Synced == 2 && f.Diff(before).Count == 0, "engine: a second sync changes nothing");
         check(File.GetLastWriteTimeUtc(f.ManifestPath) == manifestStamp, "engine: ...and does not rewrite the manifest");
         check(f.Notified.Count == 0, "engine: ...and tells Jellyfin nothing");
@@ -723,9 +723,9 @@ public static class LibraryCoreTests
         f.Config.ShowSeasonFolderTemplate = "S{Season:00}";
         f.Config.ShowEpisodeFileTemplate = "{EpisodeTag}.strm";
         f.Config.EnableMovieRenaming = true;
-        var resynced = await Add(f, Matrix(hMovie));
+        var resynced = await Add(f, Grid(hMovie));
         var resyncedShow = await Add(f, ShowTorrent(hShow, "Show.Name.2020.S01.1080p", "Shows", 1, 2));
-        var full = await f.Engine.FullSyncAsync(new[] { Matrix(hMovie), ShowTorrent(hShow, "Show.Name.2020.S01.1080p", "Shows", 1, 2) });
+        var full = await f.Engine.FullSyncAsync(new[] { Grid(hMovie), ShowTorrent(hShow, "Show.Name.2020.S01.1080p", "Shows", 1, 2) });
         check(resynced.Success && resyncedShow.Success && full.Failed == 0 && f.Diff(before).Count == 0, "engine: a torrent in the manifest stays where it is after the folder templates change " + string.Join(" | ", f.Diff(before).Take(4)));
         check(resynced.CreatedStrmFiles.SequenceEqual(new[] { moviePath }), "engine: ...and the result names the existing file");
 
@@ -737,10 +737,10 @@ public static class LibraryCoreTests
         check(addedShow.Success && addedShow.CreatedStrmFiles.Single() == Path.Combine(f.Media, "shows", "Other Show", "S01", "S01E01.strm"), "engine: a NEW show follows the new templates (" + addedShow.CreatedStrmFiles.FirstOrDefault() + ")");
 
         // A torrent TorrServer no longer lists keeps its place for a while: a sync without it leaves the files and the entry.
-        var gone = await f.Engine.FullSyncAsync(new[] { Matrix(hMovie) });
+        var gone = await f.Engine.FullSyncAsync(new[] { Grid(hMovie) });
         var entryGone = f.Engine.GetManifestEntry(hShow)!;
         check(gone.Failed == 0 && entryGone.GoneSinceUtc != null && File.Exists(episode1), "engine: a torrent missing from the list is marked gone, not forgotten, its files stay");
-        var back = await f.Engine.FullSyncAsync(new[] { Matrix(hMovie), ShowTorrent(hShow, "Show.Name.2020.S01.1080p", "Shows", 1, 2) });
+        var back = await f.Engine.FullSyncAsync(new[] { Grid(hMovie), ShowTorrent(hShow, "Show.Name.2020.S01.1080p", "Shows", 1, 2) });
         check(back.Failed == 0 && f.Engine.GetManifestEntry(hShow)!.GoneSinceUtc == null && File.Exists(episode1), "engine: ...and when it is listed again it lands where it was");
 
         // A restart reads the same placement.
@@ -754,37 +754,37 @@ public static class LibraryCoreTests
     {
         using var f = new LibFixture();
         var h = LibFixture.Hash("manual");
-        var original = Path.Combine(f.Media, "movies", "The Matrix (1999)", "The Matrix (1999).strm");
-        await Add(f, Matrix(h));
+        var original = Path.Combine(f.Media, "movies", "The Grid (1999)", "The Grid (1999).strm");
+        await Add(f, Grid(h));
         var content = File.ReadAllBytes(original);
         var before = f.Snapshot();
 
         // Deleted by hand: put back where it was.
         File.Delete(original);
-        var restored = await f.Engine.SyncTorrentAsync(Matrix(h));
+        var restored = await f.Engine.SyncTorrentAsync(Grid(h));
         check(restored.Success && File.Exists(original) && File.ReadAllBytes(original).SequenceEqual(content) && f.Diff(before).Count == 0, "engine: a .strm deleted by hand is put back where it was, byte for byte " + string.Join("|", f.Diff(before)));
         // (the category folder must not end up empty: an empty root the library has files in is taken for an unmounted disk)
         File.WriteAllText(Path.Combine(f.Media, "movies", "keep.txt"), "x");
         Directory.Delete(Path.GetDirectoryName(original)!, true);
-        restored = await f.Engine.SyncTorrentAsync(Matrix(h));
+        restored = await f.Engine.SyncTorrentAsync(Grid(h));
         check(restored.Success && File.ReadAllBytes(original).SequenceEqual(content) && f.StrmsOf(h).Count == 1, "engine: ...even when its whole folder was removed");
 
         // Moved by hand within the roots: the sync follows, no copy at the old place.
-        var moved = Path.Combine(f.Media, "movies", "My Own Folder", "Matrix renamed.strm");
+        var moved = Path.Combine(f.Media, "movies", "My Own Folder", "Grid renamed.strm");
         Directory.CreateDirectory(Path.GetDirectoryName(moved)!);
         File.Move(original, moved);
-        var full = await f.Engine.FullSyncAsync(new[] { Matrix(h) });
+        var full = await f.Engine.FullSyncAsync(new[] { Grid(h) });
         check(full.Failed == 0 && File.Exists(moved) && !File.Exists(original) && f.StrmsOf(h).SequenceEqual(new[] { moved }), "engine: a file moved by hand is followed, no second copy is made");
         var entry = f.Engine.GetManifestEntry(h)!;
         check(entry.AllFiles().Single() == moved, "engine: the manifest follows the move");
-        var againMoved = await f.Engine.FullSyncAsync(new[] { Matrix(h) });
+        var againMoved = await f.Engine.FullSyncAsync(new[] { Grid(h) });
         check(againMoved.Failed == 0 && f.StrmsOf(h).SequenceEqual(new[] { moved }), "engine: and stays there");
 
         // Moved into another category's folder (still inside the roots).
         var inShows = Path.Combine(f.Media, "shows", "Misc", "m.strm");
         Directory.CreateDirectory(Path.GetDirectoryName(inShows)!);
         File.Move(moved, inShows);
-        await f.Engine.FullSyncAsync(new[] { Matrix(h) });
+        await f.Engine.FullSyncAsync(new[] { Grid(h) });
         check(f.StrmsOf(h).SequenceEqual(new[] { inShows }), "engine: a move into another category folder is followed too");
 
         // Moved out of every root: it is gone for the library, so it is put back at the recorded place.
@@ -792,12 +792,12 @@ public static class LibraryCoreTests
         Directory.CreateDirectory(Path.GetDirectoryName(away)!);
         File.Move(inShows, away);
         var recordedBefore = f.Engine.GetManifestEntry(h)!.AllFiles().Single();
-        await f.Engine.FullSyncAsync(new[] { Matrix(h) });
+        await f.Engine.FullSyncAsync(new[] { Grid(h) });
         check(f.StrmsOf(h).SequenceEqual(new[] { recordedBefore }) && File.Exists(away), "engine: a file moved out of the library is put back at its recorded place");
 
         // File list not loaded: nothing changes, the report says waiting, not failed.
         var snapshot = f.Snapshot();
-        var notReady = LibFixture.Torrent(h, "The.Matrix.1999.1080p.BluRay", "Movies");
+        var notReady = LibFixture.Torrent(h, "The.Grid.1999.1080p.BluRay", "Movies");
         var single = await f.Engine.SyncTorrentAsync(notReady);
         check(!single.Success && single.ErrorMessage == StrmEngine.MetadataNotReadyMessage && f.Diff(snapshot).Count == 0, "engine: a known torrent without a file list is left as it is ('metadata not ready')");
         var report = await f.Engine.FullSyncAsync(new[] { notReady });
@@ -811,30 +811,30 @@ public static class LibraryCoreTests
         using (var f = new LibFixture())
         {
             var h = LibFixture.Hash("relayout");
-            var oldDir = Path.Combine(f.Media, "movies", "The Matrix (1999)");
-            await Add(f, Matrix(h), "Movies");
+            var oldDir = Path.Combine(f.Media, "movies", "The Grid (1999)");
+            await Add(f, Grid(h), "Movies");
             var addedBy = f.Engine.GetManifestEntry(h)!.AddedBy;
-            var moved = await f.Engine.SyncTorrentAsync(Matrix(h, "Kids"), "Kids", forceCategory: true, relayout: true);
-            var newDir = Path.Combine(f.Media, "kids", "The Matrix (1999)");
+            var moved = await f.Engine.SyncTorrentAsync(Grid(h, "Kids"), "Kids", forceCategory: true, relayout: true);
+            var newDir = Path.Combine(f.Media, "kids", "The Grid (1999)");
             var entry = f.Engine.GetManifestEntry(h)!;
-            check(moved.Success && f.StrmsOf(h).SequenceEqual(new[] { Path.Combine(newDir, "The Matrix (1999).strm") }), "engine relayout: the torrent is in the new category folder and nowhere else (" + string.Join(", ", f.StrmsOf(h)) + ")");
-            check(!File.Exists(Path.Combine(oldDir, "The Matrix (1999).strm")) && !Directory.Exists(oldDir), "engine relayout: the old files are deleted and the emptied folder removed");
+            check(moved.Success && f.StrmsOf(h).SequenceEqual(new[] { Path.Combine(newDir, "The Grid (1999).strm") }), "engine relayout: the torrent is in the new category folder and nowhere else (" + string.Join(", ", f.StrmsOf(h)) + ")");
+            check(!File.Exists(Path.Combine(oldDir, "The Grid (1999).strm")) && !Directory.Exists(oldDir), "engine relayout: the old files are deleted and the emptied folder removed");
             check(entry.Category == "Kids" && entry.Dir == newDir && entry.AddedBy == addedBy, "engine relayout: the manifest follows, who added it is kept");
             var after = f.Snapshot();
-            await f.Engine.FullSyncAsync(new[] { Matrix(h, "Kids") });
+            await f.Engine.FullSyncAsync(new[] { Grid(h, "Kids") });
             check(f.Diff(after).Count == 0, "engine relayout: a later sync leaves it there");
-            var plain = await f.Engine.SyncTorrentAsync(Matrix(h, "Movies"), "Movies", forceCategory: true);
+            var plain = await f.Engine.SyncTorrentAsync(Grid(h, "Movies"), "Movies", forceCategory: true);
             check(plain.Success && f.StrmsOf(h).Single().StartsWith(newDir) && f.Diff(after).Count == 0, "engine relayout: without relayout a different category does not move an existing torrent");
         }
 
         using (var f = new LibFixture())
         {
             var h = LibFixture.Hash("stub");
-            var title = "The Matrix Collection 1999-2003";
+            var title = "The Grid Collection 1999-2003";
             var stub = await Add(f, LibFixture.Torrent(h, title, "Movies"));
             var stubEntry = f.Engine.GetManifestEntry(h)!;
             check(stub.Success && stubEntry.Stub && f.StrmsOf(h).Count == 1 && Text(f.StrmsOf(h).Single()).Contains("index=1&"), "engine stub: a torrent without a file list gets a one-file stand-in");
-            var withFiles = LibFixture.Torrent(h, title, "Movies", (2, "Matrix.1999.mkv"), (3, "Matrix.Reloaded.2003.mkv"));
+            var withFiles = LibFixture.Torrent(h, title, "Movies", (2, "Grid.1999.mkv"), (3, "Grid.Reloaded.2003.mkv"));
             var real = await f.Engine.SyncTorrentAsync(withFiles, "Movies", forceCategory: true);
             var strms = f.StrmsOf(h);
             var entry = f.Engine.GetManifestEntry(h)!;
@@ -972,7 +972,7 @@ public static class LibraryCoreTests
         using var f = new LibFixture();
         var hMovie = LibFixture.Hash("root-movie");
         var hShow = LibFixture.Hash("root-show");
-        var movie = Matrix(hMovie);
+        var movie = Grid(hMovie);
         var show = ShowTorrent(hShow, "Show.Name.2020.S01", "Shows", 1);
         await Add(f, movie);
         await Add(f, show);
@@ -1011,7 +1011,7 @@ public static class LibraryCoreTests
         using var f = new LibFixture();
         var h1 = LibFixture.Hash("rw1");
         var h2 = LibFixture.Hash("rw2");
-        await Add(f, Matrix(h1));
+        await Add(f, Grid(h1));
         await Add(f, ShowTorrent(h2, "Show.Name.2020.S01", "Shows", 1, 2));
         var foreign = Path.Combine(f.Media, "movies", "Foreign", "foreign.strm");
         var otherBase = Path.Combine(f.Media, "movies", "OtherBase", "other.strm");
@@ -1022,7 +1022,7 @@ public static class LibraryCoreTests
             (foreign, "http://cdn.example/video.mp4\n"),
             (otherBase, $"http://elsewhere:8090/stream?link={LibFixture.Hash("x")}&index=1&play\n"),
             (noLink, $"{LibFixture.StreamBase}/stream?index=1&play\n"),
-            (placeholder, $"{LibFixture.StreamBase}/t2j-placeholder?imdb=tt0133093\n")
+            (placeholder, $"{LibFixture.StreamBase}/t2j-placeholder?imdb=tt7000001\n")
         })
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -1036,9 +1036,9 @@ public static class LibraryCoreTests
         var diff = f.Diff(before);
         check(rewritten == 4 && diff.Count == 4 && diff.All(d => d.StartsWith("rewritten ")), "rewrite: the movie, both episodes and the placeholder are rewritten, nothing is created or deleted (" + rewritten + ": " + string.Join(" | ", diff) + ")");
         check(!diff.Any(d => d.Contains("Foreign") || d.Contains("OtherBase") || d.Contains("NoLink")), "rewrite: .strm files of someone else (no link=, another address, not a stream) are not touched");
-        var movieStrm = Path.Combine(f.Media, "movies", "The Matrix (1999)", "The Matrix (1999).strm");
+        var movieStrm = Path.Combine(f.Media, "movies", "The Grid (1999)", "The Grid (1999).strm");
         check(Text(movieStrm) == $"{newBase}/stream?link={h1}&index=1&play\n", "rewrite: only the prefix changes (hash, file index and the rest of the line stay)");
-        check(Text(placeholder) == $"{newBase}/t2j-placeholder?imdb=tt0133093\n", "rewrite: a placeholder is rewritten too");
+        check(Text(placeholder) == $"{newBase}/t2j-placeholder?imdb=tt7000001\n", "rewrite: a placeholder is rewritten too");
         check(File.ReadAllBytes(movieStrm).Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF }), "rewrite: the BOM stays");
         check(f.Notified.Count > 0 && f.Notified.Any(p => RootPolicy.IsInsideOrEqual(p, Path.GetDirectoryName(movieStrm)!)), "rewrite: Jellyfin is told which folders changed");
         check(f.Engine.GetManifestEntry(h1)!.AllFiles().Single() == movieStrm, "rewrite: the manifest is not affected");
@@ -1095,7 +1095,7 @@ public static class LibraryCoreTests
             File.WriteAllText(movie, $"{LibFixture.StreamBase}/stream?link={hm}&index=1&play\n");
             File.WriteAllText(episode, $"{LibFixture.StreamBase}/stream?link={hs}&index=4&play\n");
             var before = f.Snapshot();
-            var torrents = new[] { Matrix(hm), LibFixture.Torrent(hs, "Show.Name.2020.S01", "Shows", (4, "Show.S01E01.mkv")) };
+            var torrents = new[] { Grid(hm), LibFixture.Torrent(hs, "Show.Name.2020.S01", "Shows", (4, "Show.S01E01.mkv")) };
             var report = await f.Engine.FullSyncAsync(torrents);
             var firstDiff = f.Diff(before);
             check(report.Failed == 0 && firstDiff.All(d => d.StartsWith("created ") && d.EndsWith(".nfo")), "adopt: the first sync on a library found on disk only adds missing .nfo files, no .strm is moved, rewritten or deleted " + string.Join("|", firstDiff));
@@ -1125,7 +1125,7 @@ public static class LibraryCoreTests
     {
         using var f = new LibFixture();
         var hashes = Enumerable.Range(0, 4).Select(i => LibFixture.Hash("orphan" + i)).ToArray();
-        var titles = new[] { "The.Matrix.1999.1080p", "Alien.1979.1080p", "Some.Movie.2019.1080p", "Blade.Runner.1982.1080p" };
+        var titles = new[] { "The.Grid.1999.1080p", "Alien.1979.1080p", "Some.Movie.2019.1080p", "Blade.Runner.1982.1080p" };
         var torrents = hashes.Select((h, i) => LibFixture.Torrent(h, titles[i], "Movies", (1, $"Film{i}.mkv"))).ToList();
         f.ServerList.AddRange(torrents);
         await f.Engine.FullSyncAsync(torrents);

@@ -526,6 +526,7 @@ await EngineTests.RunAsync(Check);
 await EngineModeTests.RunAsync(Check);
 await EngineDisabledTests.RunAsync(Check);
 await EngineHardeningTests.RunAsync(Check);
+await FreshInstallTests.RunAsync(Check);
 await SeasonTitleStatusTests.RunAsync(Check);
 Console.WriteLine($"{passed} checks passed.");
 

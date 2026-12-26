@@ -27,8 +27,21 @@ internal sealed record RefreshTarget(Guid ItemId, string AnchorPath, IReadOnlyLi
 /// their metadata refreshed. Without RefreshPaths Jellyfin would refresh every item below the folder; and the folder
 /// reported by <see cref="ILibraryMonitor.ReportFileSystemChanged"/> grows to the whole library whenever a new top-level
 /// folder appears or two sibling folders change within Jellyfin's library monitor delay (FileRefresher rebases to the
-/// parent). A new movie or series therefore refreshed the whole library before; now it refreshes the library folder
-/// with only the new paths listed (a series still refreshes its own metadata, see Folder.RefreshAllMetadataForContainer).
+/// parent). A changed item that has a folder item above it (an episode, a season, a series) now refreshes that folder
+/// with only its paths listed. A movie (its folder is not an item), a new series and a series folder that is gone
+/// (emptied by a merge, deleted) are anchored at the library folder itself: Jellyfin then validates the whole library
+/// folder and still refreshes only the listed items' metadata, but in a shows library it also runs every series' own
+/// metadata refresh (Folder.RefreshAllMetadataForContainer does that for each series, listed or not). That is cheap
+/// (with 50 series about the cost of one library refresh, measured on 12.4), except with the TMDb "missing episodes"
+/// import on, which then asks TMDb once per series. A version (an alternate .strm of a movie or an episode) only
+/// becomes an item when its primary version is refreshed, so a changed .strm lists the file's versions too.
+/// </para>
+/// <para>
+/// The engine also has Jellyfin's real-time monitor look away from the folders a transaction changes
+/// (<see cref="LookAway"/> from <see cref="FileTransaction.BeforeChange"/>), so libraries with real-time monitoring do
+/// not refresh the same changes a second time through the monitor's folder rules. The monitor then also drops a
+/// folder-level report for those folders, so while it looks away (and 45 seconds after) the fallback below reports
+/// with the 45-second begin/complete pair instead.
 /// </para>
 /// <para>
 /// When IProviderManager is not available (tests) or the call is missing, the changes fall back to
@@ -36,7 +49,7 @@ internal sealed record RefreshTarget(Guid ItemId, string AnchorPath, IReadOnlyLi
 /// and as a last resort to a library scan. Works the same in Jellyfin 10.9 to 12.x.
 /// </para>
 /// </remarks>
-internal sealed class LibraryChangeNotifier
+internal sealed class LibraryChangeNotifier : IDisposable
 {
     private const int MaxFolderWalkDepth = 4;
 
@@ -47,6 +60,9 @@ internal sealed class LibraryChangeNotifier
     private readonly IFileSystem? _fileSystem;
     private readonly object _pendingGate = new();
     private readonly List<RefreshTarget> _pending = new();
+    private readonly object _lookGate = new();
+    private readonly Dictionary<string, int> _lookingAway = new(RootPolicy.PathComparer);
+    private DateTime _lookBackUtc;
     private Timer? _timer;
     private DateTime _firstPendingUtc;
     private bool _directCallMissing;
@@ -113,8 +129,120 @@ internal sealed class LibraryChangeNotifier
             _pending.AddRange(targets);
             var due = _firstPendingUtc + MaxDelay - now;
             var wait = due < Delay ? (due > TimeSpan.Zero ? due : TimeSpan.Zero) : Delay;
-            _timer ??= new Timer(_ => Flush());
+            _timer ??= new Timer(_ => FlushSafely());
             _timer.Change(wait, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    /// <summary>
+    /// Has Jellyfin's library monitor look away from a folder the plugin is about to change
+    /// (<see cref="ILibraryMonitor.ReportFileSystemChangeBeginning"/>), when the changes can be reported as targeted
+    /// refreshes; <see cref="LookBack"/> ends it. Returns whether it did.
+    /// </summary>
+    public bool LookAway(string dir)
+    {
+        if (_providers == null || _fileSystem == null || _queueMissing || string.IsNullOrWhiteSpace(dir))
+        {
+            return false;
+        }
+
+        try
+        {
+            _monitor.ReportFileSystemChangeBeginning(dir);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not have the library monitor look away from {Dir}", dir);
+            return false;
+        }
+
+        lock (_lookGate)
+        {
+            _lookingAway[dir] = _lookingAway.TryGetValue(dir, out var count) ? count + 1 : 1;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Ends <see cref="LookAway"/> for these folders: Jellyfin's monitor watches them again 45 seconds later
+    /// (<see cref="ILibraryMonitor.ReportFileSystemChangeComplete"/>, without a refresh of its own).
+    /// </summary>
+    public void LookBack(IEnumerable<string> dirs)
+    {
+        foreach (var dir in dirs)
+        {
+            lock (_lookGate)
+            {
+                if (!_lookingAway.TryGetValue(dir, out var count))
+                {
+                    continue;
+                }
+
+                if (count <= 1)
+                {
+                    _lookingAway.Remove(dir);
+                }
+                else
+                {
+                    _lookingAway[dir] = count - 1;
+                }
+
+                var until = DateTime.UtcNow + MonitorComesBackAfter;
+                if (until > _lookBackUtc)
+                {
+                    _lookBackUtc = until;
+                }
+            }
+
+            try
+            {
+                _monitor.ReportFileSystemChangeComplete(dir, refreshPath: false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not have the library monitor watch {Dir} again", dir);
+            }
+        }
+    }
+
+    // Jellyfin's monitor ignores a folder it was told to look away from until 45 seconds after the change is complete,
+    // and with it any change reported for that folder, a folder inside it or its parent; a little margin on top.
+    private static readonly TimeSpan MonitorComesBackAfter = TimeSpan.FromSeconds(50);
+
+    private bool MonitorLooksAway
+    {
+        get
+        {
+            lock (_lookGate)
+            {
+                return _lookingAway.Count > 0 || DateTime.UtcNow < _lookBackUtc;
+            }
+        }
+    }
+
+    /// <summary>Stops the timer and queues what is still pending (the plugin is stopping).</summary>
+    public void Dispose()
+    {
+        lock (_pendingGate)
+        {
+            _timer?.Dispose();
+            _timer = null;
+        }
+
+        FlushSafely();
+    }
+
+    // A timer callback must never throw: an unhandled exception there ends the process.
+    private void FlushSafely()
+    {
+        try
+        {
+            Flush();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not ask Jellyfin to refresh the changed paths");
         }
     }
 
@@ -198,6 +326,31 @@ internal sealed class LibraryChangeNotifier
     {
         bool IsRoot(string path) => roots != null && roots.Any(r => RootPolicy.PathEquals(RootPolicy.Canonicalize(r.Dir) ?? r.Dir, path));
 
+        // One lookup per folder: a stream address change passes thousands of files in a few hundred folders.
+        var itemCache = new Dictionary<string, Guid?>(RootPolicy.PathComparer);
+        Guid? FolderItem(string path)
+        {
+            if (!itemCache.TryGetValue(path, out var id))
+            {
+                id = findFolderItem(path);
+                itemCache[path] = id;
+            }
+
+            return id;
+        }
+
+        var strmCache = new Dictionary<string, List<string>>(RootPolicy.PathComparer);
+        List<string> StrmsIn(string dir)
+        {
+            if (!strmCache.TryGetValue(dir, out var list))
+            {
+                list = strmFilesIn(dir).Select(RootPolicy.Canonicalize).OfType<string>().ToList();
+                strmCache[dir] = list;
+            }
+
+            return list;
+        }
+
         var paths = new HashSet<string>(RootPolicy.PathComparer);
         foreach (var file in changedFiles)
         {
@@ -207,21 +360,26 @@ internal sealed class LibraryChangeNotifier
                 continue;
             }
 
+            var dir = Path.GetDirectoryName(path);
             if (path.EndsWith(".strm", StringComparison.OrdinalIgnoreCase))
             {
                 paths.Add(path);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    paths.UnionWith(VersionsOf(path, StrmsIn(dir), FolderItem(dir) != null));
+                }
+
                 continue;
             }
 
-            var dir = Path.GetDirectoryName(path);
             if (string.IsNullOrEmpty(dir))
             {
                 continue;
             }
 
-            var strms = strmFilesIn(dir).Select(RootPolicy.Canonicalize).OfType<string>().ToList();
+            var strms = StrmsIn(dir);
             var name = Path.GetFileNameWithoutExtension(path);
-            var owners = strms.Where(s => name.StartsWith(Path.GetFileNameWithoutExtension(s), StringComparison.OrdinalIgnoreCase)).ToList();
+            var owners = strms.Where(s => IsSidecarOf(name, Path.GetFileNameWithoutExtension(s))).ToList();
             if (owners.Count > 0)
             {
                 paths.UnionWith(owners);
@@ -253,7 +411,7 @@ internal sealed class LibraryChangeNotifier
             Guid itemId = Guid.Empty;
             for (var current = path; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
             {
-                if (findFolderItem(current) is { } id)
+                if (FolderItem(current) is { } id)
                 {
                     anchor = current;
                     itemId = id;
@@ -288,6 +446,50 @@ internal sealed class LibraryChangeNotifier
 
         var targets = Collapse(byItem.Select(kv => new RefreshTarget(kv.Key, kv.Value.Anchor, kv.Value.Paths.ToList())));
         return (targets, unresolved);
+    }
+
+    /// <summary>
+    /// The other versions of <paramref name="strmPath"/> among the .strm files of its folder. Jellyfin makes a version's
+    /// item only while it refreshes the primary version (Video.RefreshedOwnedItems), and drops a vanished one the same way,
+    /// so they all have to be listed. In a folder that is not an item (a movie's own folder) every .strm is a version of
+    /// the movie; in a season (an item) only the files of the same episode (the same SxxEyy) are.
+    /// </summary>
+    internal static IEnumerable<string> VersionsOf(string strmPath, IEnumerable<string> folderStrms, bool folderIsItem)
+    {
+        if (!folderIsItem)
+        {
+            return folderStrms;
+        }
+
+        var episode = EpisodeKey(Path.GetFileNameWithoutExtension(strmPath));
+        return episode == null
+            ? Enumerable.Empty<string>()
+            : folderStrms.Where(s => string.Equals(EpisodeKey(Path.GetFileNameWithoutExtension(s)), episode, StringComparison.Ordinal));
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex EpisodeToken =
+        new(@"(?<![A-Za-z0-9])S(\d{1,3})E(\d{1,4})(?!\d)", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    // "S01E02" in a file name, with leading zeros dropped; null when there is none.
+    private static string? EpisodeKey(string name)
+    {
+        var match = EpisodeToken.Match(name);
+        return match.Success ? $"S{int.Parse(match.Groups[1].Value)}E{int.Parse(match.Groups[2].Value)}" : null;
+    }
+
+    /// <summary>
+    /// True when a file named <paramref name="name"/> belongs to the .strm <paramref name="strmName"/>: the same name, or the
+    /// same name followed by a separator (<c>X.nfo</c>, <c>X-thumb.jpg</c>, <c>X.en.srt</c>), so that <c>S01E1</c> does not
+    /// claim <c>S01E10.nfo</c>.
+    /// </summary>
+    internal static bool IsSidecarOf(string name, string strmName)
+    {
+        if (!name.StartsWith(strmName, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return name.Length == strmName.Length || name[strmName.Length] is '-' or '.' or '_' or ' ' or '[';
     }
 
     /// <summary>
@@ -441,6 +643,22 @@ internal sealed class LibraryChangeNotifier
 
     private void Report(string path)
     {
+        // While the monitor looks away from the plugin's own changes it would drop a direct report for those folders:
+        // the report then goes out when the monitor watches again (45 seconds), as the begin/complete pair does.
+        if (MonitorLooksAway)
+        {
+            try
+            {
+                _monitor.ReportFileSystemChangeComplete(path, refreshPath: true);
+                _logger.LogInformation("Asked Jellyfin to refresh {Path} in 45 seconds, once its library monitor watches the plugin's folders again", path);
+                return;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "ReportFileSystemChangeComplete failed for {Path}", path);
+            }
+        }
+
         if (!_directCallMissing)
         {
             try

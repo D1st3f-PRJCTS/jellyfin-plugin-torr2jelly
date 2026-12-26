@@ -822,6 +822,10 @@ public sealed class StaleReleaseService
     {
         public OutcomeKind Kind { get; set; }
         public bool Transient { get; set; }
+
+        /// <summary>No other candidate is tried: the refusal was about the old placement, not about the release.</summary>
+        public bool Stop { get; set; }
+
         public string? Reason { get; set; }
         public TorrentSearchResult? Picked { get; set; }
         public string? Hash { get; set; }
@@ -935,7 +939,7 @@ public sealed class StaleReleaseService
             var done = target.IsSeries
                 ? await TrySeriesAsync(target, candidate, held, outcome, ct)
                 : await TryMovieAsync(target, candidate, held, config, outcome, ct);
-            if (done || outcome.Reason == GrabLimitReason)
+            if (done || outcome.Stop || outcome.Reason == GrabLimitReason)
             {
                 break;
             }
@@ -1051,6 +1055,8 @@ public sealed class StaleReleaseService
             return false;
         }
 
+        // From the add to the placement the automatic sync must not lay the new torrent out as an item of its own.
+        using var reservation = _engine.ReservePlacement(metadata.Hash);
         var torrent = await UploadAsync(data!, metadata.Hash, release.Title, target.Torrent.Category, ct);
         if (torrent == null)
         {
@@ -1073,10 +1079,10 @@ public sealed class StaleReleaseService
         {
             // In place: the old .strm plays the new torrent (same item, same watched state).
             var swapped = await _engine.ReplaceMovieStreamAsync(target.Hash, torrent, selected[0].Id, release.Title, ct, StrmEngine.AddedByStaleReplace);
-            if (!swapped.Success)
+            if (!swapped.Success && swapped.ErrorMessage == StrmEngine.MovieSwapSeveralFilesMessage)
             {
-                // A torrent that plays several files (a pack): the new version is added and the old one's files go, with
-                // their watched state carried over.
+                // The old torrent plays several files (a collection): the new version is added and the old one's files go,
+                // with their watched state carried over.
                 swapped = await AddVersionAsync(target, torrent, selected[0], release, ct);
                 if (swapped.Success)
                 {
@@ -1087,9 +1093,13 @@ public sealed class StaleReleaseService
 
             if (!swapped.Success)
             {
+                // Any other refusal says something about the old placement, not about this release: no other release
+                // would fare better, so the search stops here with the reason.
                 recorder.Reject(release, "write_failed", swapped.ErrorMessage);
                 await RemoveIfUnreferencedAsync(hash, ct);
-                outcome.Transient = true;
+                outcome.Transient = string.Equals(swapped.ErrorMessage, "discovery recovery pending", StringComparison.Ordinal);
+                outcome.Reason = "заміну знайдено, але поставити її на місце старої не вдалося: " + swapped.ErrorMessage;
+                outcome.Stop = true;
                 return false;
             }
 
@@ -1198,6 +1208,8 @@ public sealed class StaleReleaseService
             .SelectMany(f => Enumerable.Range(f.Episode, Math.Max(1, f.LastEpisode - f.Episode + 1)).Select(e => (f.Season, e)))
             .ToHashSet();
 
+        // From the add to the placement the automatic sync must not lay the new torrent out as a series of its own.
+        using var reservation = _engine.ReservePlacement(hash);
         var torrent = await UploadAsync(data!, hash, release.Title, target.Torrent.Category, ct);
         if (torrent == null)
         {
@@ -1298,10 +1310,14 @@ public sealed class StaleReleaseService
             default:
                 entry.State = "no_replacement";
                 entry.NextCheckUtc = now + (outcome.Transient ? RetrySoon : RetryStale);
-                entry.Message = "реліз неактуальний, заміни не знайдено" + (outcome.Reason != null ? " (" + outcome.Reason + ")" : string.Empty);
+                entry.Message = outcome.Stop && outcome.Reason != null
+                    ? "реліз неактуальний; " + outcome.Reason
+                    : "реліз неактуальний, заміни не знайдено" + (outcome.Reason != null ? " (" + outcome.Reason + ")" : string.Empty);
                 if (!outcome.Transient)
                 {
-                    NotifyOnce(entry, $"⚠️ Реліз неактуальний, заміни не знайдено: {what}\n{entry.ReleaseTitle}\nЧому неактуальний: {Explain(entry.Signals)}");
+                    NotifyOnce(entry, outcome.Stop && outcome.Reason != null
+                        ? $"⚠️ Реліз неактуальний, {outcome.Reason}: {what}\n{entry.ReleaseTitle}"
+                        : $"⚠️ Реліз неактуальний, заміни не знайдено: {what}\n{entry.ReleaseTitle}\nЧому неактуальний: {Explain(entry.Signals)}");
                 }
 
                 return;

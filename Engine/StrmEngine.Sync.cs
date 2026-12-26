@@ -262,7 +262,8 @@ public partial class StrmEngine
             {
                 report.Synced++;
             }
-            else if (string.Equals(result.ErrorMessage, MetadataNotReadyMessage, StringComparison.Ordinal))
+            else if (string.Equals(result.ErrorMessage, MetadataNotReadyMessage, StringComparison.Ordinal) ||
+                     string.Equals(result.ErrorMessage, PlacementReservedMessage, StringComparison.Ordinal))
             {
                 report.SkippedNotReady++;
             }
@@ -341,6 +342,9 @@ public partial class StrmEngine
 
         if (IsDiscoveryPending(hash))
             return new StrmSyncResult { TorrentHash = hash, ErrorMessage = "discovery verification pending; automatic sync suppressed" };
+
+        if (IsPlacementReserved(hash))
+            return new StrmSyncResult { TorrentHash = hash, ErrorMessage = PlacementReservedMessage };
 
         var result = new StrmSyncResult
         {

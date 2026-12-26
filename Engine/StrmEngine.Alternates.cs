@@ -595,10 +595,12 @@ public partial class StrmEngine
     /// <summary>
     /// Puts torrent <paramref name="torrent"/> in the place of the movie stream of torrent <paramref name="oldHash"/>: the
     /// old .strm is overwritten in place with the new stream (the same file, so the same Jellyfin item with its watched
-    /// state and metadata), the new torrent is registered as a version of that item (which no sync ever rewrites) and the
+    /// state and metadata), the new torrent takes over the old one's placement with its kind (a movie folder of its own
+    /// stays one: the sync keeps writing its NFO, "change category" still lays it out; a version stays a version) and the
     /// old one's placement is forgotten. All of it is one transaction. The old torrent stays in TorrServer: the caller
-    /// removes it once nothing uses it. Refused unless the old torrent plays exactly one .strm, inside the managed roots,
-    /// and the new torrent is not placed anywhere yet; <paramref name="mainFileId"/> is the new torrent's movie file.
+    /// removes it once nothing uses it. Refused unless the old torrent plays exactly one .strm, inside the managed roots
+    /// (<see cref="MovieSwapSeveralFilesMessage"/> when it plays several), and the new torrent is not placed anywhere yet
+    /// (neither in the manifest nor by its .strm files); <paramref name="mainFileId"/> is the new torrent's movie file.
     /// </summary>
     public async Task<AlternateStreamResultDto> ReplaceMovieStreamAsync(
         string oldHash, TorrTorrent torrent, int mainFileId, string? torrentTitle, CancellationToken cancellationToken = default, string? addedBy = null)
@@ -639,7 +641,7 @@ public partial class StrmEngine
             var files = oldEntry.AllFiles().Select(f => Canonicalize(f) ?? f).Distinct(PathComparer).ToList();
             if (files.Count != 1)
             {
-                result.ErrorMessage = "The old torrent plays more than one file.";
+                result.ErrorMessage = files.Count > 1 ? MovieSwapSeveralFilesMessage : "The old torrent plays no file.";
                 return result;
             }
 
@@ -652,7 +654,7 @@ public partial class StrmEngine
             }
 
             var before = _manifest.TryGet(hash, out var existing) ? existing : null;
-            if (before != null && (before.IsSeries || before.AllFiles().Any(File.Exists)))
+            if ((before != null && (before.IsSeries || before.AllFiles().Any(File.Exists))) || Index(managedRoots).FilesOf(hash).Any(s => File.Exists(s.Path)))
             {
                 result.ErrorMessage = "The new torrent is already placed in the library.";
                 return result;
@@ -670,24 +672,24 @@ public partial class StrmEngine
             {
                 await tx.WriteTextIfChangedAsync(strmPath, LayoutPlanner.StreamUrl(_daemonManager.GetStreamBaseUrl(), hash, main.Id), cancellationToken);
 
-                var dir = Canonicalize(oldEntry.Dir) ?? oldEntry.Dir;
-                var entry = new ManifestEntry
-                {
-                    Kind = ManifestEntry.KindAlternate,
-                    Dir = dir,
-                    Category = oldEntry.Category ?? GetCategoryNameForPath(dir, GetCategoryRoots()),
-                    StrmPath = strmPath,
-                    ItemId = oldEntry.ItemId,
-                    Title = !string.IsNullOrWhiteSpace(torrentTitle) ? torrentTitle : torrent.Title,
-                    TmdbId = oldEntry.TmdbId,
-                    ImdbId = oldEntry.ImdbId,
-                    TvdbId = oldEntry.TvdbId,
-                    AddedBy = addedBy ?? AddedByUser,
-                    AddedUtc = DateTime.UtcNow
-                };
+                // The old placement, kind and all, now of the new torrent: only its files and name change.
+                var entry = oldEntry.Clone();
+                entry.Dir = Canonicalize(oldEntry.Dir) ?? oldEntry.Dir;
+                entry.Category ??= GetCategoryNameForPath(entry.Dir, GetCategoryRoots());
+                entry.Files.Clear();
+                entry.Sources.Clear();
                 var id = main.Id.ToString(CultureInfo.InvariantCulture);
                 entry.Files[id] = entry.Record(strmPath);
                 entry.Sources[id] = main.Path;
+                entry.StrmPath = oldEntry.StrmPath != null || oldEntry.IsAlternate ? strmPath : null;
+                entry.Title = !string.IsNullOrWhiteSpace(torrentTitle) ? torrentTitle : torrent.Title;
+                entry.Stub = false;
+                entry.SeasonMap = null;
+                entry.PurgedUtc = null;
+                entry.FolderGoneUtc = null;
+                entry.GoneSinceUtc = null;
+                entry.AddedBy = addedBy ?? oldEntry.AddedBy ?? AddedByUser;
+                entry.AddedUtc = DateTime.UtcNow;
                 _manifest.Set(hash, entry);
                 _manifest.Remove(old);
                 Complete(tx, managedRoots);

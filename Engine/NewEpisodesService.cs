@@ -377,6 +377,7 @@ public sealed class NewEpisodesService
             outcome.Replaced += step.Replaced;
             outcome.ReleaseTitle = step.ReleaseTitle;
             outcome.Picked = step.Picked;
+            outcome.SeasonTitle = step.SeasonTitle ?? outcome.SeasonTitle;
             missing.ExceptWith(step.Added);
             real = _engine.ListSeriesEpisodes(item.Dir).Where(f => f.Hash != null).ToList();
         }

@@ -59,27 +59,27 @@ public static class StaleReleaseTests
         check(ReleaseOrigins.CleanDetailsUrl(null) == null && ReleaseOrigins.CleanDetailsUrl(" ") == null && ReleaseOrigins.CleanDetailsUrl("magnet:?xt=urn:btih:abc") == null && ReleaseOrigins.CleanDetailsUrl("ftp://tracker.example/t1") == null && ReleaseOrigins.CleanDetailsUrl("not a link") == null,
             "origins: anything that is not an http(s) link gives null");
 
-        check(ReleaseOrigins.TopicKey("https://tracker.example/t702288") == "tracker.example/t702288", "topic key: /t702288");
+        check(ReleaseOrigins.TopicKey("https://tracker.example/t702288") == "tracker.example/702288", "topic key: /t702288");
         var seoShort = ReleaseOrigins.TopicKey("https://forum.example/serial-example-show-s2e1-t=104652.html");
         var seoLong = ReleaseOrigins.TopicKey("https://forum.example/serial-example-show-s2e1-3-2026-web-dl-1080p-t=104652.html");
-        check(seoShort == "forum.example/t104652" && seoLong == seoShort, "topic key: the SEO links of one topic (title changed) give one key");
-        check(ReleaseOrigins.TopicKey("https://forum.example/viewtopic.php?t=123") == "forum.example/t123", "topic key: viewtopic.php?t=123");
-        check(ReleaseOrigins.TopicKey("https://forum.example/viewtopic.php?t=123&apikey=SECRET") == "forum.example/t123", "topic key: a key in the link never reaches the topic key");
-        check(ReleaseOrigins.TopicKey("https://unit3d.example/torrents/42115") == "unit3d.example/torrents/42115", "topic key: a numbered torrent page");
-        check(ReleaseOrigins.TopicKey("https://www.tracker.example/t5") == "tracker.example/t5", "topic key: www. is dropped");
-        check(ReleaseOrigins.TopicKey("https://TRACKER.example/t0005") == "tracker.example/t5", "topic key: the host is lower-cased and leading zeros go");
+        check(seoShort == "forum.example/104652" && seoLong == seoShort, "topic key: the SEO links of one topic (title changed) give one key");
+        check(ReleaseOrigins.TopicKey("https://forum.example/viewtopic.php?t=123") == "forum.example/123", "topic key: viewtopic.php?t=123");
+        check(ReleaseOrigins.TopicKey("https://forum.example/viewtopic.php?t=123&apikey=SECRET") == "forum.example/123", "topic key: a key in the link never reaches the topic key");
+        check(ReleaseOrigins.TopicKey("https://unit3d.example/torrents/42115") == "unit3d.example/42115", "topic key: a numbered torrent page");
+        check(ReleaseOrigins.TopicKey("https://www.tracker.example/t5") == "tracker.example/5", "topic key: www. is dropped");
+        check(ReleaseOrigins.TopicKey("https://TRACKER.example/t0005") == "tracker.example/5", "topic key: the host is lower-cased and leading zeros go");
         check(ReleaseOrigins.TopicKey("https://tracker.example/") == null && ReleaseOrigins.TopicKey("https://tracker.example") == null, "topic key: a root without a number is no page of its own");
         check(ReleaseOrigins.TopicKey(null) == null && ReleaseOrigins.TopicKey("garbage") == null, "topic key: null and garbage give null");
-        check(ReleaseOrigins.TopicKey("https://tracker.example/details.php?id=77") == "tracker.example/details.php?id=77", "topic key: an id parameter tells a page apart");
+        check(ReleaseOrigins.TopicKey("https://tracker.example/details.php?id=77") == "tracker.example/77", "topic key: an id parameter tells a page apart");
 
         var withLink = new TorrentSearchResult { DetailsUrl = "https://tracker.example/t9", Id = "https://elsewhere.example/t1" };
-        check(ReleaseOrigins.TopicKeyOf(withLink) == "tracker.example/t9", "topic key of a result: the details link first");
+        check(ReleaseOrigins.TopicKeyOf(withLink) == "tracker.example/9", "topic key of a result: the details link first");
         var guidOnly = new TorrentSearchResult { Id = "https://tracker.example/viewtopic.php?t=44", IdIsGenerated = false };
-        check(ReleaseOrigins.TopicKeyOf(guidOnly) == "tracker.example/t44", "topic key of a result: else its id when that is a lasting link");
+        check(ReleaseOrigins.TopicKeyOf(guidOnly) == "tracker.example/44", "topic key of a result: else its id when that is a lasting link");
         var generated = new TorrentSearchResult { Id = "https://tracker.example/viewtopic.php?t=44", IdIsGenerated = true };
         check(ReleaseOrigins.TopicKeyOf(generated) == null, "topic key of a result: a made-up id is no page");
         var topic = ReleaseOrigins.TopicOf(new TorrentSearchResult { Indexer = "Example", DetailsUrl = "https://tracker.example/t9", Title = "A", Size = 5, InfoHash = H('A'), PublishDate = new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc) })!;
-        check(topic.Key == "tracker.example/t9" && topic.Indexer == "Example" && topic.Size == 5 && topic.InfoHash == H('a') && topic.PublishedUtc != null, "topic of a result: indexer, key, size, normalised hash, date");
+        check(topic.Key == "tracker.example/9" && topic.Indexer == "Example" && topic.Size == 5 && topic.InfoHash == H('a') && topic.PublishedUtc != null, "topic of a result: indexer, key, size, normalised hash, date");
         check(ReleaseOrigins.TopicOf(new TorrentSearchResult { Title = "No page" }) == null, "topic of a result: none without a page");
     }
 
@@ -93,7 +93,7 @@ public static class StaleReleaseTests
         origins.Record(Listing("Example", "https://tracker.example/t100?passkey=SECRET", 5_000_000_000), hash);
         origins.Record(Listing("Example", "https://tracker.example/t100", 5_000_000_000), hash.ToUpperInvariant());
         var got = origins.Get(hash)!;
-        check(got.Topics.Count == 1 && got.Topics[0].Key == "tracker.example/t100" && got.Source == ReleaseOrigin.SourceGrab && got.RecordedUtc == t0, "store: the page of a downloaded torrent is recorded once, as a grab");
+        check(got.Topics.Count == 1 && got.Topics[0].Key == "tracker.example/100" && got.Source == ReleaseOrigin.SourceGrab && got.RecordedUtc == t0, "store: the page of a downloaded torrent is recorded once, as a grab");
         origins.Record(Listing("Other", "https://forum.example/viewtopic.php?t=7", 5_000_000_000), hash);
         check(origins.Get(hash)!.Topics.Count == 2, "store: another page of the same torrent is added");
         origins.Record(Listing("Example", "https://tracker.example/t101", 1), "not a hash");
@@ -102,11 +102,11 @@ public static class StaleReleaseTests
 
         var again = new ReleaseOrigins(dir.Path, NullLogger.Instance) { Clock = () => t0 };
         var reread = again.Get(hash)!;
-        check(reread.Topics.Select(t => t.Key).OrderBy(k => k).SequenceEqual(new[] { "forum.example/t7", "tracker.example/t100" }) && reread.Topics.All(t => t.Size == 5_000_000_000), "store: the pages survive a new instance (restart)");
+        check(reread.Topics.Select(t => t.Key).OrderBy(k => k).SequenceEqual(new[] { "forum.example/7", "tracker.example/100" }) && reread.Topics.All(t => t.Size == 5_000_000_000), "store: the pages survive a new instance (restart)");
         var file = File.ReadAllText(Path.Combine(dir.Path, "torr2jelly", "release-origins.json"));
         check(!file.Contains("SECRET", StringComparison.Ordinal) && !file.Contains("passkey", StringComparison.OrdinalIgnoreCase), "store: nothing secret reaches the file");
 
-        var bootstrap = new ReleaseOrigin { Source = ReleaseOrigin.SourceBootstrap, RecordedUtc = t0, Topics = { new ReleaseTopic { Indexer = "Example", Key = "tracker.example/t5" } } };
+        var bootstrap = new ReleaseOrigin { Source = ReleaseOrigin.SourceBootstrap, RecordedUtc = t0, Topics = { new ReleaseTopic { Indexer = "Example", Key = "tracker.example/5" } } };
         origins.Set(H('3'), bootstrap);
         origins.Record(Listing("Example", "https://tracker.example/t5", 9), H('3'));
         check(origins.Get(H('3'))!.Source == ReleaseOrigin.SourceGrab, "store: what a download says replaces what a search recognised");
@@ -131,7 +131,7 @@ public static class StaleReleaseTests
         var metadata = TorrentMetadata.Read(Fixture.Single("Sample.Movie.2020.mkv"))!;
         var release = Listing("Example", "https://tracker.example/t300", 900000000, title: "Sample Movie (2020) 1080p");
         memory.Remember(release, metadata, rejection: null, mainBytes: 900000000);
-        check(origins.Get(metadata.Hash)?.Topics.Single().Key == "tracker.example/t300", "grab memory: a torrent its files did not refuse records its page");
+        check(origins.Get(metadata.Hash)?.Topics.Single().Key == "tracker.example/300", "grab memory: a torrent its files did not refuse records its page");
 
         var refused = TorrentMetadata.Read(Fixture.Single("Sample.Other.2021.mkv"))!;
         memory.Remember(Listing("Example", "https://tracker.example/t301", 900000000), refused, rejection: "unsafe_files");
@@ -177,7 +177,7 @@ public static class StaleReleaseTests
     private static void Observing(Action<bool, string> check)
     {
         var hash = H('a');
-        const string Key = "tracker.example/t100";
+        const string Key = "tracker.example/100";
         const long Size = 5_000_000_000;
         ReleaseOrigin Origin(DateTime? published = null) => new() { Topics = { new ReleaseTopic { Indexer = "Example", Key = Key, Size = Size, PublishedUtc = published } } };
         var page = "https://tracker.example/t100";
@@ -204,7 +204,7 @@ public static class StaleReleaseTests
         check(StaleSignals.Observe(Origin(older), hash, cut).Inconclusive == 1, "observe: a long answer that only reaches newer releases may simply not reach the page");
 
         var elsewhere = StaleSignals.Observe(Origin(), hash, new[] { Listing("Example", "https://forum.example/viewtopic.php?t=7", Size, hash) });
-        check(elsewhere.NewTopics.Count == 1 && elsewhere.NewTopics[0].Key == "forum.example/t7" && elsewhere.Missing == 1, "observe: another page with our info-hash is a new topic to watch");
+        check(elsewhere.NewTopics.Count == 1 && elsewhere.NewTopics[0].Key == "forum.example/7" && elsewhere.Missing == 1, "observe: another page with our info-hash is a new topic to watch");
         check(StaleSignals.Observe(Origin(), hash, new[] { Listing("Example", page, Size, hash) }).NewTopics.Count == 0, "observe: a known page is not a new topic");
     }
 
@@ -214,7 +214,7 @@ public static class StaleReleaseTests
         const long Size = 5_000_000_000;
         const string Title = "Example Show (S2E1) (2026) WEB-DL 1080p";
         var byHash = StaleSignals.Recognize(hash, Title, Size, new[] { Listing("Example", "https://tracker.example/t1", 123, hash), Listing("Example", "https://tracker.example/t2", Size) });
-        check(byHash.Select(t => t.Key).SequenceEqual(new[] { "tracker.example/t1" }), "recognize: by info-hash (a listing of the torrent's size without a hash is not taken then)");
+        check(byHash.Select(t => t.Key).SequenceEqual(new[] { "tracker.example/1" }), "recognize: by info-hash (a listing of the torrent's size without a hash is not taken then)");
 
         var cross = StaleSignals.Recognize(hash, Title, Size, new[]
         {
@@ -222,14 +222,14 @@ public static class StaleReleaseTests
             Listing("Other", "https://forum.example/viewtopic.php?t=9", 7_000_000_000),
             Listing("Other", "https://forum.example/viewtopic.php?t=10", 7_000_000_001)
         });
-        check(cross.Select(t => t.Key).OrderBy(k => k).SequenceEqual(new[] { "forum.example/t9", "tracker.example/t1" }), "recognize: a cross-post without a hash of exactly the same size is the same torrent");
+        check(cross.Select(t => t.Key).OrderBy(k => k).SequenceEqual(new[] { "forum.example/9", "tracker.example/1" }), "recognize: a cross-post without a hash of exactly the same size is the same torrent");
 
         var near = StaleSignals.Recognize(hash, Title, Size, new[] { Listing("Example", "https://tracker.example/t3", Size + 1_000_000, title: "Example.Show.S2E1.2026.WEB-DL.1080p") });
-        check(near.Single().Key == "tracker.example/t3", "recognize: a size within 0.03% with the same name");
+        check(near.Single().Key == "tracker.example/3", "recognize: a size within 0.03% with the same name");
         var tooFar = StaleSignals.Recognize(hash, "Sample Movie (2020) 1080p", Size, new[] { Listing("Example", "https://tracker.example/t3", Size + 10_000_000, title: "Sample Movie (2020) 1080p") });
         check(tooFar.Count == 0, "recognize: a size 0.2% off is not the torrent's");
         var unnamed = StaleSignals.Recognize(hash, "Something Else (2020)", Size, new[] { Listing("Example", "https://tracker.example/t3", Size + 1_000_000, title: "Completely Different Name") });
-        check(unnamed.Single().Key == "tracker.example/t3", "recognize: a single listing of about the torrent's size is taken even under another name");
+        check(unnamed.Single().Key == "tracker.example/3", "recognize: a single listing of about the torrent's size is taken even under another name");
         var ambiguous = StaleSignals.Recognize(hash, "Something Else (2020)", Size, new[]
         {
             Listing("Example", "https://tracker.example/t3", Size + 1_000_000, title: "Completely Different Name"),
@@ -242,13 +242,13 @@ public static class StaleReleaseTests
             Listing("Example", "https://tracker.example/t3", Size + 500_000, title: "Completely Different Name"),
             Listing("Example", "https://tracker.example/t4", Size + 1_000_000, title: Title)
         });
-        check(named.Single().Key == "tracker.example/t4", "recognize: the listing that carries the torrent's name wins");
+        check(named.Single().Key == "tracker.example/4", "recognize: the listing that carries the torrent's name wins");
 
         // A season release re-uploaded under the same topic: the listing is bigger, newer, named like the season.
         var added = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
         var later = Listing("Example", "https://tracker.example/t5", Size * 2, title: "Example Show (S2E1-3) (2026) WEB-DL 1080p", published: added.AddDays(2));
         var season = StaleSignals.Recognize(hash, Title, Size, new[] { later }, added);
-        check(season.Count == 1 && season[0].Key == "tracker.example/t5" && season[0].Size == Size && season[0].Title == Title && season[0].InfoHash == null && season[0].PublishedUtc == null,
+        check(season.Count == 1 && season[0].Key == "tracker.example/5" && season[0].Size == Size && season[0].Title == Title && season[0].InfoHash == null && season[0].PublishedUtc == null,
             "recognize: the same season release at a later moment is recorded with the torrent's own size and name");
         var oldListing = Listing("Example", "https://tracker.example/t5", Size * 2, title: "Example Show (S2E1-3) (2026) WEB-DL 1080p", published: added.AddDays(-2));
         check(StaleSignals.Recognize(hash, Title, Size, new[] { oldListing }, added).Count == 0, "recognize: a listing published before the torrent was added is no later moment");
@@ -282,19 +282,27 @@ public static class StaleReleaseTests
         check(!trackerOnce.Stale && trackerOnce.Suspect && trackerOnce.Signals.Contains(StaleSignals.SignalTrackerUnregistered), "verdict: the tracker not knowing it once is suspect");
         check(V(e => { e.MissingCount = 1; e.ReplacedCount = 1; e.TrackerVerdict = StaleSignals.Unregistered; e.TrackerFails = 1; }) is { Stale: false, Suspect: true }, "verdict: three weak signals at once are still not stale");
 
-        check(V(e => { e.TrackerVerdict = StaleSignals.Unregistered; e.TrackerFails = 2; }) is { Stale: true } && V(e => { e.TrackerVerdict = StaleSignals.Frozen; e.TrackerFails = 3; }).Stale, "verdict: the tracker saying it twice is stale (unregistered, frozen)");
-        var pending = V(e => { e.TrackerVerdict = StaleSignals.Pending; e.TrackerFails = 9; });
+        void Dead(StaleEntryDto e, string verdict, int fails, double hoursAgo) { e.TrackerVerdict = verdict; e.TrackerFails = fails; e.TrackerFirstFailUtc = now.AddHours(-hoursAgo); }
+        check(V(e => Dead(e, StaleSignals.Unregistered, 2, 7)) is { Stale: true } && V(e => Dead(e, StaleSignals.Frozen, 3, 30)).Stale, "verdict: the tracker saying it twice, hours apart, is stale (unregistered, frozen)");
+        var tooSoon = V(e => Dead(e, StaleSignals.Unregistered, 2, 1));
+        check(!tooSoon.Stale && tooSoon.Suspect, "verdict: twice within hours is a tracker hiccup, only suspect");
+        check(!V(e => { e.TrackerVerdict = StaleSignals.Unregistered; e.TrackerFails = 5; }).Stale, "verdict: without a known first failure the tracker's word is not confirmed");
+        check(StaleSignals.TrackerConfirmed(Entry(e => Dead(e, StaleSignals.Unregistered, 2, 6)), now) && !StaleSignals.TrackerConfirmed(Entry(e => Dead(e, StaleSignals.Unregistered, 2, 5.9)), now)
+              && !StaleSignals.TrackerConfirmed(Entry(e => Dead(e, StaleSignals.Unregistered, 1, 50)), now) && !StaleSignals.TrackerConfirmed(Entry(e => Dead(e, StaleSignals.Pending, 4, 50)), now),
+            "verdict: TrackerConfirmed needs fails >= 2, six hours since the first one, and unregistered/frozen");
+        var pending = V(e => { e.TrackerVerdict = StaleSignals.Pending; e.TrackerFails = 9; e.TrackerFirstFailUtc = now.AddDays(-3); });
         check(!pending.Stale && !pending.Suspect && pending.Signals.Contains(StaleSignals.SignalTrackerPending), "verdict: a torrent in moderation is shown as a signal but is neither stale nor suspect");
         check(V(e => e.ReplacedCount = 2).Stale, "verdict: replaced in two checks is stale");
         check(V(e => { e.ReplacedCount = 1; e.ReplacedExact = true; }).Stale, "verdict: replaced once, exact, is stale");
 
-        var staleMissing = V(e => { e.MissingCount = 3; e.MissingSinceUtc = now.AddHours(-49); e.LastSeenSeeders = 0; });
-        check(staleMissing.Stale && staleMissing.Signals.Contains(StaleSignals.SignalNoSeeders), "verdict: missing three times over 48 hours with no seeders is stale");
-        check(V(e => { e.MissingCount = 3; e.MissingSinceUtc = now.AddHours(-49); e.LastSeenSeeders = 12; }) is { Stale: false, Suspect: true }, "verdict: missing but with seeders last seen is only suspect");
+        var staleMissing = V(e => { e.MissingCount = 3; e.MissingSinceUtc = now.AddHours(-49); e.ZeroSeedersSinceUtc = now.AddDays(-8); });
+        check(staleMissing.Stale && staleMissing.Signals.Contains(StaleSignals.SignalNoSeeders), "verdict: missing three times over 48 hours with the trackers reporting no seeders for a week is stale");
+        check(V(e => { e.MissingCount = 3; e.MissingSinceUtc = now.AddHours(-49); e.LastSeenSeeders = 0; }) is { Stale: false, Suspect: true }, "verdict: seeders seen as 0 in a search are not 'no seeders' (only the trackers' own answers count)");
+        check(V(e => { e.MissingCount = 3; e.MissingSinceUtc = now.AddHours(-49); e.ZeroSeedersSinceUtc = now.AddDays(-2); }) is { Stale: false, Suspect: true }, "verdict: no seeders for two days is not yet no_seeders");
         check(V(e => { e.MissingCount = 3; e.MissingSinceUtc = now.AddHours(-49); }) is { Stale: false, Suspect: true }, "verdict: only missing is suspect");
-        check(V(e => { e.MissingCount = 3; e.MissingSinceUtc = now.AddHours(-10); e.LastSeenSeeders = 0; }) is { Stale: false, Suspect: true }, "verdict: missing three times in under 48 hours is not enough");
-        check(V(e => { e.MissingCount = 2; e.MissingSinceUtc = now.AddHours(-70); e.LastSeenSeeders = 0; }) is { Stale: false, Suspect: true }, "verdict: missing twice is not enough");
-        check(V(e => { e.MissingCount = 3; e.MissingSinceUtc = now.AddHours(-49); e.TrackerVerdict = StaleSignals.Frozen; e.TrackerFails = 1; }).Stale, "verdict: missing for long plus the tracker once is stale");
+        check(V(e => { e.MissingCount = 3; e.MissingSinceUtc = now.AddHours(-10); e.ZeroSeedersSinceUtc = now.AddDays(-8); }) is { Stale: false, Suspect: true }, "verdict: missing three times in under 48 hours is not enough");
+        check(V(e => { e.MissingCount = 2; e.MissingSinceUtc = now.AddHours(-70); e.ZeroSeedersSinceUtc = now.AddDays(-8); }) is { Stale: false, Suspect: true }, "verdict: missing twice is not enough");
+        check(V(e => { e.MissingCount = 3; e.MissingSinceUtc = now.AddHours(-49); Dead(e, StaleSignals.Frozen, 1, 1); }).Stale, "verdict: missing for long plus the tracker once is stale");
         check(V(e => e.ZeroSeedersSinceUtc = now.AddDays(-8)) is { Stale: false, Suspect: true }, "verdict: nobody seeding for a week alone is only suspect");
     }
 
@@ -317,7 +325,7 @@ public static class StaleReleaseTests
     private static void Settings(Action<bool, string> check)
     {
         var defaults = new PluginConfiguration();
-        check(defaults.StaleCheckEnabled && defaults.StaleCheckIntervalHours == 24 && defaults.StaleSearchesPerRun == 25 && defaults.StaleReplacementsPerRun == 3 && defaults.NotifyStaleReleases, "settings: the stale-release defaults");
+        check(defaults.StaleCheckEnabled && defaults.StaleCheckIntervalHours == 24 && defaults.StaleSearchesPerRun == 10 && defaults.StaleReplacementsPerRun == 3 && defaults.NotifyStaleReleases, "settings: the stale-release defaults");
 
         PluginConfiguration Merge(string json)
         {

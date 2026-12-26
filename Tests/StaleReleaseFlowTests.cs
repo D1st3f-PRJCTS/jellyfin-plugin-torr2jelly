@@ -52,6 +52,13 @@ public sealed class StaleFixture : HttpMessageHandler, IHttpClientFactory, IDisp
     public Func<string, HttpResponseMessage>? ProbeResponder;
     public Func<HttpResponseMessage>? TorznabResponder;
     public Func<TrackerProbeResult?>? ProbeAnswer;
+    public Func<string, TrackerProbeResult?>? ProbeFor;
+    public List<string> ProbedHashes = new();
+    public List<string> Searches = new();
+    /// <summary>The indexer's answer for one search query (default: every offer).</summary>
+    public Func<string, List<object>>? Answer;
+    /// <summary>Runs inside the engine's upload of a .torrent (a race with the sync happens here).</summary>
+    public Func<string, Task>? OnUpload;
     public long EpisodeLength = 1000;
     private readonly Dictionary<string, byte[]> _torrents = new();
     private readonly ILibraryManager _lib;
@@ -107,7 +114,13 @@ public sealed class StaleFixture : HttpMessageHandler, IHttpClientFactory, IDisp
         Clock = () => Now,
         FindItem = FindItem,
         PlayingHashes = () => Playing,
-        Probe = (_, _) => { ProbeHookCalls++; return Task.FromResult(ProbeAnswer != null ? ProbeAnswer() : new TrackerProbeResult { Supported = true, Probed = false, Note = "no info" }); }
+        Probe = (hash, _) =>
+        {
+            ProbeHookCalls++;
+            ProbedHashes.Add(hash);
+            var result = ProbeFor != null ? ProbeFor(hash) : ProbeAnswer != null ? ProbeAnswer() : new TrackerProbeResult { Supported = true, Probed = false, Note = "no info" };
+            return Task.FromResult(result);
+        }
     };
 
     private BaseItem? FindItem(string path, bool folder)
@@ -271,7 +284,9 @@ public sealed class StaleFixture : HttpMessageHandler, IHttpClientFactory, IDisp
                 return new(HttpStatusCode.OK) { Content = new ByteArrayContent(_torrents[uri.AbsolutePath["/download/".Length..]]) };
             }
 
-            return Json(Offers);
+            var query = Uri.UnescapeDataString(uri.Query);
+            lock (Searches) Searches.Add(query);
+            return Json(Answer != null ? Answer(query) : Offers);
         }
 
         if (uri.Host == "torznab.example")
@@ -289,6 +304,7 @@ public sealed class StaleFixture : HttpMessageHandler, IHttpClientFactory, IDisp
                 var file = form.First(p => p.Headers.ContentDisposition?.Name?.Trim('"') == "file");
                 var meta = TorrentMetadata.Read(await file.ReadAsByteArrayAsync(ct))!;
                 Server[meta.Hash] = new Held { Title = Part("title") ?? meta.Name, Category = Part("category") ?? string.Empty, Files = meta.Files, Size = meta.Files.Sum(f => f.Length), Added = Now };
+                if (OnUpload != null) await OnUpload(meta.Hash);
                 return Json(Torrent(meta.Hash));
             }
 
@@ -341,6 +357,7 @@ public static class StaleReleaseFlowTests
         await EngineReplaceMovie(check);
         await ProbeClient(check);
         await SearchLinks(check);
+        await StaleReleaseReviewTests.RunAsync(check);
     }
 
     // ---------------------------------------------------------------- 3a. a season topic re-uploaded
@@ -355,7 +372,7 @@ public static class StaleReleaseFlowTests
         var first = await f.Run();
         var entry = f.Entry(oldHash);
         check(entry.State == "suspect" && entry.Origin == "known" && entry.ReplacedCount == 1 && !entry.ReplacedExact && !entry.Signals.Contains("tracker_unregistered"), "stale/season: the first run recognises the topic by its name and only suspects");
-        check(f.Origins.Get(oldHash) is { Source: ReleaseOrigin.SourceBootstrap } origin && origin.Topics.Single().Key == "forum.example/t104652" && origin.Topics[0].Size == f.Server[oldHash].Size, "stale/season: the page is recorded with the torrent's own size");
+        check(f.Origins.Get(oldHash) is { Source: ReleaseOrigin.SourceBootstrap } origin && origin.Topics.Single().Key == "forum.example/104652" && origin.Topics[0].Size == f.Server[oldHash].Size, "stale/season: the page is recorded with the torrent's own size");
         check(f.Downloads == 0 && f.Server.ContainsKey(oldHash) && first.Replaced == 0 && StaleFixture.HashOf(e01Path) == oldHash, "stale/season: nothing is downloaded or removed on a suspicion");
         var restarted = f.NewService().Status(all: true).Single();
         check(restarted.State == "suspect" && restarted.ReplacedCount == 1 && restarted.NextCheckUtc == f.Now.AddHours(24), "stale/season: the suspicion survives a restart (state file)");
@@ -367,7 +384,7 @@ public static class StaleReleaseFlowTests
         check(File.Exists(e01Path) && StaleFixture.HashOf(e01Path) == newHash, "stale/season: the episode's file is the same path, now playing the new hash");
         check(f.Strm().Count == 3 && f.Strm().Values.All(h => h == newHash), "stale/season: the new torrent's other episodes are written too");
         check(!f.Server.ContainsKey(oldHash) && f.Removed.Contains(oldHash, StringComparer.OrdinalIgnoreCase) && f.Server.ContainsKey(newHash), "stale/season: the old torrent is removed from the engine, the new one stays");
-        check(f.Downloads == 1 && f.Origins.Get(newHash)?.Topics.Single().Key == "forum.example/t104652", "stale/season: one .torrent downloaded, its page recorded for the new torrent");
+        check(f.Downloads == 1 && f.Origins.Get(newHash)?.Topics.Single().Key == "forum.example/104652", "stale/season: one .torrent downloaded, its page recorded for the new torrent");
     }
 
     // ---------------------------------------------------------------- 3b. a movie's page lists another info-hash
@@ -379,16 +396,17 @@ public static class StaleReleaseFlowTests
         check(f.Origins.Get(oldHash) is { Source: ReleaseOrigin.SourceGrab }, "stale/movie: the page was recorded when the torrent was grabbed");
         var newHash = f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.v2.mkv", 4 * Gb + 50_000_000, OldMovie, StaleFixture.Page + "200", withHash: true, published: f.Now.AddHours(-5));
         var before = f.AllStrms().ToList();
+        var oldBefore = f.Engine.GetManifestEntry(oldHash)!;
 
         var report = await f.Run();
         var entry = f.Entry(oldHash);
         check(entry.State == "replaced" && entry.NewHash == newHash && report.Replaced == 1 && entry.ReplacedExact, "stale/movie: one run is enough when the page lists another info-hash");
         check(File.Exists(strm) && StaleFixture.HashOf(strm) == newHash && f.AllStrms().Count() == before.Count, "stale/movie: the same .strm plays the new hash, no second file");
         var manifest = f.Engine.GetManifestEntry(newHash);
-        check(manifest != null && manifest.Kind == ManifestEntry.KindAlternate && manifest.StrmPath == strm && manifest.AddedBy == StrmEngine.AddedByStaleReplace && f.Engine.GetManifestEntry(oldHash) == null,
-            "stale/movie: the new hash is a manifest alternate, the old one is forgotten");
+        check(manifest != null && oldBefore.Kind == ManifestEntry.KindMovie && manifest.Kind == oldBefore.Kind && manifest.Dir == oldBefore.Dir && manifest.StrmPath == oldBefore.StrmPath && manifest.AddedBy == StrmEngine.AddedByStaleReplace && f.Engine.GetManifestEntry(oldHash) == null,
+            "stale/movie: the new hash takes over the old placement with its kind (a movie stays a movie), the old one is forgotten");
         check(!f.Server.ContainsKey(oldHash) && f.Removed.Contains(oldHash, StringComparer.OrdinalIgnoreCase) && f.Server.ContainsKey(newHash), "stale/movie: the old torrent is removed from the engine");
-        check(f.Origins.Get(newHash)?.Topics.Single().Key == "tracker.example/t200", "stale/movie: the new torrent keeps the page");
+        check(f.Origins.Get(newHash)?.Topics.Single().Key == "tracker.example/200", "stale/movie: the new torrent keeps the page");
     }
 
     // ---------------------------------------------------------------- 3c. a lower resolution is one more version
@@ -396,7 +414,7 @@ public static class StaleReleaseFlowTests
     {
         using var f = new StaleFixture();
         var (oldHash, strm) = await f.AddMovie("Sample.Movie.2020.2160p.WEB-DL.mkv", 9 * Gb, "Sample Movie (2020) 2160p WEB-DL");
-        f.Server[oldHash].Trackers = new() { f.Tracker(1, at: f.Now.AddHours(-1)) };
+        f.Server[oldHash].Trackers = new() { f.Tracker(1, at: f.Now.AddHours(-7)) };
         var lower = f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.UKR.mkv", 3 * Gb, "Sample Movie (2020) 1080p WEB-DL UKR", StaleFixture.Page + "300", withHash: true);
         f.ProbeAnswer = () => new TrackerProbeResult { Supported = true, Probed = true, Trackers = new() { f.Tracker(2) } };
 
@@ -415,19 +433,71 @@ public static class StaleReleaseFlowTests
         check(f.Server.ContainsKey(lower) && f.Engine.GetManifestEntry(lower)!.AllFiles().All(File.Exists), "stale/version: the new version stays");
     }
 
-    // ---------------------------------------------------------------- 3d. the old one had Ukrainian audio
+    // ---------------------------------------------------------------- 3d. the audio language is not weighed
     private static async Task WorseOnly(Action<bool, string> check)
     {
-        using var f = new StaleFixture();
-        var (oldHash, strm) = await f.AddMovie("Sample.Movie.2020.1080p.WEB-DL.UKR.mkv", 4 * Gb, OldMovie + " UKR");
-        f.Server[oldHash].Trackers = new() { f.Tracker(2) };
-        f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.ENG.mkv", 4 * Gb, OldMovie + " ENG", StaleFixture.Page + "400", withHash: true);
+        // The old torrent had Ukrainian audio, the replacement does not: it is taken in place when the picture is as good,
+        // whatever the profile's language setting says.
+        using (var f = new StaleFixture())
+        {
+            f.Config.QualityUkrainianAudio = "required";
+            var (oldHash, strm) = await f.AddMovie("Sample.Movie.2020.1080p.WEB-DL.UKR.mkv", 4 * Gb, OldMovie + " UKR");
+            f.Server[oldHash].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
+            var other = f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.ENG.mkv", 4 * Gb, OldMovie + " ENG", StaleFixture.Page + "400", withHash: true);
 
-        var report = await f.Run();
-        var entry = f.Entry(oldHash);
-        check(entry.State == "worse_only" && entry.Message!.Contains("української"), "stale/worse: only a release without Ukrainian audio is found: worse_only");
-        check(f.Downloads == 0 && f.Removed.Count == 0 && f.Uploads == 0 && File.Exists(strm) && StaleFixture.HashOf(strm) == oldHash && f.Server.ContainsKey(oldHash), "stale/worse: nothing is downloaded or removed");
-        check(entry.Candidates.Any(c => c.Rejection == "worse_no_ukrainian") && report.Replaced == 0 && report.Stale == 1, "stale/worse: the candidate is recorded as refused for it, the report counts the stale one");
+            await f.Run();
+            var entry = f.Entry(oldHash);
+            check(entry.State == "replaced" && entry.NewHash == other && StaleFixture.HashOf(strm) == other, "stale/language: a replacement without Ukrainian audio takes the place of one with it (even with 'required' in the settings)");
+            check(!f.Server.ContainsKey(oldHash) && f.Server.ContainsKey(other) && !entry.Candidates.Any(c => c.Rejection is "worse_no_ukrainian" or "no_ukrainian"), "stale/language: the language is no reason to refuse a candidate");
+        }
+
+        // A worse picture is a version next to it, language or not.
+        using (var f = new StaleFixture())
+        {
+            var (oldHash, strm) = await f.AddMovie("Sample.Movie.2020.1080p.WEB-DL.UKR.mkv", 4 * Gb, OldMovie + " UKR");
+            f.Server[oldHash].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
+            var lower = f.OfferMovie("Sample.Movie.2020.720p.WEB-DL.mkv", 2 * Gb, "Sample Movie (2020) 720p WEB-DL", StaleFixture.Page + "401", withHash: true);
+            await f.Run();
+            var entry = f.Entry(oldHash);
+            check(entry.State == "version_added" && entry.NewHash == lower && StaleFixture.HashOf(strm) == oldHash && f.Removed.Count == 0, "stale/language: a worse picture without Ukrainian audio is added as a version, the old one stays");
+        }
+
+        // A candidate with Ukrainian audio has no advantage over the same one without: the seeders decide.
+        using (var f = new StaleFixture())
+        {
+            var (oldHash, _) = await f.AddMovie(OldFile, 4 * Gb, OldMovie);
+            f.Server[oldHash].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
+            var ukr = f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.UKR.mkv", 4 * Gb + 10, OldMovie + " UKR", StaleFixture.Page + "402", withHash: true, seeders: 5);
+            var plain = f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.ENG.mkv", 4 * Gb + 20, OldMovie + " ENG", StaleFixture.Page + "403", withHash: true, seeders: 9);
+            await f.Run();
+            var entry = f.Entry(oldHash);
+            check(entry.State == "replaced" && entry.NewHash == plain && f.Downloads == 1, "stale/language: the same picture with Ukrainian audio does not beat one with more seeders");
+            var scores = entry.Candidates.ToDictionary(c => c.Title, c => c.Score ?? 0);
+            check(Math.Abs(scores[OldMovie + " UKR"] - scores[OldMovie + " ENG"]) < 50, "stale/language: the scores differ by no language bonus (the normal profile adds 100)");
+        }
+
+        // A state kept by the earlier build is looked for again.
+        using (var f = new StaleFixture())
+        {
+            var hash = StaleFixture.Hash("kept");
+            File.WriteAllText(Path.Combine(f.Root, "data", "torr2jelly-stale.json"), "{\"Items\":[{\"Hash\":\"" + hash + "\",\"Name\":\"Sample Movie\",\"State\":\"worse_only\"},{\"Hash\":\"" + StaleFixture.Hash("other") + "\",\"State\":\"stale\"}]}");
+            var states = f.NewService().Status(all: true).ToDictionary(e => e.Hash, e => e.State);
+            check(states[hash] == "no_replacement" && states[StaleFixture.Hash("other")] == "stale", "stale/language: a stored 'worse_only' becomes 'no_replacement' when the state is loaded");
+        }
+
+        // The profile without the language keeps the rest.
+        var cfg = new PluginConfiguration { QualityUkrainianAudio = "required", QualityMaxResolution = 1080, QualityHdrPreference = "prefer", QualityRejectDolbyVisionWithoutHdr = true, QualityMinMovieSizeMb = 100, QualityMaxMovieSizeMb = 5000, QualityMaxEpisodeSizeMb = 800 };
+        var profile = QualityProfile.FromConfig(cfg);
+        var bare = profile.WithoutLanguage();
+        check(bare.UkrainianAudio == "any" && bare.MaxResolution == profile.MaxResolution && bare.Hdr == profile.Hdr && bare.RejectDolbyVisionWithoutHdr == profile.RejectDolbyVisionWithoutHdr
+              && bare.MinMovieBytes == profile.MinMovieBytes && bare.MaxMovieBytes == profile.MaxMovieBytes && bare.MaxEpisodeBytes == profile.MaxEpisodeBytes && profile.UkrainianAudio == "required",
+            "WithoutLanguage: only the language is dropped, every other field is copied, the original is untouched");
+        TorrentSearchResult R(string title, long size = 0) => new() { Title = title, Size = size, Seeders = 5, DownloadUrl = "http://x/y", IsFreeleech = true };
+        check(!profile.Evaluate(R("Sample Movie 1080p"), false).Accepted && bare.Evaluate(R("Sample Movie 1080p"), false).Accepted, "WithoutLanguage: 'required' no longer refuses a release without Ukrainian audio");
+        check(bare.Evaluate(R("Sample Movie 2160p UKR"), false).Rejection == "resolution_too_high" && bare.Evaluate(R("Sample Movie 1080p DV"), false).Rejection == "dv_without_hdr" && bare.Evaluate(R("Sample Movie 1080p", 9000L * 1024 * 1024), false).Rejection == "too_large", "WithoutLanguage: the picture rules still apply");
+        double Score(QualityProfile p, string title) { var r = R(title); return p.Score(r, ReleaseLabels.Parse(r)); }
+        check(Score(bare, "Sample Movie 1080p UKR") == Score(bare, "Sample Movie 1080p") && Score(QualityProfile.FromConfig(new PluginConfiguration()), "Sample Movie 1080p UKR") > Score(QualityProfile.FromConfig(new PluginConfiguration()), "Sample Movie 1080p") + 50,
+            "WithoutLanguage: Ukrainian audio adds nothing to the score (the normal profile gives it a large bonus)");
     }
 
     // ---------------------------------------------------------------- 3e. nothing to replace it with
@@ -435,7 +505,7 @@ public static class StaleReleaseFlowTests
     {
         using var f = new StaleFixture();
         var (oldHash, strm) = await f.AddMovie(OldFile, 4 * Gb, OldMovie);
-        f.Server[oldHash].Trackers = new() { f.Tracker(3, "Torrent frozen and cannot be downloaded") };
+        f.Server[oldHash].Trackers = new() { f.Tracker(3, "Torrent frozen and cannot be downloaded", f.Now.AddHours(-7)) };
 
         await f.Run();
         var entry = f.Entry(oldHash);
@@ -450,7 +520,7 @@ public static class StaleReleaseFlowTests
         using (var f = new StaleFixture())
         {
             var (oldHash, strm) = await f.AddMovie(OldFile, 4 * Gb, OldMovie);
-            f.Server[oldHash].Trackers = new() { f.Tracker(2) };
+            f.Server[oldHash].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
             f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.v2.mkv", 4 * Gb + 1, OldMovie, StaleFixture.Page + "500", withHash: true);
             f.Playing.Add(oldHash);
             await f.Run();
@@ -467,7 +537,7 @@ public static class StaleReleaseFlowTests
         {
             f.Config.StaleReplacementsPerRun = 0;
             var (oldHash, strm) = await f.AddMovie(OldFile, 4 * Gb, OldMovie);
-            f.Server[oldHash].Trackers = new() { f.Tracker(2) };
+            f.Server[oldHash].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
             f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.v2.mkv", 4 * Gb + 1, OldMovie, StaleFixture.Page + "500", withHash: true);
             await f.Run();
             var entry = f.Entry(oldHash);
@@ -479,8 +549,8 @@ public static class StaleReleaseFlowTests
             f.Config.StaleReplacementsPerRun = 1;
             var (a, strmA) = await f.AddMovie(OldFile, 4 * Gb, OldMovie);
             var (b, strmB) = await f.AddMovie("Second.Sample.2021.1080p.WEB-DL.mkv", 3 * Gb, "Second Sample (2021) 1080p WEB-DL");
-            f.Server[a].Trackers = new() { f.Tracker(2) };
-            f.Server[b].Trackers = new() { f.Tracker(2) };
+            f.Server[a].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
+            f.Server[b].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
             f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.v2.mkv", 4 * Gb + 1, OldMovie, StaleFixture.Page + "500", withHash: true);
             f.OfferMovie("Second.Sample.2021.1080p.WEB-DL.v2.mkv", 3 * Gb + 1, "Second Sample (2021) 1080p WEB-DL", StaleFixture.Page + "501", withHash: true);
             await f.Run();
@@ -604,7 +674,7 @@ public static class StaleReleaseFlowTests
         using var f = new StaleFixture();
         f.Service.IsPlayedByAll = _ => true;
         var (hash, strm) = await f.AddMovie(OldFile, 4 * Gb, OldMovie);
-        f.Server[hash].Trackers = new() { f.Tracker(2) };
+        f.Server[hash].Trackers = new() { f.Tracker(2, at: f.Now.AddHours(-7)) };
         f.OfferMovie("Sample.Movie.2020.1080p.WEB-DL.v2.mkv", 4 * Gb + 1, OldMovie, StaleFixture.Page + "800", withHash: true);
         await f.Run();
         var entry = f.Entry(hash);
@@ -618,6 +688,7 @@ public static class StaleReleaseFlowTests
         var (oldHash, strm) = await f.AddMovie(OldFile, 4 * Gb, OldMovie);
         var oldEntryJson = JsonSerializer.Serialize(f.Engine.GetManifestEntry(oldHash));
         var oldText = File.ReadAllText(strm);
+        var oldBefore = f.Engine.GetManifestEntry(oldHash)!;
 
         TorrTorrent Fresh(string file, long length, out string hash)
         {
@@ -656,7 +727,10 @@ public static class StaleReleaseFlowTests
         var after = f.Engine.GetManifestEntry(otherHash);
         check(done.Success && done.StrmFilePath == strm && done.TorrentHash == otherHash, "replace movie: success reports the same .strm");
         check(File.Exists(strm) && File.ReadAllText(strm).Contains(otherHash, StringComparison.OrdinalIgnoreCase) && File.ReadAllText(strm).Contains("index=" + other.FileStats![0].Id) && !File.ReadAllText(strm).Contains(oldHash, StringComparison.OrdinalIgnoreCase), "replace movie: the file is rewritten in place for the new hash and file");
-        check(after != null && after.Kind == ManifestEntry.KindAlternate && after.StrmPath == strm && after.AddedBy == "test-by" && after.Title == "Sample Movie (2020) 1080p WEB-DL v2" && after.AllFiles().Single() == strm, "replace movie: the manifest holds the new hash as an alternate on the same file");
+        check(after != null && oldBefore.Kind == ManifestEntry.KindMovie && after.Kind == oldBefore.Kind && after.StrmPath == oldBefore.StrmPath && after.Dir == oldBefore.Dir && after.Category == oldBefore.Category && after.ItemId == oldBefore.ItemId
+              && after.TmdbId == oldBefore.TmdbId && after.ImdbId == oldBefore.ImdbId && after.AddedBy == "test-by" && after.Title == "Sample Movie (2020) 1080p WEB-DL v2" && after.AllFiles().Single() == strm,
+            "replace movie: the manifest holds the new hash with the old placement's kind, dir, category and ids; the title, AddedBy and file are the new ones");
+        check(after!.Files.Keys.Single() == other.FileStats![0].Id.ToString() && after.Sources.Values.Single() == other.FileStats[0].Path, "replace movie: Files and Sources are the new torrent's");
         check(f.Engine.GetManifestEntry(oldHash) == null && f.Server.ContainsKey(oldHash), "replace movie: the old placement is forgotten; the engine's torrent is the caller's to remove");
         check(f.AllStrms().OrderBy(x => x).SequenceEqual(strmsBefore), "replace movie: no .strm is added or removed");
     }
@@ -721,6 +795,6 @@ public static class StaleReleaseFlowTests
         };
         var torznab = await new TorznabSearchProvider(NullLogger<TorznabSearchProvider>.Instance, f).SearchAsync("Example Show");
         check(torznab.Count == 1 && torznab[0].DetailsUrl == "https://tracker.example/t702288", "search/torznab: <comments> becomes DetailsUrl, cleaned");
-        check(ReleaseOrigins.TopicKeyOf(torznab[0]) == "tracker.example/t702288" && ReleaseOrigins.TopicKeyOf(withLink) == ReleaseOrigins.TopicKeyOf(torznab[0]), "search: both providers give the same page key");
+        check(ReleaseOrigins.TopicKeyOf(torznab[0]) == "tracker.example/702288" && ReleaseOrigins.TopicKeyOf(withLink) == ReleaseOrigins.TopicKeyOf(torznab[0]), "search: both providers give the same page key");
     }
 }

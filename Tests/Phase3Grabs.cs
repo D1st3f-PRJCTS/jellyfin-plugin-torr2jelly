@@ -97,7 +97,7 @@ public static partial class Phase3Tests
             f.Offer("B", Claims, 2, 1, 2, withHash: false);
             await svc.RunAsync(true, null, default);
             await svc.RunAsync(true, null, default);
-            check(f.Downloads > 1, "unstable/episodes: with no guid and no hash a changing link cannot be recognised, the release is downloaded again (the known limit)");
+            check(f.Downloads == 1, "unstable/episodes: with no guid and no hash a changing link does not matter: the indexer, name and size key it, one download over two runs and three queries each");
         }
 
         // the same link and no stable id: the link is the key
@@ -109,7 +109,7 @@ public static partial class Phase3Tests
             f.Offer("B", Claims, 2, 1, 2, withHash: false);
             await svc.RunAsync(true, null, default);
             await svc.RunAsync(true, null, default);
-            check(f.Downloads == 1, "unstable/episodes: no guid, no hash, the same link: the link is the key, one download");
+            check(f.Downloads == 1, "unstable/episodes: no guid, no hash, the same link: keyed by the name, one download");
         }
 
         // with an info-hash the id is the hash, whatever the link

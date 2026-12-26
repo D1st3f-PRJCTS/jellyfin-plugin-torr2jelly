@@ -35,12 +35,14 @@ public static partial class Phase3Tests
         var release = new TorrentSearchResult { DownloadUrl = "http://indexer.test/download/x", Size = 5000, Title = "t" };
         var meta = TorrentMetadata.Read(Fixture.Variant())!;
         check(memory.Recall(release) == null, "grabs: nothing is known before a download");
-        check(TorrentGrabMemory.KeyOf(release) == "url:http://indexer.test/download/x|5000" && TorrentGrabMemory.KeyOf(new TorrentSearchResult { Size = 1 }) == null, "grabs: without an id the key is the link and the size; neither, no key");
+        var named = new TorrentSearchResult { Indexer = "Idx", Title = " Film 2020 ", DownloadUrl = "http://indexer.test/download/x?link=a", Size = 5000 };
+        check(TorrentGrabMemory.KeyOf(named) == "name:Idx\u001fFilm 2020|5000" && TorrentGrabMemory.KeyOf(new TorrentSearchResult { Indexer = "Idx", DownloadUrl = "http://i.test/d", Size = 1 }) == null, "grabs: without an id the key is the indexer, the name and the size; no name, no id: no key");
+        check(TorrentGrabMemory.KeyOf(new TorrentSearchResult { Indexer = "Other", Title = "Film 2020", Size = 5000 }) != TorrentGrabMemory.KeyOf(named) && TorrentGrabMemory.KeyOf(new TorrentSearchResult { Indexer = "Idx", Title = "Film 2020", Size = 5001 }) != TorrentGrabMemory.KeyOf(named) && TorrentGrabMemory.KeyOf(new TorrentSearchResult { Indexer = "Idx", Title = "Film 2020", DownloadUrl = "http://other/link", Size = 5000 }) == TorrentGrabMemory.KeyOf(named), "grabs: another indexer or size is another release; the link does not matter");
         var withId = new TorrentSearchResult { Id = " guid-1 ", Indexer = "Idx", DownloadUrl = "http://indexer.test/download/x?link=aaa", Size = 5000 };
         check(TorrentGrabMemory.KeyOf(withId) == "id:Idx\u001fguid-1|5000", "grabs: with a stable id the key is the indexer, the id and the size");
         check(TorrentGrabMemory.KeyOf(new TorrentSearchResult { Id = "guid-1", Indexer = "Other", Size = 5000 }) != TorrentGrabMemory.KeyOf(withId), "grabs: the same id of another indexer is another release");
-        check(TorrentGrabMemory.KeyOf(new TorrentSearchResult { Id = "g", Indexer = "Idx", IdIsGenerated = true, DownloadUrl = "http://i.test/d", Size = 7 }) == "url:http://i.test/d|7", "grabs: a made-up id stands aside for the link");
-        check(TorrentGrabMemory.KeyOf(new TorrentSearchResult { Id = "g", Indexer = "Idx", IdIsGenerated = true, Size = 7 }) == null, "grabs: a made-up id and no link: no key");
+        check(TorrentGrabMemory.KeyOf(new TorrentSearchResult { Id = "g", Indexer = "Idx", IdIsGenerated = true, Title = "T", DownloadUrl = "http://i.test/d", Size = 7 }) == "name:Idx\u001fT|7", "grabs: a made-up id stands aside for the name");
+        check(TorrentGrabMemory.KeyOf(new TorrentSearchResult { Id = "g", Indexer = "Idx", IdIsGenerated = true, DownloadUrl = "http://i.test/d", Size = 7 }) == null, "grabs: a made-up id and no name: no key");
         var idA = new TorrentSearchResult { Id = "guid-1", Indexer = "Idx", DownloadUrl = "http://indexer.test/download/x?link=aaa", Size = 5000 };
         var idB = new TorrentSearchResult { Id = "guid-1", Indexer = "Idx", DownloadUrl = "http://indexer.test/download/x?link=bbb", Size = 5000 };
         memory.Remember(idA, TorrentMetadata.Read(Fixture.Variant())!, "ambiguous_files");
@@ -71,14 +73,14 @@ public static partial class Phase3Tests
         check(TorrentGrabMemory.SubjectOf(" TT1 ", 5) == "imdb:tt1" && TorrentGrabMemory.SubjectOf(null, 7) == "tmdb:7" && TorrentGrabMemory.SubjectOf(" ", 0) == null, "grabs: the subject is the imdb id, else the tmdb id");
 
         var episodes = TorrentMetadata.Read(MultiFile("Show", ("Show.S02E01.mkv", 1000), ("Show.S02E02.mkv", 3000)))!;
-        var pack = new TorrentSearchResult { DownloadUrl = "http://indexer.test/download/pack", Size = 9 };
+        var pack = new TorrentSearchResult { DownloadUrl = "http://indexer.test/download/pack", Size = 9, Title = "pack" };
         memory.Remember(pack, episodes, null, episodes: true);
         var rec = memory.Recall(pack)!;
         check(rec.HasEpisodes && rec.EpisodeSet().SetEquals(new[] { (2, 1), (2, 2) }) && rec.EpisodeBytes(new[] { (2, 1), (2, 2) }) == 2000 && rec.EpisodeBytes(new[] { (2, 9) }) == null, "grabs: the episodes inside and their sizes are remembered");
         check(!memory.Recall(release)!.HasEpisodes, "grabs: a movie record has no episodes");
 
         var external = TorrentMetadata.Read(MultiFile("P", ("Film.mkv", 1000), ("Film.UKR.mka", 50)))!;
-        var ext = new TorrentSearchResult { DownloadUrl = "http://indexer.test/download/ext", Size = 9 };
+        var ext = new TorrentSearchResult { DownloadUrl = "http://indexer.test/download/ext", Size = 9, Title = "ext" };
         memory.Remember(ext, external, null, 1000);
         check(memory.Recall(ext)!.ExternalUkrainianFile!.EndsWith("Film.UKR.mka"), "grabs: a separate Ukrainian audio file is remembered");
 

@@ -16,6 +16,7 @@ import (
 	"github.com/anacrolix/torrent/metainfo"
 
 	"t2j-stream/internal/config"
+	"t2j-stream/internal/netswitch"
 	"t2j-stream/internal/store"
 )
 
@@ -515,5 +516,83 @@ func TestRetrackWhenInfoArrivesPrivate(t *testing.T) {
 	})
 	if r := st.Get(s.hash.HexString()); r == nil || !r.Private || !r.HasInfo {
 		t.Errorf("record after the info: %+v", r)
+	}
+}
+
+// Torrents owed seeding by a tracker rule (hours > 0) are never stopped by the limits; they take
+// slots, so the ordinary ones over seeding.max_active go, and a warning says the limit is exceeded.
+func TestRuledSeedersExemptFromMaxActive(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := store.Open(dir)
+	defer st.Close()
+	logs := &syncBuf{}
+	cfg := testCfg(t, dir)
+	cfg.SeedEnabled, cfg.SeedRatio, cfg.SeedTime, cfg.SeedMaxActive, cfg.SeedMaxIncomplete = true, 0, time.Hour, 1, 0
+	cfg.SeedRules = []config.SeedRule{{TrackerHost: "hr.example", Ratio: 0, Hours: 168}}
+	e := newEngineOn(t, st, cfg, logs)
+	defer e.Close()
+	e.linger = 0
+	ruled := [][]string{{"https://tracker.hr.example/announce"}}
+	plain := [][]string{{"https://tracker.plain.example/announce"}}
+	seed := func(name string, trackers [][]string, until time.Time) synth {
+		s := mkSynth(t, name, 2, 16384, false)
+		loadSynth(t, e, s, trackers, 0, 1)
+		e.updateRecord(s.hash.HexString(), func(r *store.Record) { r.Downloaded, r.SeedUntil = 1, until.Unix() })
+		return s
+	}
+	var ruledSeeds []synth
+	for i := 0; i < 3; i++ {
+		ruledSeeds = append(ruledSeeds, seed("Hr"+string(rune('a'+i))+".mkv", ruled, time.Now().Add(100*time.Hour)))
+	}
+	ordinary := seed("Plain.mkv", plain, time.Now().Add(time.Hour)) // nearest deadline: stops first
+	e.reap()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, s := range ruledSeeds {
+		if e.active[s.hash] == nil {
+			t.Errorf("rule-owed torrent %s was stopped", s.hash.HexString()[:8])
+		}
+	}
+	if e.active[ordinary.hash] != nil {
+		t.Error("the ordinary seeder over max_active stayed")
+	}
+	if !strings.Contains(logs.String(), "reason=seed-limit") {
+		t.Errorf("no seed-limit unload:\n%s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "more torrents owed seeding by tracker rules than seeding.max_active") {
+		t.Errorf("no warning about rule-owed seeders over the limit:\n%s", logs.String())
+	}
+}
+
+// Names resolved on one network are not used on another.
+func TestDNSCacheResetByNetworkMove(t *testing.T) {
+	e := testEngine(t, nil)
+	const tr = "udp://localhost:6969/announce"
+	if _, ok := e.cachedUDP(tr); ok {
+		t.Fatal("cached before any lookup")
+	}
+	e.resolveNames([]string{tr})
+	if got, ok := e.cachedUDP(tr); !ok || got != "udp://127.0.0.1:6969/announce" {
+		t.Fatalf("after the lookup: %q %v", got, ok)
+	}
+	epoch := e.netEpoch.Load()
+	if err := e.moveSockets(netswitch.Down{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if e.netEpoch.Load() == epoch {
+		t.Error("epoch did not change with the network")
+	}
+	if _, ok := e.cachedUDP(tr); ok {
+		t.Error("name resolved on the old network is still used")
+	}
+	if err := e.moveSockets(netswitch.Host{}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e.cachedUDP(tr); ok {
+		t.Error("cache came back with the old network")
+	}
+	e.resolveNames([]string{tr})
+	if got, ok := e.cachedUDP(tr); !ok || got != "udp://127.0.0.1:6969/announce" {
+		t.Errorf("after the second lookup: %q %v", got, ok)
 	}
 }

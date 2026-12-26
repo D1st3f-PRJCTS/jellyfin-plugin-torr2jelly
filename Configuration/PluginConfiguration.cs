@@ -196,6 +196,20 @@ public class PluginConfiguration : BasePluginConfiguration
 
     /// <summary>Warn when the free space of the media or cache disk drops below this many GB; 0 = never.</summary>
     public int NotifyLowDiskSpaceGb { get; set; } = 20;
+    // "I want to watch" requests (Engine/RequestService): any user looks a title up on TMDb and asks for it; an
+    // approved request becomes a placeholder that the verified auto-pick fills.
+
+    /// <summary>Whether users can send requests at all.</summary>
+    public bool RequestsEnabled { get; set; } = true;
+
+    /// <summary>Approve every request at once (an administrator's own requests are always approved).</summary>
+    public bool RequestsAutoApprove { get; set; } = false;
+
+    /// <summary>Requests one user (not an administrator) may send within <see cref="RequestsPerUserDays"/>; 0 = no limit.</summary>
+    public int RequestsPerUserLimit { get; set; } = 5;
+
+    /// <summary>The window of <see cref="RequestsPerUserLimit"/>, in days.</summary>
+    public int RequestsPerUserDays { get; set; } = 7;
 
     // Renaming toggles
     public bool EnableMovieRenaming { get; set; } = true;

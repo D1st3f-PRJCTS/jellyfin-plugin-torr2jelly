@@ -1,0 +1,733 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using Jellyfin.Plugin.Torr2Jelly.Api.Dtos;
+using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Entities;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.Torr2Jelly.Engine;
+
+/// <summary>The caller of a request action.</summary>
+public sealed record RequestUser(Guid Id, string Name, bool IsAdmin);
+
+/// <summary>The outcome of <see cref="RequestService.CreateAsync"/>: an error code, or the request.</summary>
+public sealed record RequestCreateResult(string? Error, RequestViewDto? Request, Guid? ItemId = null);
+
+/// <summary>
+/// "I want to watch": any user asks for a movie or a series found on TMDb. An approved request becomes what an
+/// administrator would do by hand: a movie goes through the verified "Trending now" Add (placeholder plus automatic
+/// pick, see <see cref="DiscoveryJobs"/>); a series becomes a series placeholder that the new-episode check searches
+/// for (see <see cref="RequestStore.IsRequestedSeries"/>). Nothing is ever removed from the library by a request:
+/// withdrawing or rejecting one only changes the request.
+/// </summary>
+public sealed class RequestService
+{
+    private static readonly Regex PosterUrlPattern = new(@"^https://image\.tmdb\.org/t/p/[a-z0-9]+/[A-Za-z0-9._-]+$", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
+    private static readonly TimeSpan SnapshotTtl = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan SeriesScanWait = TimeSpan.FromMinutes(3);
+
+    private readonly RequestStore _store;
+    private readonly StrmEngine _engine;
+    private readonly TmdbClient _tmdb;
+    private readonly DiscoveryJobs _jobs;
+    private readonly NewEpisodesService _episodes;
+    private readonly PlaceholderMoviesService _movies;
+    private readonly ILibraryManager _library;
+    private readonly ILogger<RequestService> _logger;
+    private readonly RunJournal? _journal;
+    private readonly object _cacheLock = new();
+    private readonly Dictionary<Guid, Guid> _jobOf = new();
+    private (DateTime At, LibraryIdSnapshot Snapshot, Dictionary<string, Guid> Items)? _cache;
+
+    public RequestService(
+        RequestStore store,
+        StrmEngine engine,
+        TmdbClient tmdb,
+        DiscoveryJobs jobs,
+        NewEpisodesService episodes,
+        PlaceholderMoviesService movies,
+        ILibraryManager library,
+        ILogger<RequestService> logger,
+        RunJournal? journal = null)
+    {
+        _store = store;
+        _engine = engine;
+        _tmdb = tmdb;
+        _jobs = jobs;
+        _episodes = episodes;
+        _movies = movies;
+        _library = library;
+        _logger = logger;
+        _journal = journal;
+    }
+
+    internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
+
+    /// <summary>Pause between two looks for the series item a new placeholder becomes (tests shorten it).</summary>
+    internal TimeSpan SeriesScanPoll { get; set; } = TimeSpan.FromSeconds(15);
+
+    public static string? NormalizeKind(string? kind) => (kind ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        "movie" => "movie",
+        "series" or "tv" or "show" => "series",
+        _ => null
+    };
+
+    public static string? SanitizePoster(string? url) =>
+        !string.IsNullOrWhiteSpace(url) && url.Length <= 300 && PosterUrlPattern.IsMatch(url.Trim()) ? url.Trim() : null;
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Quota and configuration
+    // ------------------------------------------------------------------------------------------------------------
+
+    public RequestConfigDto GetConfig(RequestUser user)
+    {
+        var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+        var days = Math.Max(1, config.RequestsPerUserDays);
+        var mine = List(user, all: false);
+        return new RequestConfigDto
+        {
+            Enabled = config.RequestsEnabled,
+            AutoApprove = config.RequestsAutoApprove,
+            IsAdmin = user.IsAdmin,
+            Limit = user.IsAdmin ? 0 : Math.Max(0, config.RequestsPerUserLimit),
+            Days = days,
+            Used = _store.CountCreatedSince(user.Id, Clock() - TimeSpan.FromDays(days)),
+            Open = mine.Count(r => r.State is not ("ready" or "rejected")),
+            PendingForAdmin = user.IsAdmin ? _store.All().Count(r => r.Status == RequestStatus.Pending) : 0
+        };
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Actions
+    // ------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Creates a request (or joins the open one for the same title). Error codes: requests_disabled, invalid_kind,
+    /// invalid_id, in_library, quota_exceeded, and the TMDb codes.
+    /// </summary>
+    public async Task<RequestCreateResult> CreateAsync(RequestUser user, string? kind, int tmdbId, string? posterUrl, CancellationToken ct)
+    {
+        var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+        if (!config.RequestsEnabled)
+        {
+            return new RequestCreateResult("requests_disabled", null);
+        }
+
+        var normalized = NormalizeKind(kind);
+        if (normalized == null)
+        {
+            return new RequestCreateResult("invalid_kind", null);
+        }
+
+        if (tmdbId <= 0)
+        {
+            return new RequestCreateResult("invalid_id", null);
+        }
+
+        var (snapshot, items) = Library(refresh: true);
+        if (snapshot.Lookup(normalized, tmdbId, null) == LibraryIdSnapshot.AsStream)
+        {
+            return new RequestCreateResult("in_library", null, ItemOf(items, normalized, tmdbId));
+        }
+
+        var open = _store.FindOpen(normalized, tmdbId);
+        if (open != null)
+        {
+            if (open.UserId != user.Id && !open.AlsoRequestedBy.Contains(user.Id))
+            {
+                open = _store.Update(open.Id, r => r.AlsoRequestedBy.Add(user.Id)) ?? open;
+            }
+
+            // An administrator asking again for a pending title approves it.
+            if (user.IsAdmin && open.Status == RequestStatus.Pending)
+            {
+                return new RequestCreateResult(null, await ApproveAsync(open.Id, user, ct));
+            }
+
+            return new RequestCreateResult(null, View(open, user));
+        }
+
+        if (!user.IsAdmin && config.RequestsPerUserLimit > 0)
+        {
+            var since = Clock() - TimeSpan.FromDays(Math.Max(1, config.RequestsPerUserDays));
+            if (_store.CountCreatedSince(user.Id, since) >= config.RequestsPerUserLimit)
+            {
+                return new RequestCreateResult("quota_exceeded", null);
+            }
+        }
+
+        // Names, years and posters come from TMDb, never from the client (the poster only after a strict check).
+        string title;
+        string? original;
+        int? year;
+        var poster = SanitizePoster(posterUrl);
+        try
+        {
+            if (normalized == "movie")
+            {
+                var movie = await _tmdb.GetMovieDetailsAsync(tmdbId, ct);
+                title = movie.Title;
+                original = movie.OriginalTitle;
+                year = movie.Year;
+                poster = SanitizePoster(movie.PosterUrl) ?? poster;
+            }
+            else
+            {
+                var series = await _tmdb.GetSeriesStateAsync(tmdbId, ct);
+                title = series.Name ?? series.OriginalName ?? string.Empty;
+                original = series.OriginalName;
+                year = series.FirstAirYear;
+            }
+        }
+        catch (TmdbException ex)
+        {
+            return new RequestCreateResult(ex.Code, null);
+        }
+
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return new RequestCreateResult(TmdbClient.CodeFailed, null);
+        }
+
+        var request = _store.Add(new WatchRequest
+        {
+            Kind = normalized,
+            TmdbId = tmdbId,
+            Title = Truncate(title, 200)!,
+            OriginalTitle = Truncate(original, 200),
+            Year = year,
+            PosterUrl = poster,
+            UserId = user.Id,
+            UserName = Truncate(user.Name, 100) ?? string.Empty,
+            CreatedUtc = Clock()
+        });
+        _logger.LogInformation("Request from {User}: {Kind} {Title} ({Year})", request.UserName, request.Kind, request.Title, request.Year);
+
+        if (user.IsAdmin || config.RequestsAutoApprove)
+        {
+            return new RequestCreateResult(null, await ApproveAsync(request.Id, user.IsAdmin ? user : new RequestUser(Guid.Empty, "auto", true), ct));
+        }
+
+        return new RequestCreateResult(null, View(request, user));
+    }
+
+    /// <summary>
+    /// Approves a request and starts its fulfilment; on an approved request it retries the fulfilment (after a
+    /// failure). Null when there is no such request.
+    /// </summary>
+    public async Task<RequestViewDto?> ApproveAsync(Guid id, RequestUser admin, CancellationToken ct)
+    {
+        var request = _store.Update(id, r =>
+        {
+            if (r.Status != RequestStatus.Approved)
+            {
+                r.Status = RequestStatus.Approved;
+                r.DecidedUtc = Clock();
+                r.DecidedBy = Truncate(admin.Name, 100);
+                r.Note = null;
+            }
+
+            r.Problem = null;
+        });
+        if (request == null)
+        {
+            return null;
+        }
+
+        using var run = _journal?.Begin("request", "manual");
+        try
+        {
+            if (request.Kind == "movie")
+            {
+                StartMovie(request);
+            }
+            else
+            {
+                await StartSeriesAsync(request, ct);
+            }
+
+            var after = _store.Get(id) ?? request;
+            run?.Succeed(new RunSummary(new Dictionary<string, int>(), after.Title + (after.Problem != null ? " — " + after.Problem : string.Empty)));
+            Invalidate();
+            return View(after, admin);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning("Fulfilling the request for '{Title}' failed ({Type})", request.Title, ex.GetType().Name);
+            var code = ex is TmdbException tmdb ? tmdb.Code : ex is DiscoveryException discovery ? discovery.Code : "start_failed";
+            var failed = _store.Update(id, r => r.Problem = code) ?? request;
+            run?.Fail(ex);
+            return View(failed, admin);
+        }
+    }
+
+    public RequestViewDto? Reject(Guid id, RequestUser admin, string? note)
+    {
+        var request = _store.Update(id, r =>
+        {
+            r.Status = RequestStatus.Rejected;
+            r.DecidedUtc = Clock();
+            r.DecidedBy = Truncate(admin.Name, 100);
+            r.Note = Truncate(string.IsNullOrWhiteSpace(note) ? null : note.Trim(), 300);
+        });
+        return request == null ? null : View(request, admin);
+    }
+
+    /// <summary>
+    /// Withdraws the caller's request (an administrator may remove any). Another user who joined the request takes it
+    /// over instead. Returns "not_found", "forbidden" or null on success. Never touches the library.
+    /// </summary>
+    public string? Withdraw(Guid id, RequestUser user)
+    {
+        var request = _store.Get(id);
+        if (request == null)
+        {
+            return "not_found";
+        }
+
+        var owner = request.UserId == user.Id;
+        var joined = request.AlsoRequestedBy.Contains(user.Id);
+        if (!owner && !joined && !user.IsAdmin)
+        {
+            return "forbidden";
+        }
+
+        if (joined && !owner)
+        {
+            _store.Update(id, r => r.AlsoRequestedBy.Remove(user.Id));
+            return null;
+        }
+
+        if (owner && request.AlsoRequestedBy.Count > 0 && !user.IsAdmin)
+        {
+            // The first user who joined becomes the owner; the name is no longer known, so it is cleared.
+            _store.Update(id, r =>
+            {
+                r.UserId = r.AlsoRequestedBy[0];
+                r.AlsoRequestedBy.RemoveAt(0);
+                r.UserName = string.Empty;
+            });
+            return null;
+        }
+
+        _store.Remove(id);
+        return null;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Views
+    // ------------------------------------------------------------------------------------------------------------
+
+    /// <summary>The caller's requests (<paramref name="all"/> and an administrator: everybody's), newest first.</summary>
+    public List<RequestViewDto> List(RequestUser user, bool all)
+    {
+        var requests = _store.All()
+            .Where(r => (all && user.IsAdmin) || r.UserId == user.Id || r.AlsoRequestedBy.Contains(user.Id))
+            .OrderByDescending(r => r.CreatedUtc)
+            .ToList();
+        if (requests.Count == 0)
+        {
+            return new List<RequestViewDto>();
+        }
+
+        var context = new ViewContext(this);
+        return requests.Select(r => View(r, user, context)).ToList();
+    }
+
+    /// <summary>The open request for a title, as <paramref name="user"/> sees it (state only), or null.</summary>
+    public RequestViewDto? FindForTitle(string kind, int tmdbId, RequestUser user)
+    {
+        var open = _store.FindOpen(kind, tmdbId);
+        return open == null ? null : View(open, user);
+    }
+
+    /// <summary>Annotates TMDb search results with library and request state.</summary>
+    public List<RequestSearchResultDto> Annotate(IEnumerable<TmdbResultDto> results, RequestUser user)
+    {
+        var (snapshot, items) = Library(refresh: false);
+        var open = _store.All().Where(r => r.Status != RequestStatus.Rejected).ToList();
+        var context = new ViewContext(this);
+        var list = new List<RequestSearchResultDto>();
+        foreach (var m in results)
+        {
+            var kind = m.Kind == "series" ? "series" : "movie";
+            var request = open.FirstOrDefault(r => r.Kind == kind && r.TmdbId == m.TmdbId);
+            var view = request == null ? null : View(request, user, context);
+            list.Add(new RequestSearchResultDto
+            {
+                TmdbId = m.TmdbId,
+                Kind = kind,
+                Title = m.Title,
+                OriginalTitle = m.OriginalTitle,
+                Year = m.Year,
+                Overview = m.Overview,
+                PosterUrl = SanitizePoster(m.PosterUrl),
+                InLibraryAs = snapshot.Lookup(kind, m.TmdbId, null),
+                ItemId = ItemOf(items, kind, m.TmdbId),
+                RequestId = request?.Id,
+                RequestState = view?.State,
+                RequestedByMe = request != null && (request.UserId == user.Id || request.AlsoRequestedBy.Contains(user.Id))
+            });
+        }
+
+        return list;
+    }
+
+    private RequestViewDto View(WatchRequest r, RequestUser user) => View(r, user, new ViewContext(this));
+
+    /// <summary>Everything a batch of views shares: one library snapshot, one read of each state file.</summary>
+    private sealed class ViewContext
+    {
+        private readonly RequestService _owner;
+        private List<MovieWatchDto>? _movies;
+        private List<EpisodeWatchDto>? _series;
+        private (LibraryIdSnapshot Snapshot, Dictionary<string, Guid> Items)? _library;
+
+        public ViewContext(RequestService owner) => _owner = owner;
+
+        public (LibraryIdSnapshot Snapshot, Dictionary<string, Guid> Items) Library => _library ??= _owner.Library(refresh: false);
+
+        public List<MovieWatchDto> Movies => _movies ??= _owner._movies.Status();
+
+        public List<EpisodeWatchDto> Series => _series ??= _owner._episodes.Status();
+    }
+
+    private RequestViewDto View(WatchRequest r, RequestUser user, ViewContext context)
+    {
+        var mine = r.UserId == user.Id || r.AlsoRequestedBy.Contains(user.Id);
+        var view = new RequestViewDto
+        {
+            Id = r.Id,
+            Kind = r.Kind,
+            TmdbId = r.TmdbId,
+            Title = r.Title,
+            OriginalTitle = r.OriginalTitle,
+            Year = r.Year,
+            PosterUrl = r.PosterUrl,
+            UserName = user.IsAdmin || r.UserId == user.Id ? r.UserName : string.Empty,
+            Mine = mine,
+            Requesters = 1 + r.AlsoRequestedBy.Count,
+            CreatedUtc = r.CreatedUtc,
+            DecidedUtc = r.DecidedUtc,
+            DecidedBy = user.IsAdmin ? r.DecidedBy : null,
+            Status = r.Status,
+            Note = r.Note
+        };
+
+        if (r.Status == RequestStatus.Rejected)
+        {
+            view.State = "rejected";
+            return view;
+        }
+
+        if (r.Status == RequestStatus.Pending)
+        {
+            view.State = "pending";
+            return view;
+        }
+
+        var (snapshot, items) = context.Library;
+        var inLibrary = snapshot.Lookup(r.Kind, r.TmdbId, null);
+        view.ItemId = ItemOf(items, r.Kind, r.TmdbId);
+        if (inLibrary == LibraryIdSnapshot.AsStream)
+        {
+            view.State = "ready";
+            if (r.ReadyUtc == null)
+            {
+                _store.Update(r.Id, x => x.ReadyUtc ??= Clock());
+            }
+
+            return view;
+        }
+
+        if (r.Kind == "movie")
+        {
+            DeriveMovie(r, view, inLibrary, context);
+        }
+        else
+        {
+            DeriveSeries(r, view, inLibrary, context);
+        }
+
+        return view;
+    }
+
+    private void DeriveMovie(WatchRequest r, RequestViewDto view, string? inLibrary, ViewContext context)
+    {
+        if (_jobs.ActiveFor(r.TmdbId) != null)
+        {
+            view.State = "searching";
+            return;
+        }
+
+        DiscoveryJobDto? job = null;
+        lock (_cacheLock)
+        {
+            if (_jobOf.TryGetValue(r.Id, out var jobId))
+            {
+                job = _jobs.Get(jobId);
+            }
+        }
+
+        var watch = context.Movies.FirstOrDefault(m => m.TmdbId == r.TmdbId);
+        if (watch != null)
+        {
+            view.LastCheckedUtc = watch.LastCheckedUtc;
+            view.NextCheckUtc = watch.NextCheckUtc;
+            view.Message = watch.Message;
+            view.State = watch.State switch
+            {
+                "added" or "exists" => "ready",
+                "waiting" => "not_found",
+                "error" or "no_id" => "error",
+                _ => "searching"
+            };
+            view.Reason = watch.State == "waiting" ? "no_verified_release" : watch.State;
+            return;
+        }
+
+        if (job?.Status == "failed")
+        {
+            view.State = "error";
+            view.Reason = job.Code;
+            return;
+        }
+
+        if (job?.Result is { } result && result.Status == "placeholder")
+        {
+            view.State = "not_found";
+            view.Reason = result.Reason;
+            return;
+        }
+
+        if (r.Problem != null)
+        {
+            view.State = "error";
+            view.Reason = r.Problem;
+            return;
+        }
+
+        // Approved, the placeholder is (or will shortly be) there and the scheduled check has not looked at it yet.
+        view.State = inLibrary == null && job == null ? "error" : "searching";
+        if (view.State == "error")
+        {
+            view.Reason = "not_started";
+        }
+    }
+
+    private static void DeriveSeries(WatchRequest r, RequestViewDto view, string? inLibrary, ViewContext context)
+    {
+        if (r.Problem != null && inLibrary == null)
+        {
+            view.State = "error";
+            view.Reason = r.Problem;
+            return;
+        }
+
+        var watch = context.Series.FirstOrDefault(s => s.TmdbId == r.TmdbId);
+        if (watch == null)
+        {
+            view.State = "searching";
+            return;
+        }
+
+        view.LastCheckedUtc = watch.LastCheckedUtc;
+        view.NextCheckUtc = watch.NextCheckUtc;
+        view.Message = watch.Message;
+        view.Reason = watch.State;
+        view.State = watch.State switch
+        {
+            "added" or "complete" => "ready",
+            "missing" or "placeholder" or "duplicate" => "not_found",
+            "error" or "no_id" or "disabled" => "error",
+            _ => "searching"
+        };
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Fulfilment
+    // ------------------------------------------------------------------------------------------------------------
+
+    private void StartMovie(WatchRequest request)
+    {
+        // The same verified intake as "Trending now" Add: placeholder first, then a release that names the movie by id.
+        var job = _jobs.Start(request.TmdbId);
+        lock (_cacheLock)
+        {
+            _jobOf[request.Id] = job.JobId;
+        }
+    }
+
+    private async Task StartSeriesAsync(WatchRequest request, CancellationToken ct)
+    {
+        var category = _engine.GetDefaultCategoryName("show");
+        if (string.IsNullOrEmpty(category))
+        {
+            _store.Update(request.Id, r => r.Problem = PlaceholderResult.ReasonCategoryUnavailable);
+            return;
+        }
+
+        var series = await _tmdb.GetSeriesStateAsync(request.TmdbId, ct);
+        var ids = await _tmdb.GetExternalIdsAsync("series", request.TmdbId, ct);
+
+        // The folder keeps the library's Latin naming: the original title when it is Latin, else the English one.
+        var folderTitle = IsLatin(series.OriginalName) ? series.OriginalName! : null;
+        if (folderTitle == null)
+        {
+            try
+            {
+                var english = await _tmdb.GetEnglishTitleAsync("series", request.TmdbId, ct);
+                folderTitle = IsLatin(english) ? english : null;
+            }
+            catch (TmdbException ex) when (ex.Code == TmdbClient.CodeFailed)
+            {
+                // fall back to the names already known
+            }
+        }
+
+        folderTitle ??= series.OriginalName ?? series.Name ?? request.Title;
+        var result = await _engine.CreateSeriesPlaceholderAsync(category, folderTitle, series.FirstAirYear, ids.ImdbId, ids.TvdbId, request.TmdbId, ct);
+        if (result.Status == PlaceholderResult.StatusError)
+        {
+            _store.Update(request.Id, r => r.Problem = result.Reason ?? PlaceholderResult.ReasonWriteFailed);
+            return;
+        }
+
+        var folder = result.Folder;
+        _store.Update(request.Id, r => r.Folder = folder);
+        if (!string.IsNullOrEmpty(folder))
+        {
+            _engine.NotifyPathChanged(folder);
+            _ = Task.Run(() => CheckWhenScannedAsync(request.Id, request.TmdbId, folder));
+        }
+    }
+
+    // Jellyfin needs a moment to turn a new placeholder folder into a series item; the new-episode check only works on
+    // items. Once it is there, that one series is checked right away instead of at the next scheduled run.
+    private async Task CheckWhenScannedAsync(Guid requestId, int tmdbId, string folder)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(30));
+        try
+        {
+            var deadline = Clock() + SeriesScanWait;
+            Guid? itemId = null;
+            while (itemId == null && Clock() < deadline)
+            {
+                itemId = FindSeriesItem(tmdbId, folder);
+                if (itemId == null)
+                {
+                    await Task.Delay(SeriesScanPoll, cts.Token);
+                }
+            }
+
+            if (itemId == null)
+            {
+                _logger.LogInformation("The series of request {Request} is not in the library yet; the scheduled check will pick it up", requestId);
+                return;
+            }
+
+            var report = await _episodes.RunAsync(force: true, onlyItem: itemId, cts.Token);
+            _logger.LogInformation("Requested series checked: {Added} episode(s) added", report.Added);
+            Invalidate();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Checking the requested series failed ({Type})", ex.GetType().Name);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Library lookups (cached briefly: one snapshot serves a list of views and the searches typed in a row)
+    // ------------------------------------------------------------------------------------------------------------
+
+    private void Invalidate()
+    {
+        lock (_cacheLock)
+        {
+            _cache = null;
+        }
+    }
+
+    private (LibraryIdSnapshot Snapshot, Dictionary<string, Guid> Items) Library(bool refresh)
+    {
+        lock (_cacheLock)
+        {
+            if (!refresh && _cache is { } cached && Clock() - cached.At < SnapshotTtl)
+            {
+                return (cached.Snapshot, cached.Items);
+            }
+        }
+
+        var snapshot = _engine.BuildLibraryIdSnapshot();
+        var items = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        try
+        {
+            IndexItems(items);
+        }
+        catch (Exception ex)
+        {
+            // Linking to the item is optional; the states stay correct without it.
+            _logger.LogDebug(ex, "The library items could not be listed for the requests");
+        }
+
+        lock (_cacheLock)
+        {
+            _cache = (Clock(), snapshot, items);
+        }
+
+        return (snapshot, items);
+    }
+
+    private static Guid? ItemOf(Dictionary<string, Guid> items, string kind, int tmdbId) =>
+        items.TryGetValue(kind + ":" + tmdbId.ToString(CultureInfo.InvariantCulture), out var id) ? id : null;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private void IndexItems(Dictionary<string, Guid> items)
+    {
+        foreach (var item in LibraryItems.Query(_library, new InternalItemsQuery
+                 {
+                     IncludeItemTypes = new[] { Jellyfin.Data.Enums.BaseItemKind.Movie, Jellyfin.Data.Enums.BaseItemKind.Series },
+                     Recursive = true
+                 }))
+        {
+            var tmdb = item.GetProviderId(MetadataProvider.Tmdb);
+            if (string.IsNullOrEmpty(tmdb))
+            {
+                continue;
+            }
+
+            var kind = item is MediaBrowser.Controller.Entities.TV.Series ? "series" : "movie";
+            items.TryAdd(kind + ":" + tmdb, item.Id);
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private Guid? FindSeriesItem(int tmdbId, string folder)
+    {
+        var full = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar);
+        var tmdb = tmdbId.ToString(CultureInfo.InvariantCulture);
+        foreach (var item in LibraryItems.Query(_library, new InternalItemsQuery
+                 {
+                     IncludeItemTypes = new[] { Jellyfin.Data.Enums.BaseItemKind.Series },
+                     Recursive = true
+                 }))
+        {
+            var path = string.IsNullOrEmpty(item.Path) ? null : Path.GetFullPath(item.Path).TrimEnd(Path.DirectorySeparatorChar);
+            if (string.Equals(path, full, StringComparison.Ordinal) || item.GetProviderId(MetadataProvider.Tmdb) == tmdb)
+            {
+                return item.Id;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsLatin(string? text) =>
+        !string.IsNullOrWhiteSpace(text) && text.Any(char.IsLetter) && text.Where(char.IsLetter).All(c => c <= '\u024F');
+
+    private static string? Truncate(string? text, int max) =>
+        text == null ? null : text.Length <= max ? text : text[..max];
+}

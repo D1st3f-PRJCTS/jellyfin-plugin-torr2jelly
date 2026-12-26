@@ -242,6 +242,8 @@ internal static class SettingsMerger
         config.AutoEpisodesIntervalMinutes = Math.Clamp(config.AutoEpisodesIntervalMinutes, 15, 7 * 24 * 60);
         config.AutoEpisodesMaxSeriesPerRun = Math.Clamp(config.AutoEpisodesMaxSeriesPerRun, 1, 100);
         config.AutoMoviesMaxPerRun = Math.Clamp(config.AutoMoviesMaxPerRun, 1, 50);
+        config.RequestsPerUserLimit = Math.Clamp(config.RequestsPerUserLimit, 0, 1000);
+        config.RequestsPerUserDays = Math.Clamp(config.RequestsPerUserDays, 1, 365);
 
         if (!FeatureSettings.Normalize(current, config, out error))
         {

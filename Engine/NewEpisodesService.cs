@@ -77,6 +77,7 @@ public sealed class NewEpisodesService
     private readonly Notifier? _notifier;
     private readonly UkrUpgradeService? _ukr;
     private readonly TorrentGrabMemory? _grabs;
+    private readonly RequestStore? _requests;
     private readonly TmdbClient _tmdb;
     private readonly StrmEngine _engine;
     private readonly TorrentSearchService _search;
@@ -114,12 +115,14 @@ public sealed class NewEpisodesService
         WatchedStateGuard? guard = null,
         Notifier? notifier = null,
         UkrUpgradeService? ukr = null,
-        TorrentGrabMemory? grabs = null)
+        TorrentGrabMemory? grabs = null,
+        RequestStore? requests = null)
     {
         _guard = guard;
         _notifier = notifier;
         _ukr = ukr;
         _grabs = grabs;
+        _requests = requests;
         _tmdb = tmdb;
         _engine = engine;
         _search = search;
@@ -268,7 +271,8 @@ public sealed class NewEpisodesService
             elsewhere.AddRange(theirs);
         }
 
-        if (real.Count == 0 && !config.AutoEpisodesFillPlaceholders)
+        // A placeholder somebody asked for (an approved request) is searched for even when placeholders are not.
+        if (real.Count == 0 && !config.AutoEpisodesFillPlaceholders && _requests?.IsRequestedSeries(tmdbId) != true)
         {
             return Rest(state, "placeholder", "серіал лише заглушкою; автоприв'язку заглушок вимкнено", now + RetryStale);
         }

@@ -464,14 +464,20 @@ public partial class StrmEngine
         var targetFiles = ListSeriesEpisodes(target);
         var targetEpisodes = targetFiles.Where(f => f.Hash != null).ToList();
 
-        // The target's series placeholder: real episodes that move in take its place (as in a sync), and its season
-        // folder is the season's folder.
-        var targetPlaceholders = targetFiles.Where(f => f.IsPlaceholder).Select(f => f.Path).ToHashSet(PathComparer);
-        var seasonFolders = targetFiles.Where(f => f.Hash != null || f.IsPlaceholder)
+        // The target's series placeholder (a series one, in a season folder of the target): real episodes that move in
+        // take its place, as in a sync. Its season folder is the season's folder only when no real episode has one. Any
+        // other placeholder (a movie's, one in "Extras") is not the series' and stays.
+        var targetPlaceholders = targetFiles.Where(f => f.IsPlaceholder && IsSeriesPlaceholderOf(target, f.Path)).ToList();
+        var seasonFolders = targetEpisodes
             .Select(f => (f.Season, Dir: Path.GetDirectoryName(f.Path)!))
             .Where(x => !PathEquals(x.Dir, target))
             .GroupBy(x => x.Season)
             .ToDictionary(g => g.Key, g => g.GroupBy(x => x.Dir, PathComparer).OrderByDescending(d => d.Count()).First().Key);
+        foreach (var placeholder in targetPlaceholders)
+        {
+            seasonFolders.TryAdd(placeholder.Season, Path.GetDirectoryName(placeholder.Path)!);
+        }
+
         var have = targetEpisodes.SelectMany(f => Enumerable.Range(f.Episode, Math.Max(1, f.LastEpisode - f.Episode + 1)).Select(e => (f.Season, e))).ToHashSet();
         var used = new HashSet<string>(PathComparer);
 
@@ -491,7 +497,7 @@ public partial class StrmEngine
                     continue;
                 }
 
-                var (to, sameFile) = MergeTarget(config, target, tokens, seasonFolders, file, used, targetPlaceholders);
+                var (to, sameFile) = MergeTarget(config, target, tokens, seasonFolders, file, used, targetPlaceholders.Select(p => p.Path).ToHashSet(PathComparer));
                 var second = !sameFile && Enumerable.Range(file.Episode, Math.Max(1, file.LastEpisode - file.Episode + 1)).Any(e => have.Contains((file.Season, e)));
                 used.Add(to);
                 plan.Moves.Add(new SeriesMergeMove { From = file.Path, To = to, Hash = file.Hash, Season = file.Season, Episode = file.Episode, SecondVersion = second, SameFile = sameFile });
@@ -510,7 +516,7 @@ public partial class StrmEngine
 
         if (plan.Moves.Any(m => !m.SameFile))
         {
-            plan.Removed.AddRange(targetPlaceholders.OrderBy(p => p, StringComparer.Ordinal));
+            plan.Removed.AddRange(targetPlaceholders.Select(p => p.Path).OrderBy(p => p, StringComparer.Ordinal));
         }
 
         PlanMergeDeletions(plan, managedRoots);
@@ -651,26 +657,32 @@ public partial class StrmEngine
             }
         }
 
-        // A season folder of the target that held only its placeholder (and that placeholder's NFO), and that no episode
-        // moves into, goes too.
+        // A season folder of the target that held its placeholder and otherwise only disposable metadata (season.nfo,
+        // a poster: the NFO saver writes those), and that no episode moves into, goes too, with that metadata.
         foreach (var dir in targetRemoved.Select(Path.GetDirectoryName).OfType<string>().Distinct(PathComparer))
         {
-            try
+            if (!PathEquals(dir, plan.Target) && IsInsideOrEqual(plan.Target, dir) && Directory.Exists(dir) &&
+                !plan.Moves.Any(m => IsInsideOrEqual(dir, Path.GetDirectoryName(m.To)!)) && Disposable(dir, 0))
             {
-                if (!PathEquals(dir, plan.Target) && IsInsideOrEqual(plan.Target, dir) && Directory.Exists(dir) &&
-                    !plan.Moves.Any(m => IsInsideOrEqual(dir, Path.GetDirectoryName(m.To)!)) &&
-                    Directory.EnumerateFileSystemEntries(dir).All(gone.Contains))
-                {
-                    folders.Add(dir);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Left as it is.
+                Take(dir);
             }
         }
 
         plan.DeletedFolders.AddRange(folders.OrderByDescending(d => d.Length).ThenBy(d => d, StringComparer.Ordinal));
+    }
+
+    // A series placeholder (its query names a TV series: kind=tv or a TVDB id) directly in a season folder of the series.
+    private static bool IsSeriesPlaceholderOf(string seriesDir, string path)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (dir == null || !PathEquals(Path.GetDirectoryName(dir) ?? string.Empty, seriesDir) || !SeasonFolderName.IsMatch(Path.GetFileName(dir)))
+        {
+            return false;
+        }
+
+        var query = LibraryIndex.ParseStrm(path, TryReadStrmText(path)).PlaceholderQuery;
+        return query != null && query.Split('&').Any(part =>
+            part.Equals("kind=tv", StringComparison.OrdinalIgnoreCase) || part.StartsWith("tvdb=", StringComparison.OrdinalIgnoreCase));
     }
 
     // Where an episode .strm of a source folder goes in the target: the target's season folder for that season (an
@@ -764,7 +776,10 @@ public partial class StrmEngine
             // What every user had on the episodes that move goes to their new items (Jellyfin alone keeps it only in some
             // cases, see SeriesMergePlan.Warnings): read now, while the old items are there, and remembered only once the
             // merge is done; a merge that is taken back leaves nothing behind.
-            var carried = _watchedGuard?.ReadForMove(plan.Moves.Select(m => (m.From, m.To)));
+            // An episode that moves onto a placeholder's name keeps the placeholder's Jellyfin item: its state is the
+            // moved episode's, never the placeholder's (which is no viewing of the user's).
+            var placeholderPaths = new HashSet<string>(plan.Removed, PathComparer);
+            var carried = _watchedGuard?.ReadForMove(plan.Moves.Select(m => (m.From, m.To)), plan.Moves.Where(m => placeholderPaths.Contains(m.To)).Select(m => m.To).ToList());
 
             var before = plan.Moves.Select(m => m.Hash).Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(h => h, h => _manifest.TryGet(h, out var e) ? e : null, StringComparer.OrdinalIgnoreCase);

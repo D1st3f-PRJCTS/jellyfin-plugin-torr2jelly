@@ -133,6 +133,12 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
         public DateTime AddedAt { get; set; }
 
         public List<CarriedUserData> Users { get; set; } = new();
+
+        /// <summary>
+        /// The new path is the item of something the file replaces (a placeholder): what each user had there is not
+        /// theirs, so the moved file's state replaces it, empty included, once.
+        /// </summary>
+        public bool Replace { get; set; }
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -432,25 +438,39 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
     /// The user data of files about to move (see <see cref="CarryOver"/>), read while their items are still there. Nothing
     /// is remembered until <see cref="Remember"/>: call that once the move is done, and drop the batch when it is taken back.
     /// </summary>
-    public CarryBatch ReadForMove(IEnumerable<(string From, string To)> moves)
+    public CarryBatch ReadForMove(IEnumerable<(string From, string To)> moves, IReadOnlyCollection<string>? replacing = null)
     {
         var now = Clock();
         var batch = new CarryBatch();
+        var replaced = new HashSet<string>((replacing ?? Array.Empty<string>()).Where(p => !string.IsNullOrWhiteSpace(p)).Select(Normalize), StringComparer.Ordinal);
         try
         {
             var getUserData = GetUserDataMethod() ?? throw new MissingMethodException("The user data API of this Jellyfin release is not known.");
             var users = Users().Select(u => (User: u, Id: UserId(u))).Where(u => u.Id != Guid.Empty).ToList();
             foreach (var (from, to) in moves)
             {
-                if (string.IsNullOrWhiteSpace(from) || string.IsNullOrWhiteSpace(to) || _library.FindByPath(Normalize(from), false) is not BaseItem item || item is not (Episode or Movie))
+                if (string.IsNullOrWhiteSpace(from) || string.IsNullOrWhiteSpace(to))
                 {
+                    continue;
+                }
+
+                var replace = replaced.Contains(Normalize(to));
+                var source = _library.FindByPath(Normalize(from), false);
+                if (source is not BaseItem item || item is not (Episode or Movie))
+                {
+                    if (replace)
+                    {
+                        // Nothing known about the moved file: the replaced item's state is cleared.
+                        batch.Entries.Add(new CarryEntry { Path = Normalize(to), From = Normalize(from), AddedAt = now, Replace = true });
+                    }
+
                     continue;
                 }
 
                 var carried = new List<CarriedUserData>();
                 foreach (var (user, id) in users)
                 {
-                    if (getUserData.Invoke(_userData, new[] { user, item }) is UserItemData data && !IsEmpty(data))
+                    if (getUserData.Invoke(_userData, new[] { user, item }) is UserItemData data && (replace || !IsEmpty(data)))
                     {
                         carried.Add(new CarriedUserData
                         {
@@ -460,12 +480,12 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
                     }
                 }
 
-                if (carried.Count == 0)
+                if (carried.Count == 0 && !replace)
                 {
                     continue;
                 }
 
-                batch.Entries.Add(new CarryEntry { Path = Normalize(to), From = Normalize(from), AddedAt = now, Users = carried });
+                batch.Entries.Add(new CarryEntry { Path = Normalize(to), From = Normalize(from), AddedAt = now, Users = carried, Replace = replace });
             }
         }
         catch (Exception ex)
@@ -601,7 +621,8 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
                 }
             }
 
-            if (due >= Checks.Length)
+            // A replaced item gets the moved file's state once: a later playback is the user's own.
+            if (due >= Checks.Length || entry.Replace)
             {
                 changed |= _carryQueue.TryRemove(id, out _);
             }
@@ -633,8 +654,13 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
         foreach (var user in Users())
         {
             var id = UserId(user);
-            var carried = entry.Users.FirstOrDefault(u => u.UserId == id);
-            if (carried == null || getUserData.Invoke(_userData, new[] { user, item }) is not UserItemData data || !IsEmpty(data))
+            var carried = entry.Users.FirstOrDefault(u => u.UserId == id) ?? (entry.Replace ? new CarriedUserData { UserId = id } : null);
+            if (carried == null || getUserData.Invoke(_userData, new[] { user, item }) is not UserItemData data || (!entry.Replace && !IsEmpty(data)))
+            {
+                continue;
+            }
+
+            if (entry.Replace && SameState(data, carried))
             {
                 continue;
             }
@@ -653,6 +679,10 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
 
         return restored;
     }
+
+    private static bool SameState(UserItemData data, CarriedUserData carried) =>
+        data.Played == carried.Played && data.PlayCount == carried.PlayCount && data.PlaybackPositionTicks == carried.PlaybackPositionTicks &&
+        data.IsFavorite == carried.IsFavorite && data.LastPlayedDate == carried.LastPlayedDate && data.Rating == carried.Rating;
 
     private static bool IsEmpty(UserItemData data) =>
         !data.Played && data.PlayCount == 0 && data.PlaybackPositionTicks == 0 && !data.IsFavorite && data.Rating == null;

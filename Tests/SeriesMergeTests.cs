@@ -241,6 +241,12 @@ public static class SeriesMergeTests
             var placeholder = Path.Combine(s01, "Show - S01E01.strm");
             File.WriteAllText(placeholder, Placeholder);
             File.WriteAllText(Path.ChangeExtension(placeholder, ".nfo"), "<episodedetails><title>Episode 1</title></episodedetails>");
+            if (season == 2)
+            {
+                // What Jellyfin's NFO saver writes next to the placeholder's season.
+                File.WriteAllText(Path.Combine(s01, "season.nfo"), "<season><seasonnumber>1</seasonnumber></season>");
+                File.WriteAllText(Path.Combine(s01, "poster.jpg"), "jpg");
+            }
             var realNfo = Path.Combine(f.Media, "shows", "Show Dup", $"Season {season:D2}", $"Show S{season:D2}E01.nfo");
             File.WriteAllText(realNfo, "<episodedetails><title>The real one</title></episodedetails>");
             await f.Engine.FullSyncAsync(f.Torrents);
@@ -255,8 +261,9 @@ public static class SeriesMergeTests
             }
             else
             {
-                check(plan.Refused == null && plan.Removed.Contains(placeholder) && plan.DeletedFolders.Contains(s01) && first != null && first.To.StartsWith(Path.Combine(target, "Season 02"), StringComparison.Ordinal),
-                    "merge into a placeholder: the target's placeholder goes even when its season gets no episode, with the season folder it alone was in " + plan.Refused);
+                check(plan.Refused == null && plan.Removed.Contains(placeholder) && plan.DeletedFolders.Contains(s01) && first != null && first.To.StartsWith(Path.Combine(target, "Season 02"), StringComparison.Ordinal) &&
+                      plan.Deleted.Contains(Path.Combine(s01, "season.nfo")) && plan.Deleted.Contains(Path.Combine(s01, "poster.jpg")),
+                    "merge into a placeholder: the target's placeholder goes even when its season gets no episode, with the season folder and the metadata only it had " + plan.Refused);
             }
 
             var done = await f.Engine.MergeSeriesAsync(target, plan.Sources, plan.Token);
@@ -267,6 +274,43 @@ public static class SeriesMergeTests
                   File.ReadAllText(Path.ChangeExtension(e01, ".nfo")).Contains("The real one", StringComparison.Ordinal) &&
                   !Directory.Exists(Path.Combine(f.Media, "shows", "Show Dup")) && (season == 1 || !Directory.Exists(s01)),
                 $"merge into a placeholder: 8 real episodes in the target, no placeholder and no second version left (season {season}) " + done.Refused);
+        }
+
+        // Only the series' own placeholder in a season folder counts: a movie placeholder ("Extras/Trailer.strm") and a
+        // foreign .strm stay, and the episodes go into the placeholder's season folder, not into "Extras".
+        {
+            var layout = new List<object> { new { p = "shows/Show (2020)/tvshow.nfo" }, new { p = "shows/Show Dup/tvshow.nfo" } };
+            for (var e = 1; e <= 3; e++)
+            {
+                layout.Add(new { p = $"shows/Show Dup/Season 01/Show S01E{e:D2}.strm", h = H('b'), i = e });
+            }
+
+            using var f = new GoldenFixture(Library(layout, new[] { T(H('b'), "Show (2020) S01", "Show.S01E01.mkv", "Show.S01E02.mkv", "Show.S01E03.mkv") }));
+            foreach (var folder in new[] { "Show (2020)", "Show Dup" })
+            {
+                Nfo(f, folder, "<uniqueid type=\"tmdb\">9191</uniqueid>");
+            }
+
+            var target = Path.Combine(f.Media, "shows", "Show (2020)");
+            var s01 = Path.Combine(target, "Season 01");
+            var extras = Path.Combine(target, "Extras");
+            Directory.CreateDirectory(s01);
+            Directory.CreateDirectory(extras);
+            var placeholder = Path.Combine(s01, "Show - S01E01.strm");
+            var own = Path.Combine(s01, "My own.strm");
+            var trailer = Path.Combine(extras, "Trailer.strm");
+            File.WriteAllText(placeholder, Placeholder);
+            File.WriteAllText(own, "http://example.test/my-own-stream\n");
+            File.WriteAllText(trailer, "http://127.0.0.1:8091/t2j-placeholder?imdb=tt0000001\n");
+            await f.Engine.FullSyncAsync(f.Torrents);
+
+            var plan = f.Engine.PlanSeriesMerge(target, new[] { Path.Combine(f.Media, "shows", "Show Dup") });
+            check(plan.Refused == null && plan.Removed.SequenceEqual(new[] { placeholder }) && plan.Moves.Count == 3 && plan.Moves.All(m => Path.GetDirectoryName(m.To) == s01),
+                "merge into a placeholder: only the series placeholder in a season folder goes; the episodes go into its season folder, not into Extras " + string.Join("|", plan.Moves.Select(m => m.To)));
+            var done = await f.Engine.MergeSeriesAsync(target, plan.Sources, plan.Token);
+            check(done.Refused == null && File.Exists(trailer) && File.Exists(own) && File.ReadAllText(own).Contains("my-own-stream", StringComparison.Ordinal) &&
+                  Directory.GetFiles(extras, "*.strm").Length == 1 && Directory.GetFiles(s01, "*.strm").Length == 4,
+                "merge into a placeholder: a movie placeholder and a foreign .strm in the target stay as they were " + done.Refused);
         }
     }
 }

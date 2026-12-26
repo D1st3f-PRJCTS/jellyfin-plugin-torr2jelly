@@ -1119,6 +1119,61 @@ public static class LibraryReviewTests
         moveGuard.Process();
         check(relaid.Success && newFilmPath.StartsWith(Path.Combine(moving.Media, "kids"), StringComparison.Ordinal) && Data("alice", newFilm.Id).Played && Data("bob", newFilm.Id).IsFavorite,
             "carry: a torrent moved to another category gives its new items the watched state they had");
+
+        // An episode that moves onto a placeholder's name keeps the placeholder's item: the placeholder's state (a series
+        // marked watched as a whole) is not the user's viewing, the moved episode's state replaces it, empty included, once.
+        var phPath = Path.Combine(dir, "Ph (2020)", "Season 01", "Ph - S01E01.strm");
+        var phItem = new Episode { Id = Guid.NewGuid(), Path = phPath };
+        var realOld = new Episode { Id = Guid.NewGuid(), Path = Path.Combine(dir, "Ph Dup", "Season 01", "Ph S01E01.strm") };
+        items[phPath] = phItem;
+        items[realOld.Path] = realOld;
+        Data("alice", phItem.Id).Played = true;          // inherited from the placeholder series marked watched
+        Data("bob", phItem.Id).Played = true;
+        Data("bob", realOld.Id).PlaybackPositionTicks = 3_000_000_000;
+        var phGuard = new WatchedStateGuard(library, userData, users, NullLogger<WatchedStateGuard>.Instance) { StatePath = Path.Combine(dir, "ph", "watched-guard.json"), Clock = () => now };
+        var phBatch = phGuard.ReadForMove(new[] { (realOld.Path, phPath) }, new[] { phPath });
+        phGuard.Remember(phBatch);
+        items.Remove(realOld.Path);
+        now = now.AddSeconds(61);
+        phGuard.Process();
+        check(phBatch.Count == 1 && !Data("alice", phItem.Id).Played && !Data("bob", phItem.Id).Played && Data("bob", phItem.Id).PlaybackPositionTicks == 3_000_000_000,
+            "carry: an episode taking a placeholder's name replaces the placeholder's state with its own (cleared where it had none)");
+        Data("alice", phItem.Id).Played = true;          // alice watches the real episode after the merge
+        now = now.AddMinutes(10);
+        phGuard.Process();
+        check(Data("alice", phItem.Id).Played, "carry: ...once: a playback after the merge is kept");
+
+        // The merge hands the moves onto placeholder names over as such.
+        using var phLib = new GoldenFixture(Write(new
+        {
+            categories = new[] { new { name = "Shows", folder = "shows", type = "show" } },
+            streamBase = Base,
+            layout = new object[] { new { p = "shows/Chi (2019)/tvshow.nfo" }, new { p = "shows/Chi Dup/tvshow.nfo" }, new { p = "shows/Chi Dup/Season 01/Chi S01E01.strm", h = H('2'), i = 1 } },
+            alternateStreams = new Dictionary<string, object>(),
+            torrents = new[] { T(H('2'), "Chi (2019) S01E01", "Shows", "Chi.S01E01.mkv") }
+        }));
+        foreach (var folder in new[] { "Chi (2019)", "Chi Dup" })
+        {
+            File.WriteAllText(Path.Combine(phLib.Media, "shows", folder, "tvshow.nfo"), "<tvshow><title>Chi</title><uniqueid type=\"tmdb\">8484</uniqueid></tvshow>");
+        }
+
+        var chiPlaceholder = Path.Combine(phLib.Media, "shows", "Chi (2019)", "Season 01", "Chi - S01E01.strm");
+        Directory.CreateDirectory(Path.GetDirectoryName(chiPlaceholder)!);
+        File.WriteAllText(chiPlaceholder, "http://127.0.0.1:8091/t2j-placeholder?imdb=tt0848484&tmdb=8484&kind=tv\n");
+        var chiGuard = new WatchedStateGuard(library, userData, users, NullLogger<WatchedStateGuard>.Instance) { StatePath = Path.Combine(dir, "chi", "watched-guard.json"), Clock = () => now };
+        var chiEngine = phLib.NewEngine(chiGuard);
+        await chiEngine.FullSyncAsync(phLib.Torrents);
+        var chiPlan = chiEngine.PlanSeriesMerge(Path.Combine(phLib.Media, "shows", "Chi (2019)"), new[] { Path.Combine(phLib.Media, "shows", "Chi Dup") });
+        var chiItem = new Episode { Id = Guid.NewGuid(), Path = chiPlaceholder };
+        var chiOld = new Episode { Id = Guid.NewGuid(), Path = chiPlan.Moves.Single().From };
+        items[chiPlaceholder] = chiItem;
+        items[chiOld.Path] = chiOld;
+        Data("alice", chiItem.Id).Played = true;
+        var chiDone = await chiEngine.MergeSeriesAsync(chiPlan.Target, chiPlan.Sources, chiPlan.Token);
+        now = now.AddSeconds(61);
+        chiGuard.Process();
+        check(chiDone.Refused == null && chiPlan.Moves.Single().To == chiPlaceholder && !Data("alice", chiItem.Id).Played,
+            "carry: a merge onto a placeholder's name clears the placeholder's state on its item (the moved episode was not watched)");
     }
 
     private static object? Saved(List<string> saved, string user)

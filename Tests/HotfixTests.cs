@@ -541,6 +541,16 @@ public static partial class HotfixTests
         check(UserResultLinks.IsOpaque(red.DownloadUrl) && !UserResultLinks.IsOpaque("magnet:?x"), "S7: IsOpaque");
         var empty = UserResultLinks.Redact(new TorrentSearchResult { Id = "", DownloadUrl = "", MagnetUrl = "" });
         check(empty.DownloadUrl == "" && empty.MagnetUrl == "" && empty.Id == "", "S7: empty links stay empty");
+        // a full store drops its oldest links, never the ones just handed out
+        TorrentSearchResult last = red;
+        for (var i = 0; i < UserResultLinks.MaxEntries + 10; i++)
+        {
+            last = UserResultLinks.Redact(new TorrentSearchResult { Id = "x" + i, DownloadUrl = "http://tracker.test/dl/" + i, MagnetUrl = "" });
+        }
+        var recent = UserResultLinks.Redact(new TorrentSearchResult { Id = "recent", DownloadUrl = "http://tracker.test/recent", MagnetUrl = "" });
+        check(UserResultLinks.Resolve(recent.DownloadUrl) == "http://tracker.test/recent" && UserResultLinks.Resolve(last.DownloadUrl) != null,
+            "S7: when the store is full the newest links still resolve");
+        check(UserResultLinks.Resolve(red.DownloadUrl) == null, "S7: when the store is full the oldest links are dropped");
         // add through an opaque id
         var opaque = new AddTorrentRequestDto { Link = UserResultLinks.Prefix + "ffff" };
         cfg.AllowNonAdminAdd = true;

@@ -16,7 +16,7 @@ public static class UserResultLinks
 {
     public const string Prefix = "t2j-result:";
 
-    private const int MaxEntries = 20000;
+    internal const int MaxEntries = 20000;
     private static readonly TimeSpan Lifetime = TimeSpan.FromHours(6);
     private static readonly ConcurrentDictionary<string, (string Link, DateTime ExpiresUtc)> Links = new(StringComparer.Ordinal);
 
@@ -63,7 +63,11 @@ public static class UserResultLinks
 
             if (Links.Count >= MaxEntries)
             {
-                Links.Clear();
+                // Still full: drop the oldest tenth, so the results a user is looking at right now keep working.
+                foreach (var key in Links.OrderBy(p => p.Value.ExpiresUtc).Take(Math.Max(1, MaxEntries / 10)).Select(p => p.Key).ToList())
+                {
+                    Links.TryRemove(key, out _);
+                }
             }
         }
 

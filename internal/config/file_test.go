@@ -166,3 +166,104 @@ func TestWriteFile(t *testing.T) {
 		t.Errorf("temp files left: %v", es)
 	}
 }
+
+func TestReadWriteLayer(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.json")
+	// a missing file is an empty layer
+	layer, f, err := ReadLayer(p)
+	if err != nil || len(layer) != 0 || f == nil {
+		t.Fatalf("missing: %v %v %v", layer, f, err)
+	}
+	// only the explicit fields go to the file, plus api_version
+	if err := WriteLayer(p, map[string]any{"log": map[string]any{"level": "debug"}}); err != nil {
+		t.Fatal(err)
+	}
+	buf, _ := os.ReadFile(p)
+	var got map[string]any
+	if err := json.Unmarshal(buf, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got["api_version"] != float64(1) || got["log"].(map[string]any)["level"] != "debug" {
+		t.Errorf("written: %s", buf)
+	}
+	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", st.Mode().Perm())
+	}
+	layer, f, err = ReadLayer(p)
+	if err != nil || layer["log"] == nil || f.Log == nil || *f.Log.Level != "debug" {
+		t.Fatalf("read back: %v %+v %v", layer, f, err)
+	}
+	// the layer is not mutated and an explicit api_version is kept
+	in := map[string]any{"api_version": 1}
+	WriteLayer(p, in)
+	if len(in) != 1 {
+		t.Error("WriteLayer changed its argument")
+	}
+	// broken files
+	for name, body := range map[string]string{"array": `[1]`, "null": `null`, "unknown": `{"nope":1}`, "newer": `{"api_version":9}`, "junk": `{`} {
+		os.WriteFile(p, []byte(body), 0o600)
+		if _, _, err := ReadLayer(p); err == nil {
+			t.Errorf("%s: no error", name)
+		} else if !strings.Contains(err.Error(), "config.json") && name != "null" && name != "array" {
+			t.Logf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestPrivateTrackerHostsAndSeedingFields(t *testing.T) {
+	c := load(t)
+	f, err := DecodeFile([]byte(`{"network":{"private_tracker_hosts":[" Tracker.Invalid ","","B.invalid"]},
+		"seeding":{"enabled":false,"max_incomplete":3,"min_share":0.5,"min_bytes":1000,"rules":[]},"stream":{"max_concurrent":2}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Apply(f)
+	if !reflect.DeepEqual(c.PrivateTrackerHosts, []string{"tracker.invalid", "b.invalid"}) {
+		t.Errorf("hosts %q", c.PrivateTrackerHosts)
+	}
+	if c.SeedEnabled || c.SeedMaxIncomplete != 3 || c.SeedMinShare != 0.5 || c.SeedMinBytes != 1000 || c.MaxStreams != 2 {
+		t.Errorf("%+v", c)
+	}
+	// "rules": [] removes the default utp.to rule; a file without "rules" keeps it
+	if len(c.SeedRules) != 0 {
+		t.Errorf("rules %v", c.SeedRules)
+	}
+	d := load(t)
+	if len(d.SeedRules) != 1 || d.SeedRules[0].TrackerHost != "utp.to" {
+		t.Fatalf("default rules %v", d.SeedRules)
+	}
+	g, _ := DecodeFile([]byte(`{"seeding":{"ratio":2}}`))
+	d.Apply(g)
+	if len(d.SeedRules) != 1 {
+		t.Errorf("rules lost without being mentioned: %v", d.SeedRules)
+	}
+	// round trip through ToFile keeps hosts, and Clone does not share the slice
+	h := c.Clone()
+	h.PrivateTrackerHosts[0] = "changed"
+	if c.PrivateTrackerHosts[0] != "tracker.invalid" {
+		t.Error("Clone shares PrivateTrackerHosts")
+	}
+	if rt := c.ToFile(); !reflect.DeepEqual(rt.Network.PrivateTrackerHosts, c.PrivateTrackerHosts) {
+		t.Errorf("ToFile hosts %v", rt.Network.PrivateTrackerHosts)
+	}
+}
+
+func TestPrivateTrackerHostsEnv(t *testing.T) {
+	t.Setenv("T2J_PRIVATE_TRACKER_HOSTS", "A.invalid, b.invalid;c.invalid")
+	t.Setenv("T2J_MAX_STREAMS", "3")
+	t.Setenv("T2J_SEED_ENABLED", "false")
+	t.Setenv("T2J_SEED_MAX_INCOMPLETE", "4")
+	c := load(t)
+	if !reflect.DeepEqual(c.PrivateTrackerHosts, []string{"a.invalid", "b.invalid", "c.invalid"}) || c.MaxStreams != 3 || c.SeedEnabled || c.SeedMaxIncomplete != 4 {
+		t.Errorf("%+v", c)
+	}
+	t.Setenv("T2J_MAX_STREAMS", "-1")
+	c2, err := Load()
+	if err == nil {
+		err = c2.Validate()
+	}
+	if err == nil {
+		t.Error("negative max streams accepted")
+	}
+}

@@ -153,7 +153,7 @@ func TestClientTrackers(t *testing.T) {
 	if want := [][]string{{"http://tracker.private.invalid/announce"}}; !reflect.DeepEqual(trs, want) {
 		t.Errorf("private: %v want %v", trs, want)
 	}
-	// public: everything, wss dropped, UDP name resolved to an IP literal, 
+	// public: everything, wss dropped, UDP name resolved to an IP literal,
 	trs, un := e.clientTrackers(&store.Record{Hash: "x", Trackers: tiers}, true)
 	if len(trs) != 2 || len(trs[0]) != 2 || trs[0][1] != "http://evil.invalid/announce" {
 		t.Fatalf("public: %v", trs)

@@ -167,6 +167,7 @@ type env struct {
 	ts     *httptest.Server
 	st     *store.Store
 	shutdn chan struct{}
+	closed bool
 }
 
 func newEnv(t testing.TB, mod func(*config.Config)) *env { return newEnvTok(t, mod, "") }
@@ -209,7 +210,17 @@ func newEnvTok(t testing.TB, mod func(*config.Config), token string) *env {
 	v := &env{t: t, cfg: cfg, e: e, api: srv, st: st, shutdn: make(chan struct{}, 4)}
 	srv.RegisterManage(&api.Manage{InstanceID: "test", Token: token, StartedAt: time.Now(), Shutdown: func() { v.shutdn <- struct{}{} }})
 	v.ts = httptest.NewServer(srv)
-	t.Cleanup(func() {
+	t.Cleanup(v.close)
+	return v
+}
+
+func (v *env) close() {
+	if v.closed {
+		return
+	}
+	v.closed = true
+	e, st := v.e, v.st
+	{
 		v.ts.Close()
 		// Engine.Close polls Client.WriteStatus while trackers announce "stopped", which trips the
 		// race detector inside anacrolix (mytimer.When vs reset). Unload everything first so Close
@@ -219,8 +230,7 @@ func newEnvTok(t testing.TB, mod func(*config.Config), token string) *env {
 		}
 		e.Close()
 		st.Close()
-	})
-	return v
+	}
 }
 
 // do sends a request and returns status, headers and the whole body.
@@ -316,4 +326,14 @@ func freePort(t testing.TB) int {
 	}
 	defer l.Close()
 	return l.Addr().(*net.TCPAddr).Port
+}
+
+func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
+
+func mustMI(t testing.TB, s *swarmTorrent) *metainfo.MetaInfo {
+	mi, err := metainfo.Load(bytes.NewReader(s.File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mi
 }

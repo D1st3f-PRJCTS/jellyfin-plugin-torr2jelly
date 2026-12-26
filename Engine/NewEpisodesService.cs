@@ -541,27 +541,24 @@ public sealed class NewEpisodesService
             return null;
         }
 
-        // A release of the season under its own title: null and true when it is a candidate, a code when it is that
-        // release but may not be taken, false when it is not such a release at all (the usual rules apply).
-        bool ScreenSeasonTitled(TorrentSearchResult release, out string? rejection, out string? detail, out bool same)
+        // A release of the season under its own title (SeasonTitle.Matches): true, with null when it is a candidate or a
+        // code when it may not be taken. False for every other release, the usual rules apply to it; a release that
+        // carries the season's title but is no such release (numbered as the series, another id, no year) is one of
+        // them: only when the usual rules refuse it too is it reported as season_numbering (titledDetail says why).
+        bool ScreenSeasonTitled(TorrentSearchResult release, out string? rejection, out string? detail, out bool same, out string? titledDetail)
         {
             rejection = null;
             detail = null;
             same = false;
+            titledDetail = null;
             if (seasonTitle == null)
             {
                 return false;
             }
 
-            if (!seasonTitle.Matches(release, airing.TmdbId, item.Tvdb, out detail))
+            if (!seasonTitle.Matches(release, airing.TmdbId, item.Tvdb, out titledDetail))
             {
-                if (detail == null)
-                {
-                    return false; // not the season's title at all
-                }
-
-                rejection = "season_numbering";
-                return true;
+                return false;
             }
 
             if (!Uri.TryCreate(release.DownloadUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
@@ -596,7 +593,7 @@ public sealed class NewEpisodesService
         var candidates = new List<Candidate>();
         foreach (var release in results)
         {
-            if (ScreenSeasonTitled(release, out var titledRejection, out var titledDetail, out var titledSame))
+            if (ScreenSeasonTitled(release, out var titledRejection, out var titledDetail, out var titledSame, out var notTitled))
             {
                 if (titledRejection != null)
                 {
@@ -620,7 +617,8 @@ public sealed class NewEpisodesService
             var rejection = Screen(release, out var detail, out var same);
             if (rejection != null)
             {
-                recorder.Reject(release, rejection, detail);
+                // Carries the season's title but is neither that release nor one the usual rules take: say why.
+                recorder.Reject(release, notTitled != null ? "season_numbering" : rejection, notTitled ?? detail);
                 continue;
             }
 
@@ -646,9 +644,13 @@ public sealed class NewEpisodesService
             {
                 string? rejection;
                 string? detail;
-                if (!ScreenSeasonTitled(release, out rejection, out detail, out _))
+                if (!ScreenSeasonTitled(release, out rejection, out detail, out _, out var notTitled))
                 {
                     rejection = Screen(release, out detail, out _);
+                    if (rejection != null && notTitled != null)
+                    {
+                        (rejection, detail) = ("season_numbering", notTitled);
+                    }
                 }
 
                 recorder.Reject(release, rejection ?? "not_freeleech", rejection == null ? null : detail);
@@ -701,6 +703,18 @@ public sealed class NewEpisodesService
                 {
                     recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(known.ExternalUkrainianFile));
                     continue;
+                }
+
+                if (known.HasEpisodes && candidate.SeasonMap != null && seasonTitle != null)
+                {
+                    // A season under its own title, checked on what its files showed (TMDb's length is read each time).
+                    var raw = known.EpisodeSet();
+                    var lastRaw = raw.Count == 0 ? 0 : raw.Max(e => e.Episode);
+                    if (raw.Any(e => e.Season != 1) || (seasonTitle.EpisodeCount > 0 && lastRaw > seasonTitle.EpisodeCount))
+                    {
+                        recorder.Reject(release, "season_numbering", "перевірено раніше");
+                        continue;
+                    }
                 }
 
                 if (known.HasEpisodes)

@@ -503,6 +503,7 @@ using (var f = new Fixture())
 await SeriesTests.RunAsync(Check);
 await GuardAndMovieTests.RunAsync(Check);
 await HotfixTests.RunAsync(Check);
+await PlaybackProbeTests.RunAsync(Check);
 Console.WriteLine($"{passed} checks passed.");
 
 public class Proxy : DispatchProxy

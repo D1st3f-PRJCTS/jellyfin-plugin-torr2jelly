@@ -111,12 +111,12 @@ public static class GuardAndMovieTests
         // ---- placeholder movies get the verified release, then are left alone
         using (var f = new Fixture())
         {
-            var created = await f.Engine.CreateMoviePlaceholderAsync("Movies", "The Matrix", 1999, "tt0133093", null);
+            var created = await f.Engine.CreateMoviePlaceholderAsync("Movies", "The Quiver", 1999, "tt0700603", null);
             check(created.Folder != null && f.Engine.ListMoviePlaceholders().Count == 1, "a movie placeholder is listed");
             var tmdb = new TmdbClient(NullLogger<TmdbClient>.Instance, f);
             var paths = (MediaBrowser.Common.Configuration.IApplicationPaths)typeof(StrmEngine).GetField("_appPaths", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(f.Engine)!;
             var service = new PlaceholderMoviesService(tmdb, f.Engine, f.Service, paths, NullLogger<PlaceholderMoviesService>.Instance) { SearchDelay = TimeSpan.Zero };
-            f.FindReturnsMatrix = true;
+            f.FindReturnsQuiver = true;
             var report = await service.RunAsync(false, default);
             var strm = Directory.GetFiles(created.Folder!, "*.strm").Select(File.ReadAllText).ToList();
             check(report.Added == 1 && strm.Any(t => t.Contains("link=" + f.Metadata.Hash)) && !strm.Any(t => t.Contains("t2j-placeholder")), "the placeholder becomes the verified release");
@@ -125,12 +125,12 @@ public static class GuardAndMovieTests
 
         using (var f = new Fixture())
         {
-            var created = await f.Engine.CreateMoviePlaceholderAsync("Movies", "The Matrix", 1999, "tt0133093", null);
+            var created = await f.Engine.CreateMoviePlaceholderAsync("Movies", "The Quiver", 1999, "tt0700603", null);
             var tmdb = new TmdbClient(NullLogger<TmdbClient>.Instance, f);
             var paths = (MediaBrowser.Common.Configuration.IApplicationPaths)typeof(StrmEngine).GetField("_appPaths", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(f.Engine)!;
             var now = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
             var service = new PlaceholderMoviesService(tmdb, f.Engine, f.Service, paths, NullLogger<PlaceholderMoviesService>.Instance) { SearchDelay = TimeSpan.Zero, Clock = () => now };
-            f.FindReturnsMatrix = true;
+            f.FindReturnsQuiver = true;
             f.MissingIds = true; // only releases without ids: not proof enough
             await service.RunAsync(false, default);
             var state = service.Status().Single();

@@ -922,7 +922,7 @@ public static partial class HotfixTests
         cfg.AllowNonAdminSearch = true;
         check(Caps<bool>(user, "CanSearch") && !Caps<bool>(user, "CanAdd"), "F7: capabilities with only search allowed");
         check(Status((await user.AddTorrent(add, default)).Result!) == 403, "F7: AddTorrent stays 403 when only search is allowed");
-        var found = (await user.Search("The Matrix", null, null, null, default)).Result as OkObjectResult;
+        var found = (await user.Search("The Quiver", null, null, null, default)).Result as OkObjectResult;
         var list = found?.Value as List<TorrentSearchResult>;
         check(list != null && list.Count > 0, "F7: a user may search when allowed");
         if (list != null)
@@ -930,7 +930,7 @@ public static partial class HotfixTests
             check(list.All(r => !r.DownloadUrl.Contains("indexer.test") && !r.MagnetUrl.Contains("magnet:") && !r.DownloadUrl.Contains("apikey")), "S7: a user's results carry no raw links");
             check(list.All(r => r.DownloadUrl.StartsWith("t2j-result:")), "S7: a user's download links are opaque");
         }
-        var adminList = ((await admin.Search("The Matrix", null, null, null, default)).Result as OkObjectResult)?.Value as List<TorrentSearchResult>;
+        var adminList = ((await admin.Search("The Quiver", null, null, null, default)).Result as OkObjectResult)?.Value as List<TorrentSearchResult>;
         check(adminList != null && adminList.Any(r => r.DownloadUrl.Contains("indexer.test")), "S7: an administrator still gets the real links");
 
         cfg.AllowNonAdminSearch = false; cfg.AllowNonAdminAdd = true;

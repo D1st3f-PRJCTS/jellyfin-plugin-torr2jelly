@@ -246,7 +246,7 @@ public static class UiTests
         check((await svc.CreateAsync(alice, "movie", 0, null, default)).Error == "invalid_id" && (await svc.CreateAsync(alice, "movie", -5, null, default)).Error == "invalid_id", "invalid id");
 
         var first = await svc.CreateAsync(alice, "movie", 603, "https://evil.test/p.jpg", default);
-        check(first.Error == null && first.Request!.State == "pending" && first.Request.Title == "Матриця" && first.Request.PosterUrl == null && first.Request.Mine, "a user's request is stored pending with the TMDb title, a foreign poster dropped");
+        check(first.Error == null && first.Request!.State == "pending" && first.Request.Title == "Сагайдак" && first.Request.PosterUrl == null && first.Request.Mine, "a user's request is stored pending with the TMDb title, a foreign poster dropped");
         check((await svc.CreateAsync(alice, "movie", 604, null, default)).Error == "quota_exceeded", "the quota stops a second title");
         var joined = await svc.CreateAsync(bob, "movie", 603, null, default);
         check(joined.Error == null && store.FindOpen("movie", 603)!.AlsoRequestedBy.SequenceEqual(new[] { bob.Id }) && store.CountCreatedSince(bob.Id, now.AddDays(-7)) == 0 && store.All().Count == 1, "a second user joins the open request without spending quota");
@@ -313,13 +313,13 @@ public static class UiTests
     private static async Task MoviesChecks(Action<bool, string> check)
     {
         using var f = new Fixture();
-        var a = await f.Engine.CreateMoviePlaceholderAsync("Movies", "The Matrix", 1999, "tt0133093", 603);
+        var a = await f.Engine.CreateMoviePlaceholderAsync("Movies", "The Quiver", 1999, "tt0700603", 603);
         var b = await f.Engine.CreateMoviePlaceholderAsync("Movies", "Alien", 1979, "tt0078748", 348);
         var tmdb = new TmdbClient(NullLogger<TmdbClient>.Instance, f);
         var paths = (IApplicationPaths)typeof(StrmEngine).GetField("_appPaths", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(f.Engine)!;
         var now = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
         var service = new PlaceholderMoviesService(tmdb, f.Engine, f.Service, paths, NullLogger<PlaceholderMoviesService>.Instance) { SearchDelay = TimeSpan.Zero, Clock = () => now };
-        f.FindReturnsMatrix = true;
+        f.FindReturnsQuiver = true;
         f.MissingIds = true; // never verified: stays waiting
         await service.RunAsync(true, default);
         var both = service.Status();

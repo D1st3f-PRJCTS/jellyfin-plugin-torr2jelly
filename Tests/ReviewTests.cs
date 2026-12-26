@@ -301,7 +301,7 @@ public static class ReviewTests
         {
             var node = JsonSerializer.SerializeToNode(new MovieWatchDto
             {
-                Key = "/media/movies/The Matrix", Name = "The Matrix", TmdbId = 603, State = "waiting", Message = "m", ReleaseTitle = "The.Matrix.1999.1080p",
+                Key = "/media/movies/The Quiver", Name = "The Quiver", TmdbId = 603, State = "waiting", Message = "m", ReleaseTitle = "The.Quiver.1999.1080p",
                 AddedUtc = now, LastCheckedUtc = now, NextCheckUtc = now, WaitingSinceUtc = now
             })!;
             Extras(node);
@@ -356,7 +356,7 @@ public static class ReviewTests
             var svc = new RequestService(store, f.Engine, tmdb, jobs, null!, movies, LibraryOf(movie), NullLogger<RequestService>.Instance, visibility: visibility) { Clock = () => now };
             var user = new RequestUser(Guid.NewGuid(), "alice", false);
             var admin = new RequestUser(Guid.NewGuid(), "root", true);
-            List<TmdbResultDto> Results() => new() { new TmdbResultDto { TmdbId = 603, Kind = "movie", Title = "The Matrix" }, new TmdbResultDto { TmdbId = 604, Kind = "movie", Title = "Other" } };
+            List<TmdbResultDto> Results() => new() { new TmdbResultDto { TmdbId = 603, Kind = "movie", Title = "The Quiver" }, new TmdbResultDto { TmdbId = 604, Kind = "movie", Title = "Other" } };
 
             visibility.Allow = false;
             var hidden = svc.Annotate(Results(), user);

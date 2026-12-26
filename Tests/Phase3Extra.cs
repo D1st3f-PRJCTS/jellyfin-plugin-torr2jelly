@@ -91,8 +91,8 @@ public static partial class Phase3Tests
     // ---------------------------------------------------------------- movie upgrade
     private static async Task MovieUpgradeTests(Action<bool, string> check)
     {
-        const string Plain = "The Matrix 1999 2160p Remux";
-        const string Ukr = "The Matrix 1999 1080p WEB-DL UKR";
+        const string Plain = "The Quiver 1999 2160p Remux";
+        const string Ukr = "The Quiver 1999 1080p WEB-DL UKR";
 
         // the first version: a release with no Ukrainian audio in its name
         async Task<(Fixture F, string Folder, string Old, UkrUpgradeService Svc, RecordingChannel Rec, Notifier Notifier)> Stage()
@@ -107,7 +107,7 @@ public static partial class Phase3Tests
             await notifier.StartAsync(default);
             var guard = new WatchedStateGuard(DispatchProxy.Create<ILibraryManager, Proxy>(), DispatchProxy.Create<IUserDataManager, Proxy>(), DispatchProxy.Create<MediaBrowser.Controller.Library.IUserManager, Proxy>(), NullLogger<WatchedStateGuard>.Instance);
             var svc = f.NewUpgrade(guard, notifier);
-            svc.ListLibrary = () => new[] { new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Matrix", "The Matrix", 1999, old, "tt0133093", 603, null) };
+            svc.ListLibrary = () => new[] { new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Quiver", "The Quiver", 1999, old, "tt0700603", 603, null) };
             svc.NoteAddedWithoutUkrainian(new[] { old }, Plain);
             f.UseTorrent(Fixture.Variant()); // what the Ukrainian release will be: another torrent, same single file
             f.ReleaseTitle = Ukr;
@@ -131,7 +131,7 @@ public static partial class Phase3Tests
                 check(guardFresh.IsEmpty, "movie upgrade: MarkFresh is not called for a version of a movie that is there");
                 for (var i = 0; i < 200 && !rec.Got.ToArray().Any(g => g.Kind == NotificationKind.UkrVersionAdded); i++) await Task.Delay(10);
                 var note = rec.Got.ToArray().SingleOrDefault(g => g.Kind == NotificationKind.UkrVersionAdded);
-                check(note != null && note.Text.Contains("The Matrix") && note.Text.Contains(Ukr) && note.Text.Contains("UKR"), "movie upgrade: a UkrVersionAdded notification arrives");
+                check(note != null && note.Text.Contains("The Quiver") && note.Text.Contains(Ukr) && note.Text.Contains("UKR"), "movie upgrade: a UkrVersionAdded notification arrives");
                 await notifier.StopAsync(default);
             }
         }
@@ -156,7 +156,7 @@ public static partial class Phase3Tests
             var (f, folder, old, svc, rec, notifier) = await Stage();
             using (f)
             {
-                f.UseTorrent(MultiFile("Pack", ("The.Matrix.1999.mkv", 900000000), ("The.Matrix.1999.Extended.mkv", 900000000)));
+                f.UseTorrent(MultiFile("Pack", ("The.Quiver.1999.mkv", 900000000), ("The.Quiver.1999.Extended.mkv", 900000000)));
                 var uploadsBefore = f.Uploads;
                 await svc.RunAsync(true, default);
                 var entry = svc.Status().Single();

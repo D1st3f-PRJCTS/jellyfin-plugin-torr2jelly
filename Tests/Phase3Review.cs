@@ -69,9 +69,9 @@ public static partial class Phase3Tests
         check(memory.Recall(release) == null && Memory(f, () => now).Recall(release) == null, "grabs: and is gone after that");
 
         now = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
-        memory.Remember(release, meta, "file_title_mismatch", subject: TorrentGrabMemory.SubjectOf("tt0133093", 603));
+        memory.Remember(release, meta, "file_title_mismatch", subject: TorrentGrabMemory.SubjectOf("tt0700603", 603));
         known = memory.Recall(release)!;
-        check(known.RejectionFor("imdb:tt0133093") == "file_title_mismatch" && known.RejectionFor("IMDB:TT0133093") == "file_title_mismatch", "grabs: a title refusal holds for the same title (case aside)");
+        check(known.RejectionFor("imdb:tt0700603") == "file_title_mismatch" && known.RejectionFor("IMDB:TT0700603") == "file_title_mismatch", "grabs: a title refusal holds for the same title (case aside)");
         check(known.RejectionFor("imdb:tt0000001") == null && known.RejectionFor(null) == null && known.RejectionFor("tmdb:603") == null, "grabs: a title refusal is ignored for any other title");
         check(TorrentGrabMemory.SubjectOf(" TT1 ", 5) == "imdb:tt1" && TorrentGrabMemory.SubjectOf(null, 7) == "tmdb:7" && TorrentGrabMemory.SubjectOf(" ", 0) == null, "grabs: the subject is the imdb id, else the tmdb id");
 
@@ -214,7 +214,7 @@ public static partial class Phase3Tests
     // ---------------------------------------------------------------- a movie add
     private static async Task GrabMovie(Action<bool, string> check)
     {
-        var two = MultiFile("Pack", ("The.Matrix.1999.mkv", 900000000), ("The.Matrix.1999.Extended.mkv", 900000000));
+        var two = MultiFile("Pack", ("The.Quiver.1999.mkv", 900000000), ("The.Quiver.1999.Extended.mkv", 900000000));
         using (var f = new Fixture())
         {
             using var scratch = new TempDir();
@@ -242,7 +242,7 @@ public static partial class Phase3Tests
         using (var f = new Fixture())
         {
             var grabs = new TorrentGrabMemory(f.Paths, NullLogger<TorrentGrabMemory>.Instance);
-            grabs.Remember(Same(f), f.Metadata, "file_title_mismatch", 900000000, subject: TorrentGrabMemory.SubjectOf("tt0133093", 603));
+            grabs.Remember(Same(f), f.Metadata, "file_title_mismatch", 900000000, subject: TorrentGrabMemory.SubjectOf("tt0700603", 603));
             var result = await f.NewService(grabs: grabs).AddAsync(603, default);
             check(f.Downloads == 0 && result.Status == "placeholder" && result.Candidates.Any(c => c.Rejection == "file_title_mismatch" && c.RejectionDetail == "перевірено раніше"), "grabs/movie: the same refusal remembered for this movie holds without a download");
         }

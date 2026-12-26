@@ -25,8 +25,8 @@ void Check(bool test, string name)
     if (!test) throw new Exception("FAIL: " + name);
     Console.WriteLine("PASS " + name); passed++;
 }
-DiscoveryMovieDto Movie() => new() { TmdbId = 603, ImdbId = "tt0133093", Title = "Матриця", OriginalTitle = "The Matrix", Year = 1999, Titles = new() { "The Matrix", "Матриця" } };
-TorrentSearchResult Release() => new() { Title = "The.Matrix.1999.2160p.Remux.UKR", ImdbId = "tt0133093", TmdbId = 603, IsFreeleech = true, Seeders = 3, Size = 80L * 1024 * 1024 * 1024 };
+DiscoveryMovieDto Movie() => new() { TmdbId = 603, ImdbId = "tt0700603", Title = "Сагайдак", OriginalTitle = "The Quiver", Year = 1999, Titles = new() { "The Quiver", "Сагайдак" } };
+TorrentSearchResult Release() => new() { Title = "The.Quiver.1999.2160p.Remux.UKR", ImdbId = "tt0700603", TmdbId = 603, IsFreeleech = true, Seeders = 3, Size = 80L * 1024 * 1024 * 1024 };
 async Task<(string Folder, string Strm, Dictionary<string, byte[]> Before)> StageInterruptedWrite(Fixture f)
 {
     f.MissingIds = true;
@@ -43,10 +43,10 @@ async Task<(string Folder, string Strm, Dictionary<string, byte[]> Before)> Stag
 }
 Check(MovieReleaseVerifier.CheckResult(Movie(), Release()) == null, "4K Remux and large sizes are allowed");
 foreach (var (title, expected) in new[] {
-    ("The Matrix 1999 1080p", true), ("Матриця / The Matrix (1999) BluRay", true),
-    ("The Matrix 2021 1080p", false), ("The Matrix Reloaded 1999 1080p", false),
-    ("The Matrix 2 1999 1080p", false), ("The Matrix 1999 2021 Collection", false),
-    ("The Matrix 1080p", false), ("Matrix 1999 1080p", false), ("The Matrix S01E01 1999", false) })
+    ("The Quiver 1999 1080p", true), ("Сагайдак / The Quiver (1999) BluRay", true),
+    ("The Quiver 2021 1080p", false), ("The Quiver Reloaded 1999 1080p", false),
+    ("The Quiver 2 1999 1080p", false), ("The Quiver 1999 2021 Collection", false),
+    ("The Quiver 1080p", false), ("Quiver 1999 1080p", false), ("The Quiver S01E01 1999", false) })
 {
     var r = Release(); r.Title = title;
     Check((MovieReleaseVerifier.CheckResult(Movie(), r) == null) == expected, "release identity: " + title);
@@ -54,7 +54,7 @@ foreach (var (title, expected) in new[] {
 var rel = Release(); rel.ImdbId = null; rel.TmdbId = null;
 Check(MovieReleaseVerifier.CheckResult(Movie(), rel) == "id_missing", "title/year alone cannot authorize an add");
 Check(MovieReleaseVerifier.CheckResult(Movie(), rel, allowTitleMatch: true) == null, "with the switch on, the exact title and year authorize a release without ids");
-rel.Title = "The Matrix Reloaded 1999 1080p";
+rel.Title = "The Quiver Reloaded 1999 1080p";
 Check(MovieReleaseVerifier.CheckResult(Movie(), rel, allowTitleMatch: true) == "title_or_year_mismatch", "the switch never accepts another title");
 rel = Release(); rel.ImdbId = null; rel.TmdbId = 604;
 Check(MovieReleaseVerifier.CheckResult(Movie(), rel, allowTitleMatch: true) == "id_conflict", "the switch never overrides a conflicting id");
@@ -69,39 +69,39 @@ rel = Release(); rel.IsFreeleech = false;
 Check(MovieReleaseVerifier.CheckResult(Movie(), rel) == "not_freeleech", "paid release is excluded");
 rel = Release(); rel.Seeders = 0;
 Check(MovieReleaseVerifier.CheckResult(Movie(), rel) == "no_seeders", "no seeders is excluded");
-rel = Release(); rel.Title = "The Matrix 1999 HDCAM";
+rel = Release(); rel.Title = "The Quiver 1999 HDCAM";
 Check(MovieReleaseVerifier.CheckResult(Movie(), rel) == null, "user's unlimited quality profile also permits camera releases");
 Check(MovieReleaseVerifier.HasUkrainianAudioHint(Release()), "explicit UKR language hint");
-rel = Release(); rel.Title = "The Matrix 1999 1080p ENG";
+rel = Release(); rel.Title = "The Quiver 1999 1080p ENG";
 Check(!MovieReleaseVerifier.HasUkrainianAudioHint(rel), "unknown/English audio is not Ukrainian");
-rel.Title = "The Matrix 1999 ENG UKR Sub";
+rel.Title = "The Quiver 1999 ENG UKR Sub";
 Check(!MovieReleaseVerifier.HasUkrainianAudioHint(rel), "Ukrainian subtitles alone are not an audio hint");
-Check(MovieReleaseVerifier.TitleMatches(Movie(), "The Matrix 1999 1920x1080 WEB-DL", true), "dimensions are not mistaken for another release year");
+Check(MovieReleaseVerifier.TitleMatches(Movie(), "The Quiver 1999 1920x1080 WEB-DL", true), "dimensions are not mistaken for another release year");
 var numeric = Movie(); numeric.Title = numeric.OriginalTitle = "2001 A Space Odyssey"; numeric.Titles = new() { numeric.Title }; numeric.Year = 1968;
 Check(MovieReleaseVerifier.TitleMatches(numeric, "2001.A.Space.Odyssey.1968.1080p", true), "year-like numbers in a movie title survive verification");
 var trailer = Movie(); trailer.Title = trailer.OriginalTitle = "Trailer Park Boys The Movie"; trailer.Titles = new() { trailer.Title }; trailer.Year = 2006;
 var trailerMetadata = TorrentMetadata.Read(Fixture.Single("Trailer.Park.Boys.The.Movie.2006.mkv"))!;
 Check(MovieReleaseVerifier.CheckFiles(trailer, trailerMetadata, out _) == null, "a movie title containing Trailer is not a sample");
-var small = TorrentMetadata.Read(Fixture.Single("The.Matrix.1999.mkv"))!;
+var small = TorrentMetadata.Read(Fixture.Single("The.Quiver.1999.mkv"))!;
 small.Files[0].Length = 1024;
 Check(MovieReleaseVerifier.CheckFiles(Movie(), small, out _) == null, "unlimited size profile has no minimum-size filter");
 
-foreach (var (name, valid) in new[] { ("The.Matrix.1999.mkv", true), ("The.Matrix.mkv", true), ("The.Matrix.Reloaded.2003.mkv", false), ("The.Matrix.2021.mkv", false), ("The.Matrix.S01E01.mkv", false), ("sample.mkv", false), ("The.Matrix.1999.iso", false) })
+foreach (var (name, valid) in new[] { ("The.Quiver.1999.mkv", true), ("The.Quiver.mkv", true), ("The.Quiver.Reloaded.2003.mkv", false), ("The.Quiver.2021.mkv", false), ("The.Quiver.S01E01.mkv", false), ("sample.mkv", false), ("The.Quiver.1999.iso", false) })
 {
     var metadata = TorrentMetadata.Read(Fixture.Single(name))!;
     Check(metadata != null && (MovieReleaseVerifier.CheckFiles(Movie(), metadata, out _) == null) == valid, "file identity: " + name);
 }
-Check(TorrentMetadata.Read(Fixture.Single("../The.Matrix.1999.mkv")) == null, "path traversal rejected");
+Check(TorrentMetadata.Read(Fixture.Single("../The.Quiver.1999.mkv")) == null, "path traversal rejected");
 Check(TorrentMetadata.Read(Encoding.UTF8.GetBytes("not a torrent")) == null, "invalid bencode rejected");
-Check(TorrentMetadata.Read(Encoding.UTF8.GetBytes("d4:infod6:lengthi900000000e4:name19:The.Matrix.1999.mkv12:meta versioni2eee")) == null, "v2 metadata fails closed");
+Check(TorrentMetadata.Read(Encoding.UTF8.GetBytes("d4:infod6:lengthi900000000e4:name19:The.Quiver.1999.mkv12:meta versioni2eee")) == null, "v2 metadata fails closed");
 byte[] Bencoded(params object[] parts) => parts.SelectMany(part => part as byte[] ?? Encoding.UTF8.GetBytes((string)part)).ToArray();
 var digest = Enumerable.Range(0, 16).Select(i => (byte)(0xF0 + i)).ToArray();
-var withDigest = TorrentMetadata.Read(Bencoded("d4:infod4:ed2k16:", digest, "6:lengthi900000000e4:name19:The.Matrix.1999.mkvee"));
-Check(withDigest != null && withDigest.Files.Single().Path == "The.Matrix.1999.mkv", "a binary digest next to the names does not make a torrent unreadable");
-var legacyName = TorrentMetadata.Read(Bencoded("d4:infod6:lengthi900000000e4:name4:", new byte[] { 0xCC, 0xE0, 0xF2, 0xF0 }, "10:name.utf-819:The.Matrix.1999.mkvee"));
-Check(legacyName?.Name == "The.Matrix.1999.mkv", "the UTF-8 name is used when the legacy name is in another code page");
-Check(TorrentMetadata.Read(Bencoded("d4:infod6:lengthi900000000e4:name4:", new byte[] { 0xCC, 0xE0, 0xF2, 0xF0 }, "ee")) == null, "a name that is not valid UTF-8 fails closed");
-var pack = new TorrentMetadata(new string('a', 40), "Pack", new() { new() { Path = "The.Matrix.1999.mkv", Length = 900000000 }, new() { Path = "The.Matrix.Reloaded.2003.mkv", Length = 900000000 } });
+var withDigest = TorrentMetadata.Read(Bencoded("d4:infod4:ed2k16:", digest, "6:lengthi900000000e4:name19:The.Quiver.1999.mkvee"));
+Check(withDigest != null && withDigest.Files.Single().Path == "The.Quiver.1999.mkv", "a binary digest next to the names does not make a torrent unreadable");
+var legacyName = TorrentMetadata.Read(Bencoded("d4:infod6:lengthi900000000e4:name4:", new byte[] { 0xD1, 0xE0, 0xE3, 0xE0 }, "10:name.utf-819:The.Quiver.1999.mkvee"));
+Check(legacyName?.Name == "The.Quiver.1999.mkv", "the UTF-8 name is used when the legacy name is in another code page");
+Check(TorrentMetadata.Read(Bencoded("d4:infod6:lengthi900000000e4:name4:", new byte[] { 0xD1, 0xE0, 0xE3, 0xE0 }, "ee")) == null, "a name that is not valid UTF-8 fails closed");
+var pack = new TorrentMetadata(new string('a', 40), "Pack", new() { new() { Path = "The.Quiver.1999.mkv", Length = 900000000 }, new() { Path = "The.Quiver.Reloaded.2003.mkv", Length = 900000000 } });
 Check(MovieReleaseVerifier.CheckFiles(Movie(), pack, out _) == "ambiguous_files", "multiple movies rejected");
 var attrs = typeof(MovieDiscoveryController).GetCustomAttributes<AuthorizeAttribute>();
 Check(attrs.Any(a => a.Policy == "RequiresElevation"), "all discovery actions require administrator privileges");
@@ -109,7 +109,7 @@ Check(attrs.Any(a => a.Policy == "RequiresElevation"), "all discovery actions re
 using (var f = new Fixture())
 {
     var details = await f.Service.DetailsAsync(603, default);
-    Check(details.Title == "Матриця" && details.Actors.Count == 1 && details.Runtime == 136, "TMDB details, genres and cast are mapped");
+    Check(details.Title == "Сагайдак" && details.Actors.Count == 1 && details.Runtime == 136, "TMDB details, genres and cast are mapped");
     var trending = await f.Service.TrendingAsync("week", default);
     Check(trending.Count == 1 && trending[0].TmdbId == 603, "trending response excludes adult titles");
     var first = await f.Service.AddAsync(603, default);
@@ -121,12 +121,12 @@ using (var f = new Fixture())
     await f.Engine.FullSyncAsync(new[] { f.ActualTorrent() });
     Check(Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories).Length == 1, "scheduled sync preserves discovery movie registration");
     var nfo = Directory.GetFiles(f.Root, "movie.nfo", SearchOption.AllDirectories).Single();
-    Check(File.ReadAllText(nfo).Contains("tt0133093") && File.ReadAllText(nfo).Contains("603"), "canonical provider ids survive sync");
+    Check(File.ReadAllText(nfo).Contains("tt0700603") && File.ReadAllText(nfo).Contains("603"), "canonical provider ids survive sync");
 }
 using (var f = new Fixture { LibraryLookupFails = true })
 {
     var details = await f.Service.DetailsAsync(603, default);
-    Check(details.Title == "Матриця" && details.Actors.Count == 1 && details.ItemId == null, "unavailable Jellyfin library API cannot break movie details or cast");
+    Check(details.Title == "Сагайдак" && details.Actors.Count == 1 && details.ItemId == null, "unavailable Jellyfin library API cannot break movie details or cast");
     var added = await f.Service.AddAsync(603, default);
     Check(added.Status == "stream", "unavailable optional item lookup cannot fail an otherwise verified add");
 }
@@ -169,7 +169,7 @@ using (var f = new Fixture { WrongActualFile = true })
     Check(f.Present && f.Removals == removals, "a rejected marker grants no removal rights over a later foreign torrent");
     var retry = await f.Service.AddAsync(603, default);
     Check(retry.Status == "placeholder" && f.Removals == removals && f.Uploads == 1, "discovery never takes over a pre-existing hash with a rejection marker");
-    var manual = await f.Engine.SyncTorrentAsync(f.ActualTorrent(), category: "Movies", customTitle: "The Matrix 1999", tmdbId: 603, imdbId: "tt0133093", forceCategory: true, manualIntake: true);
+    var manual = await f.Engine.SyncTorrentAsync(f.ActualTorrent(), category: "Movies", customTitle: "The Quiver 1999", tmdbId: 603, imdbId: "tt0700603", forceCategory: true, manualIntake: true);
     Check(manual.Success && !File.Exists(f.MarkerPath), "explicit manual intake clears suppression and succeeds");
     await f.RecoverAsync();
     Check(f.Present && f.Removals == removals, "recovery leaves a manually adopted torrent alone");
@@ -251,7 +251,7 @@ using (var f = new Fixture { Present = true })
 using (var f = new Fixture { Present = true })
 {
     f.SetPendingMarker();
-    await f.Client.AddTorrentFileAsync(Fixture.Single("The.Matrix.1999.mkv"));
+    await f.Client.AddTorrentFileAsync(Fixture.Single("The.Quiver.1999.mkv"));
     await f.RecoverAsync();
     Check(f.Present && f.Removals == 0 && !File.Exists(f.MarkerPath), "manual file upload revokes a pending lease without needing library sync");
 }
@@ -335,7 +335,7 @@ using (var f = new Fixture())
 {
     var interrupted = await StageInterruptedWrite(f);
     var newer = f.ActualTorrent(); newer.Hash = new string('b', 40);
-    var added = await f.Engine.AddAlternateStreamAsync(interrupted.Folder, newer, new AddAlternateStreamRequestDto { LocalizedTitle = "Матриця", OriginalTitle = "The Matrix", TmdbId = 603, ImdbId = "tt0133093", Year = 1999 });
+    var added = await f.Engine.AddAlternateStreamAsync(interrupted.Folder, newer, new AddAlternateStreamRequestDto { LocalizedTitle = "Сагайдак", OriginalTitle = "The Quiver", TmdbId = 603, ImdbId = "tt0700603", Year = 1999 });
     Check(added.Success && !File.Exists(f.MarkerPath + ".rollback.json"), "a new commit repairs an older folder journal before writing");
     var bytes = File.ReadAllBytes(added.StrmFilePath);
     f.ServerUnavailable = true;
@@ -384,8 +384,8 @@ using (var f = new Fixture())
     var file = Path.Combine(f.Root, "data", "torr2jelly", "imdb-ratings.tsv.gz");
     Directory.CreateDirectory(Path.GetDirectoryName(file)!);
     using (var gzip = new GZipStream(File.Create(file), CompressionMode.Compress))
-    using (var writer = new StreamWriter(gzip)) { writer.Write("tconst\taverageRating\tnumVotes\ntt0133093\t8.7\t2100000\n"); }
-    var rating = await f.Ratings.GetAsync("tt0133093");
+    using (var writer = new StreamWriter(gzip)) { writer.Write("tconst\taverageRating\tnumVotes\ntt0700603\t8.7\t2100000\n"); }
+    var rating = await f.Ratings.GetAsync("tt0700603");
     Check(rating?.Score == 8.7 && rating.Votes == 2100000, "IMDb ratings read from compressed disk cache");
     Check(await f.Ratings.GetAsync("tt9999999") == null, "missing IMDb rating remains unavailable");
     Check(await f.Ratings.GetAsync("../malicious") == null, "invalid IMDb id is rejected");
@@ -393,7 +393,7 @@ using (var f = new Fixture())
     var refresh = typeof(ImdbRatings).GetMethod("RefreshAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
     try { await (Task)refresh.Invoke(f.Ratings, new object[] { CancellationToken.None })!; }
     catch (InvalidDataException) { }
-    Check((await f.Ratings.GetAsync("tt0133093"))?.Score == 8.7, "bad ratings refresh preserves the previous cache");
+    Check((await f.Ratings.GetAsync("tt0700603"))?.Score == 8.7, "bad ratings refresh preserves the previous cache");
 }
 
 // Ukrainian audio in release names as the trackers actually write them.
@@ -470,9 +470,9 @@ using (var f = new Fixture())
 {
     var added = await f.Service.AddAsync(603, default);
     Check(added.Status == "stream", "discovery still adds a verified release when searching by id");
-    Check(f.Searches.Any(q => q.Contains("type=movie") && q.Contains("query={ImdbId:tt0133093}")), "discovery asks the indexers for the movie by its IMDb id");
-    Check(!f.Searches.Any(q => q.Contains("query=tt0133093")), "an IMDb id is never sent as a release-name query");
-    Check(f.Searches.Any(q => q.Contains("type=search") && q.Contains("query=The Matrix 1999")), "discovery also searches by name for indexers without id search");
+    Check(f.Searches.Any(q => q.Contains("type=movie") && q.Contains("query={ImdbId:tt0700603}")), "discovery asks the indexers for the movie by its IMDb id");
+    Check(!f.Searches.Any(q => q.Contains("query=tt0700603")), "an IMDb id is never sent as a release-name query");
+    Check(f.Searches.Any(q => q.Contains("type=search") && q.Contains("query=The Quiver 1999")), "discovery also searches by name for indexers without id search");
 }
 using (var f = new Fixture())
 {
@@ -487,7 +487,7 @@ using (var f = new Fixture())
     await search.SearchForItemAsync(new MediaSearchIds(false, null, null), new[] { "ダンダダン", "ДанДаДан" }, 2024);
     Check(f.Searches.Count == 1 && f.Searches[0].Contains("query=ДанДаДан 2024"), "a title in a script the trackers do not use is skipped in favour of the localized one");
     f.Searches.Clear();
-    await search.SearchAsync("tt0133093");
+    await search.SearchAsync("tt0700603");
     Check(f.Searches.Count == 2 && f.Searches.Any(q => q.Contains("type=movie")) && f.Searches.Any(q => q.Contains("type=tvsearch")), "a typed IMDb id searches movies and series by id");
 }
 using (var f = new Fixture())
@@ -496,9 +496,9 @@ using (var f = new Fixture())
     Plugin.Instance.Configuration.EnableTorznab = true;
     Plugin.Instance.Configuration.TorznabUrl = "http://torznab.test/api";
     Plugin.Instance.Configuration.TorznabApiKey = "test";
-    var found = await f.Search.SearchForItemAsync(new MediaSearchIds(false, "tt0133093", 603), new[] { "The Matrix" }, 1999);
-    Check(f.Searches.Any(q => q.Contains("t=movie") && q.Contains("imdbid=0133093")) && f.Searches.Any(q => q.Contains("t=search") && q.Contains("q=The Matrix 1999")), "Torznab is asked by id and by name");
-    Check(found.Count == 1 && found[0].ImdbId == "tt0133093", "Torznab id results are merged with the name results");
+    var found = await f.Search.SearchForItemAsync(new MediaSearchIds(false, "tt0700603", 603), new[] { "The Quiver" }, 1999);
+    Check(f.Searches.Any(q => q.Contains("t=movie") && q.Contains("imdbid=0700603")) && f.Searches.Any(q => q.Contains("t=search") && q.Contains("q=The Quiver 1999")), "Torznab is asked by id and by name");
+    Check(found.Count == 1 && found[0].ImdbId == "tt0700603", "Torznab id results are merged with the name results");
 }
 await SeriesTests.RunAsync(Check);
 await GuardAndMovieTests.RunAsync(Check);
@@ -542,7 +542,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
     public bool LibraryLookupFails;
     public bool DownloadFails, DownloadNotTorrent;
     public string? ReleaseTitle; public long? ReleaseSize; public bool ExtraNonFreeleech;
-    public bool FindReturnsMatrix;
+    public bool FindReturnsQuiver;
     public BaseItem? LibraryMovie;
     public Task<TorrTorrent?>? SlowManualAdd;
     public TaskCompletionSource? ManualAddStarted, ReleaseManualAdd;
@@ -560,13 +560,13 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
     /// <summary>Another torrent behind the indexer's download link (and the search offer); TorrServer does not hold it yet.</summary>
     public void UseTorrent(byte[] bytes) { _torrent = bytes; Metadata = TorrentMetadata.Read(bytes)!; Present = false; }
     /// <summary>The same single movie file as the default torrent, under another info-hash.</summary>
-    public static byte[] Variant() => Encoding.UTF8.GetBytes("d4:infod6:lengthi900000000e4:name19:The.Matrix.1999.mkv7:privatei1eee");
+    public static byte[] Variant() => Encoding.UTF8.GetBytes("d4:infod6:lengthi900000000e4:name19:The.Quiver.1999.mkv7:privatei1eee");
     public UkrUpgradeService NewUpgrade(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null) => new(Engine, Search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, Lib, Paths, NullLogger<UkrUpgradeService>.Instance, guard, notifier)
     { SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1) };
 
     // Every indexer search request, as "path?query" with the query unescaped.
     public List<string> Searches = new();
-    private byte[] _torrent = Single("The.Matrix.1999.mkv");
+    private byte[] _torrent = Single("The.Quiver.1999.mkv");
     public HttpClient CreateClient(string name) => new(this, false);
     public static byte[] Single(string name) => Encoding.UTF8.GetBytes("d4:infod6:lengthi900000000e4:name" + Encoding.UTF8.GetByteCount(name) + ":" + name + "ee");
 
@@ -612,14 +612,14 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
     }
     public Task RecoverAsync() => (Task)typeof(MovieDiscoveryService).GetMethod("RecoverAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(Service, new object[] { CancellationToken.None })!;
     public Task<bool> BackfillAsync(string category) => (Task<bool>)typeof(TorrClientService).GetMethod("BackfillTorrentCategoryAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(Client, new object[] { Metadata.Hash, category, CancellationToken.None })!;
-    public TorrTorrent ActualTorrent() => new() { Hash = Metadata.Hash, Title = "The Matrix 1999", Category = ActualCategory, FileStats = new() { new() { Id = 17, Path = WrongActualFile ? "Alien.1979.mkv" : "The.Matrix.1999.mkv", Length = 900000000 } } };
+    public TorrTorrent ActualTorrent() => new() { Hash = Metadata.Hash, Title = "The Quiver 1999", Category = ActualCategory, FileStats = new() { new() { Id = 17, Path = WrongActualFile ? "Alien.1979.mkv" : "The.Quiver.1999.mkv", Length = 900000000 } } };
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
         var uri = request.RequestUri!;
         if (uri.Host == "api.themoviedb.org")
         {
-            var movie = new { id = 603, title = "Матриця", original_title = "The Matrix", imdb_id = "tt0133093", release_date = "1999-03-30", overview = "Опис", adult = false, runtime = 136, vote_average = 8.2, vote_count = 100, genres = new[] { new { id = 28, name = "Бойовик" } }, credits = new { cast = new[] { new { name = "Keanu Reeves", character = "Neo", profile_path = "/actor.jpg" } } }, alternative_titles = new { titles = new[] { new { title = "Матриця" } } } };
-            if (uri.AbsolutePath.StartsWith("/3/find/")) return Json(new { movie_results = FindReturnsMatrix ? new object[] { new { id = 603 } } : Array.Empty<object>() });
+            var movie = new { id = 603, title = "Сагайдак", original_title = "The Quiver", imdb_id = "tt0700603", release_date = "1999-03-30", overview = "Опис", adult = false, runtime = 136, vote_average = 8.2, vote_count = 100, genres = new[] { new { id = 28, name = "Бойовик" } }, credits = new { cast = new[] { new { name = "Keanu Reeves", character = "Neo", profile_path = "/actor.jpg" } } }, alternative_titles = new { titles = new[] { new { title = "Сагайдак" } } } };
+            if (uri.AbsolutePath.StartsWith("/3/find/")) return Json(new { movie_results = FindReturnsQuiver ? new object[] { new { id = 603 } } : Array.Empty<object>() });
             return Json(uri.AbsolutePath.Contains("trending") ? new { results = new object[] { movie, new { id = 999, adult = true } } } : movie);
         }
         if (uri.Host == "indexer.test")
@@ -633,8 +633,8 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
             }
             lock (Searches) Searches.Add(uri.AbsolutePath + Uri.UnescapeDataString(uri.Query));
             if (SearchFails) return new(HttpStatusCode.ServiceUnavailable);
-            var offers = new List<object> { new { title = ReleaseTitle ?? "The Matrix 1999 2160p Remux UKR", size = ReleaseSize ?? 900000000, seeders = 7, protocol = "torrent", indexer = "Test", infoHash = NoSearchHash ? "" : WrongSearchHash ? new string('b', 40) : Metadata.Hash, downloadUrl = "http://indexer.test/download/fixture" + (UnstableLink ? "?apikey=private-test-key&link=" + Guid.NewGuid().ToString("N") + "&file=x" : ""), guid = UnstableLink ? "http://tracker.test/details/fixture" : null, imdbId = MissingIds ? (long?)null : 133093, tmdbId = MissingIds ? (int?)null : 603, indexerFlags = new[] { "freeleech" } } };
-            if (ExtraNonFreeleech) offers.Add(new { title = "The Matrix 1999 1080p UKR", size = 700000000, seeders = 2, protocol = "torrent", indexer = "Test", infoHash = new string('c', 40), downloadUrl = "http://indexer.test/download/other", imdbId = (long?)133093, tmdbId = (int?)603, indexerFlags = Array.Empty<string>() });
+            var offers = new List<object> { new { title = ReleaseTitle ?? "The Quiver 1999 2160p Remux UKR", size = ReleaseSize ?? 900000000, seeders = 7, protocol = "torrent", indexer = "Test", infoHash = NoSearchHash ? "" : WrongSearchHash ? new string('b', 40) : Metadata.Hash, downloadUrl = "http://indexer.test/download/fixture" + (UnstableLink ? "?apikey=private-test-key&link=" + Guid.NewGuid().ToString("N") + "&file=x" : ""), guid = UnstableLink ? "http://tracker.test/details/fixture" : null, imdbId = MissingIds ? (long?)null : 700603, tmdbId = MissingIds ? (int?)null : 603, indexerFlags = new[] { "freeleech" } } };
+            if (ExtraNonFreeleech) offers.Add(new { title = "The Quiver 1999 1080p UKR", size = 700000000, seeders = 2, protocol = "torrent", indexer = "Test", infoHash = new string('c', 40), downloadUrl = "http://indexer.test/download/other", imdbId = (long?)700603, tmdbId = (int?)603, indexerFlags = Array.Empty<string>() });
             return Json(offers);
         }
         if (uri.Host == "torrserver.test")
@@ -679,7 +679,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
         if (uri.Host == "torznab.test") lock (Searches) Searches.Add(uri.AbsolutePath + Uri.UnescapeDataString(uri.Query));
         if (uri.Host == "torznab.test") return new(HttpStatusCode.OK)
         {
-            Content = new StringContent("<rss xmlns:torznab='http://torznab.com/schemas/2015/feed'><channel><item><title>The Matrix 1999 2160p UKR</title><enclosure url='http://indexer.test/download/fixture' length='900000000' type='application/x-bittorrent'/><torznab:attr name='imdb' value='tt0133093'/><torznab:attr name='tmdbid' value='603'/><torznab:attr name='seeders' value='7'/><torznab:attr name='downloadvolumefactor' value='0'/></item></channel></rss>", Encoding.UTF8, "application/xml")
+            Content = new StringContent("<rss xmlns:torznab='http://torznab.com/schemas/2015/feed'><channel><item><title>The Quiver 1999 2160p UKR</title><enclosure url='http://indexer.test/download/fixture' length='900000000' type='application/x-bittorrent'/><torznab:attr name='imdb' value='tt0700603'/><torznab:attr name='tmdbid' value='603'/><torznab:attr name='seeders' value='7'/><torznab:attr name='downloadvolumefactor' value='0'/></item></channel></rss>", Encoding.UTF8, "application/xml")
         };
         if (uri.Host == "datasets.imdbws.com") return new(HttpStatusCode.OK) { Content = new StringContent("corrupt gzip fixture") };
         throw new Exception("Unexpected network request: " + uri.Host);

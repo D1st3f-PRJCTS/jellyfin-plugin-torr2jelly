@@ -106,7 +106,7 @@ public static partial class Phase3Tests
         }
 
         // a movie add
-        var movieFiles = MultiFile("Pack", ("The.Matrix.1999.mkv", 900000000), ("The.Matrix.1999.UKR.mka", 5000));
+        var movieFiles = MultiFile("Pack", ("The.Quiver.1999.mkv", 900000000), ("The.Quiver.1999.UKR.mka", 5000));
         using (var f = new Fixture())
         {
             var cfg = Plugin.Instance!.Configuration;
@@ -352,13 +352,13 @@ public static partial class Phase3Tests
             await notifier.StartAsync(default);
             var ukr = f.NewUpgrade();
             ukr.ListLibrary = () => Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories)
-                .Select(p => new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Matrix", "The Matrix", 1999, p, "tt0133093", 603, null)).Take(1).ToList();
-            f.ReleaseTitle = ukrainian ? "The Matrix 1999 2160p Remux UKR" : "The Matrix 1999 2160p Remux";
+                .Select(p => new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Quiver", "The Quiver", 1999, p, "tt0700603", 603, null)).Take(1).ToList();
+            f.ReleaseTitle = ukrainian ? "The Quiver 1999 2160p Remux UKR" : "The Quiver 1999 2160p Remux";
             var result = await f.NewService(notifier, ukr).AddAsync(603, default);
             notifier.Publish(NotificationKind.Test, "flush");
             for (var i = 0; i < 200 && !rec.Got.ToArray().Any(g => g.Text == "flush"); i++) await Task.Delay(10);
             var filled = rec.Got.ToArray().Where(g => g.Kind == NotificationKind.PlaceholderFilled).ToList();
-            check(result.Status == "stream" && filled.Count == 1 && filled[0].Text.StartsWith("🎬 Фільм додано") && filled[0].Text.Contains("The Matrix") && filled[0].Text.Contains("(1999)"), $"announce: a movie add publishes one 'Фільм додано' message ({(ukrainian ? "UKR" : "no UKR")})");
+            check(result.Status == "stream" && filled.Count == 1 && filled[0].Text.StartsWith("🎬 Фільм додано") && filled[0].Text.Contains("The Quiver") && filled[0].Text.Contains("(1999)"), $"announce: a movie add publishes one 'Фільм додано' message ({(ukrainian ? "UKR" : "no UKR")})");
             check(ukr.Scan(new Dictionary<string, string>()).Count == (ukrainian ? 0 : 1), ukrainian ? "announce: a release with UKR in its name is not noted" : "announce: a release without UKR in its name is noted for the Ukrainian switch");
             await notifier.StopAsync(default);
         }
@@ -371,10 +371,10 @@ public static partial class Phase3Tests
             await notifier.StartAsync(default);
             var ukr = f.NewUpgrade();
             ukr.ListLibrary = () => Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories)
-                .Select(p => new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Matrix", "The Matrix", 1999, p, "tt0133093", 603, null)).Take(1).ToList();
-            await f.Engine.CreateMoviePlaceholderAsync("Movies", "The Matrix", 1999, "tt0133093", null);
-            f.ReleaseTitle = "The Matrix 1999 2160p Remux";
-            f.FindReturnsMatrix = true;
+                .Select(p => new UkrUpgradeService.LibraryEntry(Guid.NewGuid(), false, "The Quiver", "The Quiver", 1999, p, "tt0700603", 603, null)).Take(1).ToList();
+            await f.Engine.CreateMoviePlaceholderAsync("Movies", "The Quiver", 1999, "tt0700603", null);
+            f.ReleaseTitle = "The Quiver 1999 2160p Remux";
+            f.FindReturnsQuiver = true;
             var tmdb = new TmdbClient(NullLogger<TmdbClient>.Instance, f);
             var service = new PlaceholderMoviesService(tmdb, f.Engine, f.NewService(notifier, ukr), f.Paths, NullLogger<PlaceholderMoviesService>.Instance, null, notifier, ukr) { SearchDelay = TimeSpan.Zero };
             var report = await service.RunAsync(false, default);

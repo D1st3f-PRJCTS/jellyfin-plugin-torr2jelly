@@ -37,9 +37,9 @@ public static partial class Phase3Tests
     {
         var ukr = L("Synthetic Movie (2020) BDRemux 1080p 2xUkr/Eng | Sub Ukr/Eng");
         check(ukr.Ukrainian && ukr.UkrainianSubtitles, "labels: UKR audio and UKR subtitles both present");
-        var sub = L("The Matrix 1999 1080p Eng Sub Ukr");
+        var sub = L("The Quiver 1999 1080p Eng Sub Ukr");
         check(!sub.Ukrainian && sub.UkrainianSubtitles, "labels: only 'Sub Ukr' is subtitles, not audio");
-        var none = L("The Matrix 1999 1080p Eng");
+        var none = L("The Quiver 1999 1080p Eng");
         check(!none.Ukrainian && !none.UkrainianSubtitles, "labels: no Ukrainian at all");
         check(!ReleaseLabels.Parse((string?)null).Ukrainian && ReleaseLabels.Parse("").Resolution == null, "labels: empty title gives empty labels");
 
@@ -85,12 +85,12 @@ public static partial class Phase3Tests
         // ---- QualityProfile
         QualityProfile P(Action<PluginConfiguration> set) { var c = new PluginConfiguration(); set(c); return QualityProfile.FromConfig(c); }
         var req = P(c => c.QualityUkrainianAudio = "required");
-        var v = req.Evaluate(Rel("The Matrix 1999 1080p"), false);
+        var v = req.Evaluate(Rel("The Quiver 1999 1080p"), false);
         check(!v.Accepted && v.Rejection == "no_ukrainian" && v.Detail == null, "profile: required rejects a release without UKR");
-        v = req.Evaluate(Rel("The Matrix 1999 1080p Eng Sub Ukr"), false);
+        v = req.Evaluate(Rel("The Quiver 1999 1080p Eng Sub Ukr"), false);
         check(v.Rejection == "no_ukrainian" && v.Detail != null, "profile: required with only UKR subtitles says so");
-        check(req.Evaluate(Rel("The Matrix 1999 1080p UKR"), false).Accepted, "profile: required accepts UKR");
-        check(P(c => { }).Evaluate(Rel("The Matrix 1080p"), false).Accepted && P(c => { }).Evaluate(Rel("The Matrix 1080p"), false, forceUkrainian: true).Rejection == "no_ukrainian", "profile: forceUkrainian demands UKR whatever the profile says");
+        check(req.Evaluate(Rel("The Quiver 1999 1080p UKR"), false).Accepted, "profile: required accepts UKR");
+        check(P(c => { }).Evaluate(Rel("The Quiver 1080p"), false).Accepted && P(c => { }).Evaluate(Rel("The Quiver 1080p"), false, forceUkrainian: true).Rejection == "no_ukrainian", "profile: forceUkrainian demands UKR whatever the profile says");
         check(QualityProfile.FromConfig(null).UkrainianAudio == "preferred", "profile: null config is the defaults");
 
         var cap = P(c => c.QualityMaxResolution = 1080);
@@ -193,14 +193,14 @@ public static partial class Phase3Tests
         {
             var config = Plugin.Instance!.Configuration;
             config.FreeleechOnly = true; f.ExtraNonFreeleech = true;
-            var ids = new MediaSearchIds(false, "tt0133093", 603);
+            var ids = new MediaSearchIds(false, "tt0700603", 603);
             using (var scope = SearchDropScope.Begin())
             {
-                var found = await f.Search.SearchForItemAsync(ids, new[] { "The Matrix" }, 1999);
-                check(found.All(r => r.IsFreeleech) && scope.NotFreeleech.Any(r => r.Title == "The Matrix 1999 1080p UKR" && !r.IsFreeleech), "drop scope: FreeleechOnly puts the dropped release into NotFreeleech");
+                var found = await f.Search.SearchForItemAsync(ids, new[] { "The Quiver" }, 1999);
+                check(found.All(r => r.IsFreeleech) && scope.NotFreeleech.Any(r => r.Title == "The Quiver 1999 1080p UKR" && !r.IsFreeleech), "drop scope: FreeleechOnly puts the dropped release into NotFreeleech");
             }
 
-            var plain = await f.Search.SearchForItemAsync(ids, new[] { "The Matrix" }, 1999);
+            var plain = await f.Search.SearchForItemAsync(ids, new[] { "The Quiver" }, 1999);
             check(plain.All(r => r.IsFreeleech), "drop scope: searching outside a scope still filters");
         }
 
@@ -211,7 +211,7 @@ public static partial class Phase3Tests
             var cfg = cfgOf();
             var result = await f.Service.AddAsync(603, default);
             var picked = result.Candidates.SingleOrDefault(c => c.Picked);
-            check(result.Status == "stream" && picked != null && picked.Title == "The Matrix 1999 2160p Remux UKR" && picked.Labels?.Resolution == "2160p", "movie: the taken release is Picked with labels");
+            check(result.Status == "stream" && picked != null && picked.Title == "The Quiver 1999 2160p Remux UKR" && picked.Labels?.Resolution == "2160p", "movie: the taken release is Picked with labels");
             check(result.Candidates.Count == 1 && result.RejectionCounts.Count == 0, "movie: candidates filled, no rejections");
         }
 
@@ -221,7 +221,7 @@ public static partial class Phase3Tests
             cfg.QualityUkrainianAudio = "required";
             try
             {
-                f.ReleaseTitle = "The Matrix 1999 2160p Remux";
+                f.ReleaseTitle = "The Quiver 1999 2160p Remux";
                 var result = await f.Service.AddAsync(603, default);
                 check(result.Status == "placeholder" && result.Rejections.Contains("no_ukrainian") && f.Uploads == 0, "movie: required UKR refuses a release without it");
                 check(result.RejectionCounts.GetValueOrDefault("no_ukrainian") >= 1 && result.Candidates.Any(c => c.Rejection == "no_ukrainian" && !c.Picked), "movie: no_ukrainian is in candidates and counts");
@@ -229,7 +229,7 @@ public static partial class Phase3Tests
                 var tmdb = new TmdbClient(NullLogger<TmdbClient>.Instance, f);
                 var paths = (MediaBrowser.Common.Configuration.IApplicationPaths)typeof(StrmEngine).GetField("_appPaths", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(f.Engine)!;
                 var service = new PlaceholderMoviesService(tmdb, f.Engine, f.Service, paths, NullLogger<PlaceholderMoviesService>.Instance) { SearchDelay = TimeSpan.Zero };
-                f.FindReturnsMatrix = true;
+                f.FindReturnsQuiver = true;
                 await service.RunAsync(false, default);
                 var state = service.Status().Single();
                 check(state.State == "waiting" && state.Message!.Contains("без української озвучки"), "movie: the placeholder service says the release lacks Ukrainian audio");
@@ -242,7 +242,7 @@ public static partial class Phase3Tests
             var cfg = cfgOf();
             cfg.FreeleechOnly = true; f.ExtraNonFreeleech = true;
             var result = await f.Service.AddAsync(603, default);
-            var other = result.Candidates.SingleOrDefault(c => c.Title == "The Matrix 1999 1080p UKR");
+            var other = result.Candidates.SingleOrDefault(c => c.Title == "The Quiver 1999 1080p UKR");
             check(result.Status == "stream" && other is { Rejection: "not_freeleech", Picked: false } && result.Rejections.Contains("not_freeleech"), "movie: a non-freeleech release of the same movie is a not_freeleech candidate");
         }
 

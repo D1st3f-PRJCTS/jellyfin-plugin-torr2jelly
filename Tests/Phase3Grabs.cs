@@ -152,7 +152,7 @@ public static partial class Phase3Tests
         {
             var grabs = new TorrentGrabMemory(f.Paths, NullLogger<TorrentGrabMemory>.Instance);
             var svc = f.NewService(grabs: grabs);
-            f.UseTorrent(MultiFile("Pack", ("The.Matrix.1999.mkv", 900000000), ("The.Matrix.1999.Extended.mkv", 900000000)));
+            f.UseTorrent(MultiFile("Pack", ("The.Quiver.1999.mkv", 900000000), ("The.Quiver.1999.Extended.mkv", 900000000)));
             var first = await svc.AddAsync(603, default);
             var second = await svc.AddAsync(603, default);
             check(f.Downloads == 1 && first.Rejections.Contains("ambiguous_files") && second.Candidates.Any(c => c.Rejection == "ambiguous_files" && c.RejectionDetail == "перевірено раніше"), "unstable/movie: a stable guid and a changing link: the second add does not download the refused pack again");
@@ -162,7 +162,7 @@ public static partial class Phase3Tests
         {
             var grabs = new TorrentGrabMemory(f.Paths, NullLogger<TorrentGrabMemory>.Instance);
             var svc = f.NewService(grabs: grabs);
-            f.UseTorrent(MultiFile("Pack", ("The.Matrix.1999.mkv", 900000000), ("The.Matrix.1999.Extended.mkv", 900000000)));
+            f.UseTorrent(MultiFile("Pack", ("The.Quiver.1999.mkv", 900000000), ("The.Quiver.1999.Extended.mkv", 900000000)));
             f.ReleaseSize = 900000000;
             await svc.AddAsync(603, default);
             f.ReleaseSize = 900000001;
@@ -365,12 +365,12 @@ public static partial class Phase3Tests
         // placeholders
         using (var f = new Fixture())
         {
-            var created = await f.Engine.CreateMoviePlaceholderAsync("Movies", "The Matrix", 1999, "tt0133093", null);
+            var created = await f.Engine.CreateMoviePlaceholderAsync("Movies", "The Quiver", 1999, "tt0700603", null);
             var tmdb = new TmdbClient(NullLogger<TmdbClient>.Instance, f);
             var paths = (MediaBrowser.Common.Configuration.IApplicationPaths)typeof(StrmEngine).GetField("_appPaths", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(f.Engine)!;
             var now = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
             var service = new PlaceholderMoviesService(tmdb, f.Engine, f.Service, paths, NullLogger<PlaceholderMoviesService>.Instance) { SearchDelay = TimeSpan.Zero, Clock = () => now, MaxGrabsPerRun = 0 };
-            f.FindReturnsMatrix = true;
+            f.FindReturnsQuiver = true;
             await service.RunAsync(false, default);
             var state = service.Status().Single();
             check(f.Downloads == 0 && state.State == "waiting" && state.Message == "вичерпано ліміт завантажень .torrent за прогін, повтор за годину" && state.NextCheckUtc == now.AddHours(1), "budget/placeholder: no download left: waiting, says the limit, retries in an hour");
@@ -610,7 +610,7 @@ public static partial class Phase3Tests
         using (var f = new Fixture { UnstableLink = true, NoSearchHash = true })
         {
             var svc = f.NewService(grabs: new TorrentGrabMemory(f.Paths, NullLogger<TorrentGrabMemory>.Instance));
-            f.UseTorrent(MultiFile("Pack", ("The.Matrix.1999.mkv", 900000000), ("The.Matrix.1999.Extended.mkv", 900000000)));
+            f.UseTorrent(MultiFile("Pack", ("The.Quiver.1999.mkv", 900000000), ("The.Quiver.1999.Extended.mkv", 900000000)));
             await svc.AddAsync(603, default);
             check(f.Downloads == 1, "first run/movie: one download for the first add");
         }

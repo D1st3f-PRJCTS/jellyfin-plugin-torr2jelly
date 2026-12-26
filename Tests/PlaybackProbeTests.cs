@@ -305,7 +305,7 @@ public static class PlaybackProbeTests
             f, cache);
 
         string[] Nfos() => Directory.GetFiles(f.Root, "*.nfo", SearchOption.AllDirectories);
-        Task<StrmSyncResult> Sync(StrmEngine e) => e.SyncTorrentAsync(torrent, category: "Movies", customTitle: "The Matrix 1999", tmdbId: 603, imdbId: "tt0133093", forceCategory: true);
+        Task<StrmSyncResult> Sync(StrmEngine e) => e.SyncTorrentAsync(torrent, category: "Movies", customTitle: "The Quiver 1999", tmdbId: 603, imdbId: "tt0700603", forceCategory: true);
 
         // without a cache entry: no details
         var plain = Build(new MediaProbeCache(Path.Combine(f.Root, "probe-empty"), NullLogger.Instance));
@@ -358,7 +358,7 @@ public static class PlaybackProbeTests
             var raised = new List<IReadOnlyList<string>>();
             f.Engine.StrmFilesWritten += paths => raised.Add(paths);
             var torrent = f.ActualTorrent();
-            Task<StrmSyncResult> Sync() => f.Engine.SyncTorrentAsync(torrent, category: "Movies", customTitle: "The Matrix 1999", tmdbId: 603, imdbId: "tt0133093", forceCategory: true);
+            Task<StrmSyncResult> Sync() => f.Engine.SyncTorrentAsync(torrent, category: "Movies", customTitle: "The Quiver 1999", tmdbId: 603, imdbId: "tt0700603", forceCategory: true);
             var r = await Sync();
             var strms = Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories);
             var all = raised.SelectMany(x => x).ToList();

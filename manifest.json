@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.8.0.0",
+        "changelog": "A season a tracker lists as a title of its own with its own S01 (a TMDb season with a name, e.g. a later season under its own title) is now found and added as the right season of the series, only under strict checks (series and season title, season year, no foreign ids, only S01 in the files and no more episodes than TMDb has). A placeholder movie or series now shows why it is still empty: a status line at the top of its description and a 'Torr2Jelly: waiting' tag, visible on TV; removed once it is filled. Real items are never touched.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.8.0.0/Torr2Jelly_1.8.0.0.zip",
+        "checksum": "8b3cc29bad0f61e68cc1ef7b6ffc15e8",
+        "timestamp": "2026-12-26T06:14:36Z"
+      },
+      {
         "version": "1.7.0.1",
         "changelog": "Built-in engine: an unreadable folder in another tool's library no longer keeps the stream-address pass owed (a pass held only by unreadable folders is retried every 6 hours); credentials of an external TorrServer URL no longer appear in the log.",
         "targetAbi": "10.9.0.0",

@@ -48,14 +48,14 @@ public static class EngineTests
         await RealEngineAsync(check);
     }
 
-    private static string Temp()
+    internal static string Temp()
     {
         var dir = Path.Combine(Path.GetTempPath(), "t2j-engine-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         return dir;
     }
 
-    private static void Rm(string dir)
+    internal static void Rm(string dir)
     {
         try { Directory.Delete(dir, true); } catch { /* best effort */ }
     }
@@ -466,7 +466,7 @@ public static class EngineTests
         }
     }
 
-    private sealed class PlainFactory : IHttpClientFactory
+    internal sealed class PlainFactory : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new();
     }
@@ -622,7 +622,7 @@ public static class EngineTests
         check(!EngineLogForwarderAccess.SamePrefix(a, new byte[] { 1, 9, 3 }) && !EngineLogForwarderAccess.SamePrefix(a, new byte[] { 9, 2 }), "log: SamePrefix rejects a different head");
     }
 
-    private static async Task<bool> WaitAsync(Func<bool> condition, int seconds = 15)
+    internal static async Task<bool> WaitAsync(Func<bool> condition, int seconds = 15)
     {
         var until = DateTime.UtcNow.AddSeconds(seconds);
         while (DateTime.UtcNow < until)
@@ -772,7 +772,7 @@ public static class EngineTests
 
     // ---------------------------------------------------------------------------------------- end to end with a fake engine
 
-    private const string FakeEngine = """
+    internal const string FakeEngine = """
 #!/usr/bin/env python3
 import sys, os, json, threading, signal, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -812,6 +812,13 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/t2j/shutdown":
             self._send({"ok": True})
             threading.Thread(target=lambda: os._exit(0), daemon=True).start()
+        elif self.path == "/torrents":
+            n = int(self.headers.get("Content-Length", 0)); self.rfile.read(n)
+            try:
+                lst = json.load(open(os.path.join(data_dir, "torrents.json")))
+            except Exception:
+                lst = []
+            self._send(lst)
         else:
             self._send({}, 404)
 
@@ -829,7 +836,7 @@ if "--exit-with-stdin" in args:
 server.serve_forever()
 """;
 
-    private static int FreePort()
+    internal static int FreePort()
     {
         var l = new TcpListener(IPAddress.Loopback, 0);
         l.Start();
@@ -838,7 +845,7 @@ server.serve_forever()
         return port;
     }
 
-    private static bool Alive(int pid)
+    internal static bool Alive(int pid)
     {
         var stat = $"/proc/{pid}/stat";
         if (!File.Exists(stat)) return false;

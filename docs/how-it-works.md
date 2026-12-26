@@ -70,7 +70,7 @@ The plugin downloads the engine binary of its own release from GitHub, checks it
 
 ### Switching the backend
 
-Choosing the other variant under **Settings → Streaming** opens a box that says what the switch changes (how many library torrents, how many are missing in the target, how many files are rewritten) before anything happens:
+A fresh install needs no switch: it starts on the built-in engine. For an installation on TorrServer (or one going back to it), choosing the other variant under **Settings → Streaming** opens a box that says what the switch changes (how many library torrents, how many are missing in the target, how many files are rewritten) before anything happens:
 
 - To the built-in engine: the engine must run first, so the box offers **Start the engine** (it then runs next to TorrServer until you switch; cancelled or failed, it is turned off again). Without a VPN it asks you to confirm that trackers see the server's address. **Move the list from TorrServer** brings TorrServer's torrents over beforehand; the cache is not moved.
 - The switch refuses while **Play through the Jellyfin server** is off or the target does not answer, and asks again when the target lacks torrents of the library.

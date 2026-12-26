@@ -113,7 +113,7 @@ See [Folder layout and naming](#folder-layout-and-naming).
 
 ## Streaming
 
-One choice: **Built-in (recommended)** or **External TorrServer** (`Engine.Mode`: `Embedded` / `External`; a fresh install and every existing one start on External). The other variant's fields are hidden. Switching is an explicit action, described in [how it works](how-it-works.md#switching-the-backend).
+One choice: **Built-in (recommended)** or **External TorrServer** (`Engine.Mode`: `Embedded` / `External`; a fresh install starts on the built-in engine, which it downloads, checks and starts by itself, without a VPN until one is stored; an updated installation keeps the backend it had, so one that used TorrServer stays on External). The other variant's fields are hidden. Switching is an explicit action, described in [how it works](how-it-works.md#switching-the-backend).
 
 ### Built-in engine
 

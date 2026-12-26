@@ -62,7 +62,7 @@ The page opens in Ukrainian on a fresh install; switch it under **Settings → I
 
 ## Quick start
 
-1. **Streaming.** Open **Settings → Streaming** and choose **Built-in (recommended)**. A fresh install starts on *External TorrServer*, so the page walks you through the switch: **Start the engine**, then **Switch**. The plugin downloads the engine of its own release for your platform (Linux x64/arm64 including the official Docker image, Windows x64, macOS x64/arm64) and checks it against a SHA-256 built into the plugin.
+1. **Streaming.** Nothing to do: a fresh install streams with the **built-in engine** right away. On its first start the plugin downloads the engine of its own release for your platform (Linux x64/arm64 including the official Docker image, Windows x64, macOS x64/arm64), checks it against a SHA-256 built into the plugin and starts it; **Overview** and **Settings → Streaming** show it running. An installation that is updated keeps the backend it had (an existing TorrServer setup stays on *External TorrServer*; switching is under **Settings → Streaming**).
 2. **VPN (optional, recommended).** Under the built-in engine, paste your WireGuard configuration (`wg.conf`), store it, and tick **Send all torrent traffic through WireGuard**. With a VPN that supports it (for example ProtonVPN), tick **Open a port through the VPN** for NAT-PMP port forwarding. Without a VPN the page warns that trackers and peers see the server's address.
 3. **Private trackers.** Fill in **Private tracker hosts**, or press **Fill in from the engine's private torrents** and check the proposal. Private torrents then announce only to those domains.
 4. **Indexers.** Under **Settings → Sources**, enable Prowlarr and/or a Torznab feed with its API key. Add a free TMDb API key for title lookups, placeholders and the automatic checks.
@@ -73,7 +73,7 @@ Folders must be visible to and writable by the Jellyfin process (in Docker: moun
 
 ### Using an external TorrServer
 
-Keep **External TorrServer** selected and enter its address (and, if it has accounts, a login). If players reach TorrServer under another address than Jellyfin does, set it under **Advanced**. **Let the plugin manage TorrServer's settings** pushes the cache, DHT/PEX and upload settings to TorrServer; leave it off if you configure TorrServer yourself.
+Choose **External TorrServer** under **Settings → Streaming** (an installation updated from a TorrServer setup is already on it) and enter its address (and, if it has accounts, a login). If players reach TorrServer under another address than Jellyfin does, set it under **Advanced**. **Let the plugin manage TorrServer's settings** pushes the cache, DHT/PEX and upload settings to TorrServer; leave it off if you configure TorrServer yourself.
 
 Moving to the built-in engine later is one explicit step: **Move the list from TorrServer** brings the torrents over from a copy of TorrServer's `config.db` (the cache is not moved; the engine downloads again what is watched), and the switch rewrites the address in the library files. Nothing is deleted.
 

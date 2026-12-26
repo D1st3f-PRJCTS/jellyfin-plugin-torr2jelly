@@ -246,11 +246,33 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 config.Categories = PluginConfiguration.GetLegacyDefaultCategories();
             }
         }
+        else
+        {
+            ApplyFreshInstallDefaults(config);
+        }
 
         config.ConfigVersion = PluginConfiguration.CurrentConfigVersion;
         Log(
             LogLevel.Information,
-            $"Torr2Jelly configuration migrated to version {PluginConfiguration.CurrentConfigVersion} ({(existingInstall ? "existing" : "new")} installation; manage TorrServer settings: {config.ManageTorrServerSettings})");
+            $"Torr2Jelly configuration migrated to version {PluginConfiguration.CurrentConfigVersion} ({(existingInstall ? "existing" : "new")} installation; streaming backend: {(config.Engine?.IsEmbedded == true ? "built-in engine" : "external TorrServer")}; manage TorrServer settings: {config.ManageTorrServerSettings})");
+    }
+
+    /// <summary>
+    /// A fresh installation (no configuration file and no backup when the plugin loaded) streams with the built-in
+    /// engine right away: the plugin downloads the engine of its release, checks it and starts it, with nothing to
+    /// switch. It runs without a VPN until the admin stores a WireGuard configuration. The .strm files then point at
+    /// 127.0.0.1, so playback goes through Jellyfin. Only the one-time migration of a new installation calls this, and
+    /// the result is saved at once: a stored configuration of any version (with or without an Engine element) keeps its
+    /// backend, so an installation that uses TorrServer never ends up on the built-in engine by an update.
+    /// </summary>
+    internal static void ApplyFreshInstallDefaults(PluginConfiguration config)
+    {
+        var engine = config.Engine ?? new EngineConfiguration();
+        engine.Mode = EngineConfiguration.ModeEmbedded;
+        engine.Enabled = true;
+        engine.VpnEnabled = false;
+        config.Engine = engine;
+        config.RouteStreamsThroughJellyfin = true;
     }
 
     /// <summary>

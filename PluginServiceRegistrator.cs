@@ -82,6 +82,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHttpClient(Engine.Notifications.TelegramChannel.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
             .RemoveAllLoggers();
         serviceCollection.AddSingleton<TorrentGrabMemory>();
+        serviceCollection.AddSingleton<ItemRefresher>();
         serviceCollection.AddSingleton<Engine.Notifications.INotificationChannel, Engine.Notifications.TelegramChannel>();
         serviceCollection.AddSingleton<Engine.Notifications.Notifier>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<Engine.Notifications.Notifier>());

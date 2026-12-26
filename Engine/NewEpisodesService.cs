@@ -87,6 +87,7 @@ public sealed class NewEpisodesService
     private readonly Notifier? _notifier;
     private readonly UkrUpgradeService? _ukr;
     private readonly TorrentGrabMemory? _grabs;
+    private readonly ItemRefresher? _refresher;
     private readonly RequestStore? _requests;
     private readonly TmdbClient _tmdb;
     private readonly StrmEngine _engine;
@@ -126,8 +127,10 @@ public sealed class NewEpisodesService
         Notifier? notifier = null,
         UkrUpgradeService? ukr = null,
         TorrentGrabMemory? grabs = null,
-        RequestStore? requests = null)
+        RequestStore? requests = null,
+        ItemRefresher? refresher = null)
     {
+        _refresher = refresher;
         _guard = guard;
         _notifier = notifier;
         _ukr = ukr;
@@ -1014,7 +1017,13 @@ public sealed class NewEpisodesService
         {
             if (_engine.ListSeriesEpisodes(item.Dir).Any(f => f.Hash != null))
             {
+                // The series has episodes now: only the plugin's own line and tag come out, of the .nfo and the item.
                 await _engine.UpdateNfoAsync(nfo, PlaceholderStatusNfo.Clear, ct);
+                if (_refresher != null)
+                {
+                    await _refresher.ApplyStatusAsync(item.Dir, isFolder: true, null, null, ct);
+                }
+
                 return;
             }
 
@@ -1039,6 +1048,12 @@ public sealed class NewEpisodesService
             }
 
             await _engine.UpdateNfoAsync(nfo, current => PlaceholderStatusNfo.Apply(current, status, overview), ct);
+
+            // The .nfo does not reach the item in every Jellyfin release (see ItemRefresher): the item is set as well.
+            if (_refresher != null)
+            {
+                await _refresher.ApplyStatusAsync(item.Dir, isFolder: true, status, overview, ct);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

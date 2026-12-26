@@ -34,14 +34,7 @@ public static class PlaceholderStatusNfo
 
         var root = doc.Root;
         var plot = root.Element("plot");
-        var rest = WithoutStatus(plot?.Value);
-        if (rest.Length == 0)
-        {
-            rest = (overview ?? string.Empty).Trim();
-        }
-
-        var line = Marker + " " + status.Trim();
-        var wanted = rest.Length == 0 ? line : line + "\n\n" + rest;
+        var wanted = ComposePlot(plot?.Value, status, overview);
         var hasTag = root.Elements("tag").Any(t => t.Value.Trim() == Tag);
         if (plot != null && plot.Value == wanted && hasTag)
         {
@@ -90,6 +83,25 @@ public static class PlaceholderStatusNfo
 
         return changed ? Write(doc) : null;
     }
+
+    /// <summary>
+    /// A description with <paramref name="status"/> as its first line: the rest of <paramref name="current"/> stays
+    /// below it, or, when there is none, <paramref name="overview"/>.
+    /// </summary>
+    public static string ComposePlot(string? current, string status, string? overview)
+    {
+        var rest = WithoutStatus(current);
+        if (rest.Length == 0)
+        {
+            rest = (overview ?? string.Empty).Trim();
+        }
+
+        var line = Marker + " " + status.Trim();
+        return rest.Length == 0 ? line : line + "\n\n" + rest;
+    }
+
+    /// <summary>A description without the plugin's state line.</summary>
+    public static string StripStatus(string? plot) => WithoutStatus(plot);
 
     /// <summary>The state line the .nfo carries now (without the marker), or null.</summary>
     public static string? Read(string? nfoXml)

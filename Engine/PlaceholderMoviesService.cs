@@ -65,6 +65,7 @@ public sealed class PlaceholderMoviesService
     };
 
     private readonly WatchedStateGuard? _guard;
+    private readonly ItemRefresher? _refresher;
     private readonly Notifier? _notifier;
     private readonly UkrUpgradeService? _ukr;
     private readonly TmdbClient _tmdb;
@@ -84,9 +85,10 @@ public sealed class PlaceholderMoviesService
     /// <summary>.torrent files downloaded per run at most: every download is a grab on a private tracker.</summary>
     internal int MaxGrabsPerRun { get; set; } = 20;
 
-    public PlaceholderMoviesService(TmdbClient tmdb, StrmEngine engine, MovieDiscoveryService discovery, IApplicationPaths paths, ILogger<PlaceholderMoviesService> logger, WatchedStateGuard? guard = null, Notifier? notifier = null, UkrUpgradeService? ukr = null)
+    public PlaceholderMoviesService(TmdbClient tmdb, StrmEngine engine, MovieDiscoveryService discovery, IApplicationPaths paths, ILogger<PlaceholderMoviesService> logger, WatchedStateGuard? guard = null, Notifier? notifier = null, UkrUpgradeService? ukr = null, ItemRefresher? refresher = null)
     {
         _guard = guard;
+        _refresher = refresher;
         _notifier = notifier;
         _ukr = ukr;
         _tmdb = tmdb;
@@ -256,16 +258,23 @@ public sealed class PlaceholderMoviesService
         var nfo = Path.Combine(placeholder.Folder, "movie.nfo");
         try
         {
-            if (state.State is "added" or "exists")
+            var filled = state.State is "added" or "exists";
+            var status = filled ? null : StatusLine(state);
+            if (!filled && status == null)
             {
-                await _engine.UpdateNfoAsync(nfo, PlaceholderStatusNfo.Clear, ct);
                 return;
             }
 
-            var status = StatusLine(state);
-            if (status != null)
+            await _engine.UpdateNfoAsync(nfo, current => filled ? PlaceholderStatusNfo.Clear(current) : PlaceholderStatusNfo.Apply(current, status!, overview), ct);
+
+            // The .nfo does not reach the item in every Jellyfin release (see ItemRefresher): the item is set as well. A
+            // filled placeholder is a new item, so only a still waiting one is set.
+            if (!filled && _refresher != null)
             {
-                await _engine.UpdateNfoAsync(nfo, current => PlaceholderStatusNfo.Apply(current, status, overview), ct);
+                foreach (var strm in Directory.EnumerateFiles(placeholder.Folder, "*.strm").Where(p => StrmEngine.IsPlaceholderStrmText(File.ReadAllText(p))))
+                {
+                    await _refresher.ApplyStatusAsync(strm, isFolder: false, status, overview, ct);
+                }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

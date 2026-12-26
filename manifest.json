@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.2.4.1",
+        "changelog": "Fixes on top of 1.2.4.0. A failed .torrent download is treated as a temporary error and retried within the hour instead of as 'no such release'. TorrServer settings: a value TorrServer accepted but did not keep is not pushed again until the plugin's settings change or Jellyfin restarts (a push restarts all torrents); a push that did not get through is retried at most once an hour; settings this TorrServer version does not have are left alone; the plugin waits for a VPN port script only while the port really changes.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.2.4.1/Torr2Jelly_1.2.4.1.zip",
+        "checksum": "019610c910f8e93d73845d672bb72f82",
+        "timestamp": "2026-12-26T01:04:10Z"
+      },
+      {
         "version": "1.2.4.0",
         "changelog": "Safety and tracker hygiene. Scan Library now shows a dry run and deletes orphaned .strm files only after confirmation, never when TorrServer is unreachable or returns an empty or suspicious list. The new-episode check no longer wakes torrents. Managed TorrServer settings: DHT and PEX off, upload limit (seeding), and settings are pushed only when they really differ (a push restarts all torrents). Each .torrent is downloaded once. API keys are no longer sent to the browser. Searching and adding raw releases can be limited to admins (off for non-admins by default). The watched-mark guard survives a restart.",
         "targetAbi": "10.9.0.0",

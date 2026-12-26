@@ -100,6 +100,9 @@ public static class PlaceholderStatusNfo
         return rest.Length == 0 ? line : line + "\n\n" + rest;
     }
 
+    /// <summary>Whether a description carries the plugin's state line.</summary>
+    public static bool HasStatusLine(string? text) => HasStatus(text);
+
     /// <summary>A description without the plugin's state line.</summary>
     public static string StripStatus(string? plot) => WithoutStatus(plot);
 

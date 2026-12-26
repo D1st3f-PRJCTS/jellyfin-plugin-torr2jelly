@@ -45,6 +45,11 @@ public sealed class ItemRefresher
             }
 
             var current = item.Overview;
+            if (status == null && !PlaceholderStatusNfo.HasStatusLine(current) && !(item.Tags ?? Array.Empty<string>()).Contains(PlaceholderStatusNfo.Tag, StringComparer.Ordinal))
+            {
+                return false; // nothing of the plugin's on it: a real item is never rewritten
+            }
+
             var wanted = status == null ? PlaceholderStatusNfo.StripStatus(current) : PlaceholderStatusNfo.ComposePlot(current, status, overview);
             if (string.IsNullOrEmpty(wanted) && string.IsNullOrEmpty(current))
             {

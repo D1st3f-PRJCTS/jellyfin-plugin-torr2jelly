@@ -1028,6 +1028,12 @@
         if (el) el.textContent = text;
     }
 
+    function setSecretField(el, stored) {
+        if (!el) return;
+        el.value = '';
+        el.setAttribute('placeholder', stored ? (getLang() === 'uk' ? '•••••••• збережено; залиште порожнім, щоб не змінювати' : '•••••••• saved; leave empty to keep it') : '');
+    }
+
     function setBtnText(btn, text) {
         if (!btn) return;
         var label = btn.querySelector('span:not(.material-icons)');
@@ -2786,10 +2792,11 @@
             if (cfgStreamUrlInput) cfgStreamUrlInput.value = cfg.TorrServerStreamUrl || '';
             if (cfgEnableProwlarrCheck) cfgEnableProwlarrCheck.checked = cfg.EnableProwlarr !== false;
             if (cfgProwlarrUrlInput) cfgProwlarrUrlInput.value = cfg.ProwlarrUrl || '';
-            if (cfgProwlarrKeyInput) cfgProwlarrKeyInput.value = cfg.ProwlarrApiKey || '';
+            // Secrets are write-only: the server never returns them, only Has{Name}. An empty field keeps the stored key.
+            setSecretField(cfgProwlarrKeyInput, cfg.HasProwlarrApiKey);
             if (cfgEnableTorznabCheck) cfgEnableTorznabCheck.checked = !!cfg.EnableTorznab;
             if (cfgTorznabUrlInput) cfgTorznabUrlInput.value = cfg.TorznabUrl || '';
-            if (cfgTorznabKeyInput) cfgTorznabKeyInput.value = cfg.TorznabApiKey || '';
+            setSecretField(cfgTorznabKeyInput, cfg.HasTorznabApiKey);
             if (cfgMediaDirInput) cfgMediaDirInput.value = cfg.MediaRootPath || '';
 
             if (cfgMovieFolderTemplateInput) cfgMovieFolderTemplateInput.value = cfg.MovieFolderTemplate || '{Title} ({Year})';
@@ -2827,8 +2834,8 @@
 
             // The TMDb key is only sent on save when the user changed it.
             var cfgTmdbKeyInput = page.querySelector('#cfgTmdbKeyInput');
-            window.t2jState.tmdbKeyLoaded = String(cfg.TmdbApiKey || '');
-            if (cfgTmdbKeyInput) cfgTmdbKeyInput.value = window.t2jState.tmdbKeyLoaded;
+            window.t2jState.tmdbKeyLoaded = '';
+            setSecretField(cfgTmdbKeyInput, cfg.HasTmdbApiKey);
 
             // Everything was read and applied: only now may the user save.
             window.t2jState.settingsLoaded = true;
@@ -2942,6 +2949,11 @@
             if (!isNaN(n) && n >= 0) payload[key] = n;
         }
         function putBool(key, el) { if (el) payload[key] = !!el.checked; }
+        // A secret is only sent when typed; the server keeps the stored one for a blank or missing value.
+        function putSecret(key, el) {
+            var v = el ? String(el.value || '').trim() : '';
+            if (v) payload[key] = v;
+        }
 
         putStr('DefaultLanguage', cfgLanguageSelect);
         putStr('ExternalTorrServerUrl', cfgExternalUrlInput);
@@ -2958,10 +2970,10 @@
         putStr('TorrServerStreamUrl', cfgStreamUrlInput);
         putBool('EnableProwlarr', page.querySelector('#cfgEnableProwlarrCheck'));
         putStr('ProwlarrUrl', cfgProwlarrUrlInput);
-        putStr('ProwlarrApiKey', cfgProwlarrKeyInput);
+        putSecret('ProwlarrApiKey', cfgProwlarrKeyInput);
         putBool('EnableTorznab', page.querySelector('#cfgEnableTorznabCheck'));
         putStr('TorznabUrl', cfgTorznabUrlInput);
-        putStr('TorznabApiKey', cfgTorznabKeyInput);
+        putSecret('TorznabApiKey', cfgTorznabKeyInput);
         putStr('MediaRootPath', cfgMediaDirInput);
         putBool('FreeleechOnly', page.querySelector('#cfgFreeleechOnlyCheck'));
         putBool('AutoPickAllowTitleMatch', page.querySelector('#cfgAutoPickTitleCheck'));
@@ -2971,12 +2983,7 @@
         putBool('AutoEpisodesFillPlaceholders', page.querySelector('#cfgAutoEpisodesPlaceholdersCheck'));
         putBool('AutoMoviesFillPlaceholders', page.querySelector('#cfgAutoMoviesPlaceholdersCheck'));
         if (window.t2jState && Array.isArray(window.t2jState.episodesDisabled)) payload.AutoEpisodesDisabledSeries = window.t2jState.episodesDisabled;
-        // The TMDb key is a secret that the server returns on load; it is only sent when the user changed it.
-        var cfgTmdbKeyInput = page.querySelector('#cfgTmdbKeyInput');
-        var tmdbKeyNow = cfgTmdbKeyInput ? String(cfgTmdbKeyInput.value || '').trim() : null;
-        if (tmdbKeyNow !== null && tmdbKeyNow !== String(window.t2jState.tmdbKeyLoaded || '')) {
-            payload.TmdbApiKey = tmdbKeyNow;
-        }
+        putSecret('TmdbApiKey', page.querySelector('#cfgTmdbKeyInput'));
         if (trackerCardCount > 0) {
             payload.DisabledTrackers = disabledTrackers;
             payload.TrackerRules = trackerRules;
@@ -3000,8 +3007,16 @@
             if (res.ok) {
                 // Keep the cached copy of the stored configuration in sync with what was just saved.
                 var cachedCfg = window.t2jState.config || (window.t2jState.config = {});
-                Object.keys(payload).forEach(function (k) { cachedCfg[k] = payload[k]; });
-                if (payload.TmdbApiKey !== undefined) window.t2jState.tmdbKeyLoaded = payload.TmdbApiKey;
+                Object.keys(payload).forEach(function (k) {
+                    if (k === 'ProwlarrApiKey' || k === 'TorznabApiKey' || k === 'TmdbApiKey') {
+                        // Never keep a secret in the page state; just remember that one is stored now.
+                        cachedCfg['Has' + k] = true;
+                        var el = page.querySelector(k === 'ProwlarrApiKey' ? '#cfgProwlarrKeyInput' : k === 'TorznabApiKey' ? '#cfgTorznabKeyInput' : '#cfgTmdbKeyInput');
+                        setSecretField(el, true);
+                    } else {
+                        cachedCfg[k] = payload[k];
+                    }
+                });
                 setLang(selectedLang);
                 updateCategorySelects();
 

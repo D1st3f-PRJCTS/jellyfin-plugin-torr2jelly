@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Search;
@@ -95,7 +96,7 @@ public static class ProwlarrLinks
             return url;
         }
 
-        if (HasApiKey(url))
+        if (HasApiKey(url) || !IsDownloadPath(target.AbsolutePath))
         {
             return url;
         }
@@ -121,6 +122,39 @@ public static class ProwlarrLinks
         sb.Append(keyParam).Append('=').Append(Uri.EscapeDataString(apiKey.Trim()));
         sb.Append(fragment);
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// The key is only re-added to a download link: Prowlarr's <c>/{indexerId}/download</c> (also behind a base path
+    /// or under <c>/api/v1/indexer/</c>) and Jackett's <c>/dl/{indexer}/</c>. Any other API path of the indexer host
+    /// (system, settings, history, ...) never gets the key.
+    /// </summary>
+    internal static bool IsDownloadPath(string? absolutePath)
+    {
+        if (string.IsNullOrEmpty(absolutePath))
+        {
+            return false;
+        }
+
+        var segments = absolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Any(seg => seg.Contains("..", StringComparison.Ordinal) || seg.Contains('%')))
+        {
+            return false;
+        }
+
+        for (var i = 0; i < segments.Length; i++)
+        {
+            // Jackett: /dl/{indexer}/...
+            if (segments[i].Equals("dl", StringComparison.OrdinalIgnoreCase) && i + 1 < segments.Length)
+            {
+                return true;
+            }
+        }
+
+        // Prowlarr: .../{numeric indexer id}/download
+        return segments.Length >= 2 &&
+               segments[^1].Equals("download", StringComparison.OrdinalIgnoreCase) &&
+               segments[^2].Length > 0 && segments[^2].All(char.IsAsciiDigit);
     }
 
     /// <summary>True when the URL's query already contains an <c>apikey</c> or <c>jackett_apikey</c> parameter.</summary>

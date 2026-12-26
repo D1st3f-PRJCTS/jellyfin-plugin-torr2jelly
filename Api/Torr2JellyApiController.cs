@@ -325,10 +325,11 @@ public class Torr2JellyApiController : ControllerBase
 
     [HttpGet("Settings")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public ActionResult<PluginConfiguration> GetSettings()
+    public ActionResult GetSettings()
     {
+        // Secrets are write-only: blanked, with Has{Name} flags (see SettingsMerger.ToPublicView).
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        return Ok(config);
+        return Ok(SettingsMerger.ToPublicView(config));
     }
 
     [HttpPost("Settings")]

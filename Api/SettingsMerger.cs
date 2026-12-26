@@ -26,6 +26,34 @@ internal static class SettingsMerger
         nameof(PluginConfiguration.ConfigVersion)
     };
 
+    /// <summary>
+    /// Secrets: never returned by <c>GET Settings</c> (see <see cref="ToPublicView"/>), and only written when the
+    /// payload carries a non-empty value, or <c>Clear{Name}: true</c> to remove the stored one.
+    /// </summary>
+    internal static readonly string[] SecretProperties =
+    {
+        nameof(PluginConfiguration.ProwlarrApiKey),
+        nameof(PluginConfiguration.TorznabApiKey),
+        nameof(PluginConfiguration.TmdbApiKey)
+    };
+
+    /// <summary>
+    /// The configuration as <c>GET Settings</c> returns it: every secret blanked, with <c>Has{Name}</c> telling
+    /// whether one is stored.
+    /// </summary>
+    public static JsonObject ToPublicView(PluginConfiguration config)
+    {
+        var node = JsonSerializer.SerializeToNode(config, JsonOptions) as JsonObject ?? new JsonObject();
+        foreach (var name in SecretProperties)
+        {
+            var value = typeof(PluginConfiguration).GetProperty(name)?.GetValue(config) as string;
+            node[name] = string.Empty;
+            node["Has" + name] = !string.IsNullOrWhiteSpace(value);
+        }
+
+        return node;
+    }
+
     private static readonly PropertyInfo[] StringProperties = typeof(PluginConfiguration)
         .GetProperties(BindingFlags.Public | BindingFlags.Instance)
         .Where(p => p.PropertyType == typeof(string) && p.CanRead && p.CanWrite)
@@ -68,7 +96,27 @@ internal static class SettingsMerger
                 continue;
             }
 
+            // A blank secret means "not passed": the page never receives the stored value, so it cannot send it back.
+            if (SecretProperties.Contains(key, StringComparer.Ordinal) &&
+                (property.Value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(property.Value.GetString())))
+            {
+                continue;
+            }
+
             node[key] = JsonNode.Parse(property.Value.GetRawText());
+        }
+
+        foreach (var name in SecretProperties)
+        {
+            var passed = incoming.EnumerateObject().Any(p =>
+                p.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+                p.Value.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(p.Value.GetString()));
+            var clear = incoming.EnumerateObject().Any(p =>
+                p.Name.Equals("Clear" + name, StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.True);
+            if (clear && !passed)
+            {
+                node[name] = string.Empty;
+            }
         }
 
         PluginConfiguration? result;

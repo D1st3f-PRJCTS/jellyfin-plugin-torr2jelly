@@ -501,7 +501,8 @@ public class TorrClientService
             // Automatic housekeeping is not manual adoption. Never revoke a lease or
             // overwrite a category set since the controller captured its original list.
             if (_discoveryMarkers?.Read(hash) != null) return false;
-            var current = await GetTorrentAsync(hash, ct);
+            // From the list, not "get": "get" would load the torrent into the swarm just to read its category.
+            var current = (await ListTorrentsAsync(ct))?.FirstOrDefault(t => TorrentHash.Equal(t.Hash, hash));
             if (current == null || !string.IsNullOrWhiteSpace(current.Category)) return false;
             return await SetTorrentCategoryCoreAsync(hash, category, current.Title, current.Poster, ct);
         }

@@ -225,7 +225,14 @@ public class Torr2JellyApiController : ControllerBase
             return BadRequest(new { error = "Unknown category." });
         }
 
-        var torrent = await _torrClient.GetTorrentAsync(normalizedHash, cancellationToken);
+        // The list, not "get": recategorizing must not load the torrent into the swarm.
+        var torrents = await _torrClient.ListTorrentsAsync(cancellationToken);
+        if (torrents == null)
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = "TorrServer is not reachable or returned an error." });
+        }
+
+        var torrent = torrents.FirstOrDefault(t => TorrentHash.Equal(t.Hash, normalizedHash));
         if (torrent == null)
         {
             return NotFound(new { error = "Torrent not found in TorrServer" });

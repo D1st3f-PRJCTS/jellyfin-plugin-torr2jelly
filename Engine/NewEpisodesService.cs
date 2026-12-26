@@ -354,11 +354,23 @@ public sealed class NewEpisodesService
 
         // The releases the season's episodes come from now, by name: a release with the same name and other counters
         // is the tracker's updated copy of it.
+        // A torrent that TorrServer or the library already holds belongs to something else (another folder, a movie
+        // version, a manual add): it is never taken, and above all never cleaned up after.
+        var before = await _torr.ListTorrentsAsync(ct);
+        if (before == null)
+        {
+            outcome.Transient = true;
+            outcome.Reason = "TorrServer недоступний";
+            return outcome;
+        }
+
+        // The titles come from TorrServer's list: "get" would load every one of these torrents into the swarm for
+        // TorrentDisconnectTimeout. "get" is only for a torrent the plugin has just added.
         var owners = real.Where(f => f.Season == season).Select(f => f.Hash!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var keyOf = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var owner in real.Select(f => f.Hash!).Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            var playing = await _torr.GetTorrentAsync(owner, ct);
+            var playing = before.FirstOrDefault(t => TorrentHash.Equal(t.Hash, owner));
             if (!string.IsNullOrWhiteSpace(playing?.Title))
             {
                 keyOf[owner] = SeasonTag.ReleaseKey(playing.Title);
@@ -369,15 +381,6 @@ public sealed class NewEpisodesService
 
         var haveLast = real.Where(f => f.Season == season).Select(f => f.LastEpisode).DefaultIfEmpty(0).Max();
         var phrases = titles.Select(t => SearchTitles.Tokenize(t)).Where(words => words.Length > 0).ToList();
-        // A torrent that TorrServer or the library already holds belongs to something else (another folder, a movie
-        // version, a manual add): it is never taken, and above all never cleaned up after.
-        var before = await _torr.ListTorrentsAsync(ct);
-        if (before == null)
-        {
-            outcome.Transient = true;
-            outcome.Reason = "TorrServer недоступний";
-            return outcome;
-        }
 
         var library = _engine.BuildStrmIndex();
         bool Held(string hash) => before.Any(t => TorrentHash.Equal(t.Hash, hash)) || (library.TryGetValue(hash, out var used) && used.Any(File.Exists));

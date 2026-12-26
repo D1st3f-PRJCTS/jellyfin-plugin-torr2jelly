@@ -91,7 +91,7 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         // Messages the plugin could not log while it was being constructed.
         Plugin.Instance?.AttachLogger(_logger);
 
-        WebPatcher.TryPatchWebClient(_logger, _webPath);
+        WebPatcher.RemoveLegacyScriptTags(_logger, _webPath);
 
         // The health check and the settings push talk to a remote service; they must never delay the host's startup.
         _watchdogCts = new CancellationTokenSource();

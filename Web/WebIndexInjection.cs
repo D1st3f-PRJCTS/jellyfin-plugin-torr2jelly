@@ -34,8 +34,6 @@ public sealed class WebIndexInjectionStartupFilter : IStartupFilter
 /// </summary>
 internal sealed class WebIndexInjectionMiddleware
 {
-    private const string HtmlEnd = "</head>";
-
     // Throws on malformed input so the page is passed through byte for byte instead of being mangled.
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
@@ -138,21 +136,15 @@ internal sealed class WebIndexInjectionMiddleware
             && response.Headers.ContentEncoding.Count == 0;
     }
 
-    /// <summary>The page with the script tag added, or <c>null</c> when it already has one or has no <c>&lt;/head&gt;</c>.</summary>
+    /// <summary>
+    /// The page with exactly the current script tag, or <c>null</c> when it already has exactly that tag or has no
+    /// <c>&lt;/head&gt;</c>. A stale tag (an old release wrote one into a read-only page) is replaced, so the browser
+    /// always loads the script of the running plugin version.
+    /// </summary>
     private byte[]? InjectScriptTag(ArraySegment<byte> page)
     {
         var html = StrictUtf8.GetString(page);
-        if (WebPatcher.ExistingScriptTag.IsMatch(html))
-        {
-            return null;
-        }
-
-        var headEnd = html.IndexOf(HtmlEnd, StringComparison.OrdinalIgnoreCase);
-        if (headEnd < 0)
-        {
-            return null;
-        }
-
-        return StrictUtf8.GetBytes(string.Concat(html.AsSpan(0, headEnd), _scriptTag, html.AsSpan(headEnd)));
+        var patched = WebPatcher.ApplyScriptTag(html, _scriptTag, out var changed);
+        return patched == null || !changed ? null : StrictUtf8.GetBytes(patched);
     }
 }

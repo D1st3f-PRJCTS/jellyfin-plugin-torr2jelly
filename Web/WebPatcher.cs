@@ -32,7 +32,13 @@ public static class WebPatcher
         return $"<script defer src=\"../Plugins/Torr2Jelly/search.js?v={version}\"></script>";
     }
 
-    public static void TryPatchWebClient(ILogger logger, string? webPath = null)
+    /// <summary>
+    /// The script is added while the page is served (<see cref="WebIndexInjectionMiddleware"/>); the file on disk is
+    /// never patched. Releases up to 1.2.3 wrote the tag into <c>index.html</c> itself: such a tag is removed here once,
+    /// with an atomic replace, so an uninstalled plugin leaves no tag behind that loads a missing script. A read-only
+    /// web folder (the official Docker image) is left alone: it was never patched.
+    /// </summary>
+    public static void RemoveLegacyScriptTags(ILogger logger, string? webPath = null)
     {
         try
         {
@@ -41,16 +47,14 @@ public static class WebPatcher
                 var indexPath = Path.Combine(dir, "index.html");
                 if (File.Exists(indexPath))
                 {
-                    PatchIndexHtml(indexPath, logger);
+                    CleanIndexHtml(indexPath, logger);
                     return;
                 }
             }
-
-            logger.LogInformation("Jellyfin web client index.html was not found; the Torr2Jelly search integration is not injected");
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Failed to inspect or patch Jellyfin web client index.html");
+            logger.LogWarning(ex, "Failed to inspect the Jellyfin web client index.html for an old Torr2Jelly script tag");
         }
     }
 
@@ -110,41 +114,48 @@ public static class WebPatcher
         return html.Insert(headEnd, tag);
     }
 
-    private static void PatchIndexHtml(string indexPath, ILogger logger)
+    /// <summary>
+    /// Returns <paramref name="html"/> without any Torr2Jelly script tag; <paramref name="changed"/> says whether one
+    /// was there.
+    /// </summary>
+    internal static string RemoveScriptTags(string html, out bool changed)
     {
+        changed = ExistingScriptTag.IsMatch(html);
+        return changed ? ExistingScriptTag.Replace(html, string.Empty) : html;
+    }
+
+    private static void CleanIndexHtml(string indexPath, ILogger logger)
+    {
+        var content = File.ReadAllText(indexPath);
+        var cleaned = RemoveScriptTags(content, out var changed);
+        if (!changed)
+        {
+            return;
+        }
+
+        // Written next to the page and moved over it: a crash or a full disk leaves either the old or the new page,
+        // never a truncated one.
+        var temp = indexPath + ".t2j-tmp";
         try
         {
-            var content = File.ReadAllText(indexPath);
-            var patched = ApplyScriptTag(content, BuildScriptTag(), out var changed);
-            if (patched == null)
-            {
-                logger.LogWarning("Could not find </head> tag in {Path}", indexPath);
-                return;
-            }
-
-            if (!changed)
-            {
-                logger.LogInformation("Jellyfin web client at {Path} already contains the current Torr2Jelly search script", indexPath);
-                return;
-            }
-
+            File.WriteAllText(temp, cleaned);
+            File.Move(temp, indexPath, overwrite: true);
+            logger.LogInformation("Removed the old Torr2Jelly script tag from {Path}; the script is now added while the page is served", indexPath);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            logger.LogInformation("{Path} still carries an old Torr2Jelly script tag and is read-only; the served page gets the current tag instead", indexPath);
             try
             {
-                File.WriteAllText(indexPath, patched);
+                if (File.Exists(temp))
+                {
+                    File.Delete(temp);
+                }
             }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            catch (Exception cleanup) when (cleanup is UnauthorizedAccessException or IOException)
             {
-                // Expected on the official Docker image: the web directory is read-only and reset by every update.
-                // WebIndexInjectionMiddleware adds the script while the page is served, so this is not a problem.
-                logger.LogInformation("{Path} is read-only; the Torr2Jelly script is injected when the page is served instead", indexPath);
-                return;
+                logger.LogDebug(cleanup, "Could not remove {Temp}", temp);
             }
-
-            logger.LogInformation("Successfully injected Torr2Jelly search integration into {Path}", indexPath);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Could not write patched index.html to {Path} (likely permission restriction)", indexPath);
         }
     }
 }

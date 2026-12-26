@@ -56,6 +56,7 @@ type Engine struct {
 	portSrc   string
 	ns        netState
 	lc        liveConfig
+	ci        cacheImport
 	linger    time.Duration
 	conns     int
 

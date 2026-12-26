@@ -93,6 +93,28 @@ func (s *Server) RegisterManage(m *Manage) {
 		go m.Shutdown()
 	}))
 	s.mux.HandleFunc("POST /t2j/import/torrserver", auth(s.importTorrServer))
+	s.mux.HandleFunc("POST /t2j/import/torrserver-cache", auth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Path   string   `json:"path"`
+			Hashes []string `json:"hashes"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := s.e.ImportTorrServerCache(req.Path, req.Hashes); err != nil {
+			code := http.StatusBadRequest
+			if errors.Is(err, engine.ErrImportRunning) {
+				code = http.StatusConflict
+			}
+			writeError(w, code, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusAccepted, s.e.CacheImportStatus())
+	}))
+	s.mux.HandleFunc("GET /t2j/import/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.e.CacheImportStatus())
+	})
 	s.mux.HandleFunc("GET /t2j/config", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.e.ConfigView())
 	})

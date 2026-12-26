@@ -778,3 +778,52 @@ func parseHash(s string) (metainfo.Hash, bool) {
 	copy(h[:], b)
 	return h, true
 }
+
+// ImportPiece stores verified piece data that came from elsewhere (another client's cache) as a
+// complete piece, unless the piece is already on disk or being downloaded. accessed becomes its
+// LRU time, so old imports are evicted first. The caller has checked the data's hash.
+func (m *Manager) ImportPiece(h metainfo.Hash, idx int, data []byte, accessed time.Time) (bool, error) {
+	t := m.torrent(h)
+	p := t.piece(idx, int64(len(data)))
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.complete || p.part.Load() > 0 {
+		return false, nil
+	}
+	if err := os.MkdirAll(t.dir, 0o755); err != nil {
+		return false, err
+	}
+	tmp, err := os.CreateTemp(t.dir, ".import-*")
+	if err != nil {
+		return false, err
+	}
+	_, err = tmp.Write(data)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		os.Chtimes(tmp.Name(), accessed, accessed)
+		err = os.Rename(tmp.Name(), t.finalPath(idx))
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+		return false, err
+	}
+	n := int64(len(data))
+	p.length = n
+	p.complete, p.verified = true, true
+	p.access.Store(accessed.UnixNano())
+	atomic.StoreInt64(&p.persisted, accessed.UnixNano())
+	t.used.Add(n)
+	m.used.Add(n)
+	m.writtenSinceStat.Add(n)
+	return true, nil
+}
+
+// Room says whether n more bytes fit in the budget and above the free-space floor.
+func (m *Manager) Room(n int64) bool {
+	if b := m.budget.Load(); b > 0 && m.used.Load()+n > b {
+		return false
+	}
+	return m.diskFree.Load()-m.writtenSinceStat.Load()-n >= m.MinFree()
+}

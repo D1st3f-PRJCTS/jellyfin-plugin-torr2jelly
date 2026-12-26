@@ -152,6 +152,8 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
   - Перезапуску потребують `listen`, `network.utp|dht|pex|lpd|ipv6`, `identity.*`, `log.format`: anacrolix бере їх під час створення клієнта.
   - Зміни записуються атомарно в `--config` (права 0600).
 - `POST /t2j/import/torrserver` — multipart, поле `db` (копія config.db), або `{"path": "/abs/config.db"}`. Відповідь `{"imported","updated","skipped","errors"}`. `data` переноситься дослівно.
+- `POST /t2j/import/torrserver-cache` — `{"path": "/abs/<TorrentsSavePath>", "hashes": [...]}`, `hashes` необов'язковий. Фоново копіює шматки з кешу TorrServer (`<hash>/<index>`) для торентів, відомих двигуну разом з info. Беруться лише файли повної довжини з правильним SHA-1, свіжіші за mtime першими, поки є місце в бюджеті й над нижньою межею вільного місця. Джерело лише читається.
+- `GET /t2j/import/status` — `{"state": "idle|running|done|failed", "torrents_done", "torrents_total", "pieces_ok", "pieces_bad", "pieces_skipped", "bytes_imported", "stopped_by", "error"}`.
 - `POST /t2j/shutdown`.
 - `GET /t2j/debug/client` — текстовий стан клієнта anacrolix (трекери, піри).
 
@@ -163,7 +165,7 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
 - `/torrents` add/set/rem/drop/wipe;
 - `/torrent/upload`;
 - `/settings` set/def;
-- `PATCH /t2j/config`, `/t2j/shutdown`, `/t2j/import/*`, `/t2j/debug/*`.
+- `PATCH /t2j/config`, `/t2j/shutdown`, `POST /t2j/import/*`, `/t2j/debug/*`.
 
 Стріми й читання відкриті: `.strm` не несуть облікових даних.
 

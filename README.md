@@ -24,6 +24,9 @@ Torr2Jelly is a Jellyfin plugin that turns torrents into a streamable Jellyfin l
 - **Freeleech only.** One switch (on by default) hides every torrent that counts against your download statistics on the tracker, so searches show only freeleech releases. Trackers can also be enabled or disabled one by one.
 - **Trending movies** (admins). A "Trending now" row on the home screen of Jellyfin Web shows what is popular on TMDB today or this week. **Add** puts the movie into the library and attaches a release on its own when one can be verified as that movie; otherwise it leaves a placeholder for a manual choice.
 - **Placeholders.** Titles that have no stream yet can sit in the library as placeholders with their poster and metadata, for movies and for series. Add one from Jellyfin's search page, search TMDb by name on the admin page, or paste a whole list of titles. Adding a release later replaces the placeholder with the real stream.
+- **"I want to watch" requests.** Users who may not search the trackers look a title up on TMDb on Jellyfin's search page and ask for it. An approved request becomes a placeholder that the verified automatic pick fills (a movie) or that the new-episode check searches for (a series). Requests can be approved automatically; each user has a quota. "My requests" on the home screen shows where each one stands.
+- **Why is it not here.** The page of a placeholder, or of a series with missing episodes, says what the automatic check found: when it looked last and looks next, why there is no release yet, and who requested it. Administrators also see the candidates of the last check with the reason each was rejected, and can take one, search by hand or check again right away.
+- **Status tab** (admins): TorrServer, free disk space, the cache, the last runs of the background jobs and what they are waiting for.
 - **Library sync.** The scheduled task "Torr2Jelly Library Sync" keeps the files in step with TorrServer. "Scan library" on the admin page also removes `.strm` files of torrents that no longer exist in TorrServer.
 - **Optional TorrServer tuning.** Push cache settings (cache size, disk cache path, preload, read-ahead, disconnect timeout) and a VPN-forwarded peer port from the plugin. Off by default on new installs.
 - **English and Ukrainian** interface.
@@ -46,7 +49,7 @@ flowchart LR
 3. The plugin asks Jellyfin to scan the changed folder, and the item shows up like any other library item.
 4. On playback the URL inside the `.strm` points at TorrServer, which streams the torrent. Depending on the client and on whether Jellyfin transcodes, that URL is opened by the client or by the Jellyfin server, so both must be able to reach it.
 
-**Web client integration.** The plugin adds its script to Jellyfin's web client page while that page is served. This works with the read-only web directory of the official Docker image, survives Jellyfin updates and works under a Jellyfin base URL. If the web directory happens to be writable, the plugin also writes the same script tag into `index.html` at startup.
+**Web client integration.** The plugin adds its script to Jellyfin's web client page while that page is served. This works with the read-only web directory of the official Docker image, survives Jellyfin updates and works under a Jellyfin base URL. The file on disk is never changed; a script tag that releases up to 1.2.3 wrote into a writable `index.html` is removed once at startup. The script does no background polling: it reacts when Jellyfin shows a page, so TV browsers and phones do no work while nothing changes.
 
 ## Compatibility
 
@@ -107,6 +110,8 @@ A fresh install shows the admin page in Ukrainian. Change this under **Settings 
 
 Search for a title as usual. A "Torrents" section at the bottom lists matching releases from your indexers with their size and seeders; freeleech releases carry a **Freeleech** chip. An IMDb id typed as the query (`tt0133093`) is searched as an id. Choose the target category or library and press **Add**. The first eight results are shown, with **Show all** for the rest. Administrators who find nothing on the trackers (or press **Not on trackers? Add a placeholder**) get a list of TMDb matches with a button to add a placeholder. Once TorrServer has loaded the torrent's metadata the real files replace the temporary single file (see [Troubleshooting](#troubleshooting)).
 
+Users who may not search the trackers (the default for everyone but administrators) see an **I want to watch** section instead: TMDb matches for the query, each marked when it is already in the library or requested, with a button to send a request. The release rows show the labels parsed from their names: Ukrainian audio, resolution, HDR / Dolby Vision, source.
+
 ### On a movie's page (admins)
 
 Administrators see an icon button (tooltip "Torrent versions") next to the usual buttons on movie pages. It opens a dialog with two tabs:
@@ -120,6 +125,13 @@ Jellyfin then offers the versions in its normal version picker. A torrent is rem
 ### On a series page (admins)
 
 Administrators see an **Add torrents to this series** button on series pages. It opens with the releases of that series: found by its IMDb / TVDB id on the indexers that support id search, and by its name on the others (with and without the year the series began, so later seasons are not left out). Releases of the series itself come first, then by seeders. The search box is prefilled with a title the trackers can be searched for, and you can type your own query. **Add to this series** adds the release to TorrServer and writes its episodes straight into that series' existing folder, one `Season NN` folder per season, so a new season pack lands next to the seasons you already have. The series' own `tvshow.nfo` and artwork are left untouched. If TorrServer is still loading the torrent's file list, the episodes appear on the next sync.
+
+### Why is it not here (movie and series pages)
+
+On the page of a movie that is only a placeholder, or of a series that is a placeholder or misses aired episodes, a **Why it is not here** panel above the overview says what the automatic check found: what is missing, the reason there is no release yet, when it last looked and looks next, and who requested the title. A user without a request can send one from there. Administrators also get:
+
+- the candidates of the last check, each with its labels, size, seeders and why it was rejected (not freeleech, no id, no Ukrainian audio, another season, ...), plus how many releases were dropped for each reason;
+- **Take this one** on a candidate (it asks first when the candidate was rejected), **Search by hand** (the movie's "Find releases" or the series dialog) and **Check now**, which checks this one title and follows the check until it ends.
 
 ### New episodes (automatic)
 
@@ -215,7 +227,9 @@ An add runs as a background job with a five-minute budget. Closing or reloading 
 | **Add torrent** | Add a magnet link or `.torrent` URL, or choose (or drop) a `.torrent` file, with an optional custom title, a category and a "generate .strm immediately" option. Uploading a file is for administrators only; files are limited to 4 MB. |
 | **Torrents** | Lists the torrents in TorrServer. Change a torrent's category (its files are moved), delete it (together with its `.strm` files), refresh the list, or run **Scan Library**. |
 | **Placeholders** | Search TMDb by title and add a movie or series as a placeholder, or paste a list of titles (one per line, optionally with a year) to add many at once; ambiguous lines offer up to three candidates. Needs a TMDb API key. |
-| **Settings** | TorrServer, Indexers (including the freeleech switch and the TMDb key), Library & categories, Trackers, Naming and Language. |
+| **Status** | TorrServer, free space of each disk the plugin uses, the TorrServer cache, the last runs of the sync, new-episode and placeholder jobs (with what they did or why they failed), and the series and placeholder movies the automatic checks are waiting for, each with the candidates of its last check. **Check now** runs the checks at once. |
+| **Requests** | The users' requests: approve, reject (with a note the user sees), start a failed one again, or remove one. Removing or rejecting a request never touches the library. |
+| **Settings** | TorrServer, New episodes, Requests (on/off, automatic approval, requests per user and days), the quality and audio profile and Telegram notifications (when the server has them), Indexers (including the freeleech switch and the TMDb key), Library & categories, Trackers, Naming and Language. |
 
 ### Library sync
 
@@ -281,13 +295,16 @@ All plugin API endpoints require a Jellyfin login. The one exception is the stat
 
 | Action | Signed-in user | Administrator |
 | --- | --- | --- |
-| Search the indexers | yes (freeleech only while that setting is on) | yes |
-| Add a release (magnet link, `.torrent` URL or info-hash) | yes | yes |
+| Search the indexers | only when "Non-admins can search releases" is on (off by default) | yes |
+| Add a release (magnet link, `.torrent` URL or info-hash) | only when "Non-admins can add releases" is on (off by default) | yes |
+| Look titles up on TMDb and send "I want to watch" requests; see and withdraw their own requests | yes (within the quota, while requests are on) | yes (no quota, approved at once) |
+| See why an item has no stream | yes, without the release candidates | yes, with candidates and actions |
+| Approve or reject requests, see everybody's requests, the Status tab | no | yes |
 | See server folder paths | no | yes |
 | Settings, torrent list, category changes, deleting torrents, Scan Library, TorrServer status | no | yes |
 | Torrent versions on a movie's page, adding torrents to a series, placeholders, TMDb search, the Trending now row | no | yes |
 
-Anyone with a Jellyfin account can add torrents to your TorrServer, so hand out accounts accordingly or keep the freeleech-only switch on.
+With the two non-admin switches off, other users cannot reach your trackers at all; they ask for titles through requests instead.
 
 Other safeguards:
 

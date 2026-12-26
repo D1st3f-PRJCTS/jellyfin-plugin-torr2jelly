@@ -10,27 +10,19 @@ import (
 	"sync"
 )
 
-func New(level, format, file string) (*slog.Logger, io.Closer, error) {
+// New makes the logger. The returned LevelVar changes its level at runtime.
+func New(level, format, file string) (*slog.Logger, *slog.LevelVar, io.Closer, error) {
 	var w io.Writer = os.Stdout
 	var closer io.Closer = io.NopCloser(nil)
 	if file != "" {
 		rw, err := NewRotating(file, 10<<20, 5)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		w, closer = rw, rw
 	}
-	var lvl slog.Level
-	switch strings.ToLower(level) {
-	case "debug":
-		lvl = slog.LevelDebug
-	case "warn", "warning":
-		lvl = slog.LevelWarn
-	case "error":
-		lvl = slog.LevelError
-	default:
-		lvl = slog.LevelInfo
-	}
+	lvl := new(slog.LevelVar)
+	lvl.Set(ParseLevel(level))
 	opts := &slog.HandlerOptions{Level: lvl}
 	var h slog.Handler
 	if strings.ToLower(format) == "text" {
@@ -38,7 +30,20 @@ func New(level, format, file string) (*slog.Logger, io.Closer, error) {
 	} else {
 		h = slog.NewJSONHandler(w, opts)
 	}
-	return slog.New(h), closer, nil
+	return slog.New(h), lvl, closer, nil
+}
+
+func ParseLevel(level string) slog.Level {
+	switch strings.ToLower(level) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }
 
 // Rotating is a file that is renamed to .1 (and older ones shifted, up to keep) when it grows past

@@ -37,8 +37,8 @@ func DefaultUserAgent() string {
 
 // HTTPUserAgent is the User-Agent of tracker requests, also used to fetch .torrent links.
 func (e *Engine) HTTPUserAgent() string {
-	if e.cfg.UserAgent != "" {
-		return e.cfg.UserAgent
+	if e.conf().UserAgent != "" {
+		return e.conf().UserAgent
 	}
 	return DefaultUserAgent()
 }
@@ -117,7 +117,7 @@ func (e *Engine) Preload(a *Active, id int) {
 		return
 	}
 	pl := a.t.Info().PieceLength
-	n := min(e.cfg.Readahead, tf.Length())
+	n := min(e.conf().Readahead, tf.Length())
 	if n <= 0 {
 		return
 	}

@@ -1,0 +1,37 @@
+# Shadow run of t2j-stream next to TorrServer, inside the gluetun network namespace (direct mode:
+# gluetun is the VPN). Merge into the compose file that defines the `gluetun` service, e.g.
+#   docker compose -f docker-compose.yml -f t2j-stream/deploy/docker-compose.shadow.yml up -d --build t2j-stream
+#
+# - HTTP on 8091 (TorrServer keeps 8090). Other containers reach it as http://gluetun:8091 (or the
+#   name they use for TorrServer, port 8091). If gluetun restricts input ports
+#   (FIREWALL_INPUT_PORTS), add 8091 there as for TorrServer's 8090.
+# - Peer port: NOT the forwarded one; TorrServer holds it during the shadow run. Without a forwarded
+#   port there are no incoming peer connections, outgoing ones work. Do not set T2J_PORT_FILE here.
+# - Its own data and cache directories: never share TorrServer's cache directory.
+# - user: a uid that owns ./t2j-stream/data and ./t2j-stream/cache on the host.
+services:
+  t2j-stream:
+    build:
+      context: ..
+      args:
+        VERSION: 0.1.0-shadow
+    image: t2j-stream:local
+    container_name: t2j-stream
+    network_mode: "service:gluetun"
+    depends_on:
+      - gluetun
+    user: "1001:1001"
+    environment:
+      T2J_HTTP_ADDR: ":8091"
+      T2J_PEER_PORT: "45091"
+      T2J_CACHE_BUDGET: "50G"
+      T2J_MIN_FREE: "100G"
+      T2J_UPLOAD_LIMIT: "5M"
+      T2J_LOG_FORMAT: "json"
+      # T2J_SEED_TIME: "168h"
+      # T2J_USER_AGENT / T2J_PEER_ID_PREFIX: identity, see README
+    volumes:
+      - ./t2j-stream/data:/data
+      - ./t2j-stream/cache:/cache
+    stop_grace_period: 30s
+    restart: unless-stopped

@@ -78,7 +78,7 @@ func (e *Engine) load(h metainfo.Hash, reason string) (*Active, error) {
 
 // awaitInfo stores the info of a torrent added without it, once it arrives.
 func (e *Engine) awaitInfo(a *Active) {
-	timeout := time.NewTimer(e.cfg.MetadataTimeout + time.Minute)
+	timeout := time.NewTimer(e.conf().MetadataTimeout + time.Minute)
 	defer timeout.Stop()
 	select {
 	case <-a.t.GotInfo():
@@ -87,7 +87,7 @@ func (e *Engine) awaitInfo(a *Active) {
 	case <-e.stop:
 		return
 	case <-timeout.C:
-		e.log.Warn("no metadata for torrent", "hash", a.hashStr, "waited", e.cfg.MetadataTimeout+time.Minute)
+		e.log.Warn("no metadata for torrent", "hash", a.hashStr, "waited", e.conf().MetadataTimeout+time.Minute)
 		return
 	}
 	info := a.t.Info()
@@ -230,8 +230,8 @@ func (e *Engine) sample() {
 	e.mu.Unlock()
 	e.downSpeed.Store(down)
 	e.upSpeed.Store(up)
-	if e.streams.Load() > 0 && e.cfg.SeedLimitWhileStreaming > 0 {
-		e.seedLimiter.SetLimit(limitOf(e.cfg.SeedLimitWhileStreaming))
+	if e.streams.Load() > 0 && e.conf().SeedLimitWhileStreaming > 0 {
+		e.seedLimiter.SetLimit(limitOf(e.conf().SeedLimitWhileStreaming))
 	} else {
 		e.seedLimiter.SetLimit(limitOf(0))
 	}
@@ -243,7 +243,7 @@ func (e *Engine) keepReason(a *Active, rec *store.Record, now time.Time) string 
 		return "streaming"
 	}
 	if a.t.Info() == nil {
-		if now.Sub(a.loadedAt) < e.cfg.MetadataTimeout+time.Minute {
+		if now.Sub(a.loadedAt) < e.conf().MetadataTimeout+time.Minute {
 			return "metadata"
 		}
 		return ""
@@ -288,14 +288,14 @@ func (e *Engine) seedOwed(a *Active, rec *store.Record, now time.Time) bool {
 // first rule whose tracker host matches one of its trackers, else the defaults. Ratio 0 seeds for
 // the time only; a zero time disables seeding after viewing.
 func (e *Engine) seedPolicy(rec *store.Record) (ratio float64, d time.Duration) {
-	ratio, d = e.cfg.SeedRatio, e.cfg.SeedTime
-	if e.cfg.SeedRatio <= 0 {
+	ratio, d = e.conf().SeedRatio, e.conf().SeedTime
+	if e.conf().SeedRatio <= 0 {
 		d = 0
 	}
 	if rec == nil {
 		return
 	}
-	for _, rule := range e.cfg.SeedRules {
+	for _, rule := range e.conf().SeedRules {
 		if rule.TrackerHost == "" {
 			continue
 		}
@@ -346,13 +346,13 @@ func (e *Engine) reap() {
 				a.seedOnly = true
 				a.t.SetRateLimiters(nil, e.seedLimiter)
 				e.log.Info("torrent seeding after viewing", "hash", a.hashStr, "until", time.Unix(rec.SeedUntil, 0).UTC().Format(time.RFC3339),
-					"target_ratio", e.cfg.SeedRatio)
+					"target_ratio", e.conf().SeedRatio)
 			}
 			seeders = append(seeders, seeder{a, rec.SeedUntil})
 		}
 	}
 	// Too many seeding: the ones whose deadline is nearest stop first.
-	if max := e.cfg.SeedMaxActive; max > 0 && len(seeders) > max {
+	if max := e.conf().SeedMaxActive; max > 0 && len(seeders) > max {
 		sort.Slice(seeders, func(i, j int) bool { return seeders[i].until > seeders[j].until })
 		for _, s := range seeders[max:] {
 			drop = append(drop, s.a)
@@ -385,7 +385,7 @@ func (e *Engine) resumeSeeding() {
 		if d <= 0 || (ratio > 0 && r.Downloaded > 0 && float64(r.Uploaded)/float64(r.Downloaded) >= ratio) {
 			continue
 		}
-		if e.cfg.SeedMaxActive > 0 && n >= e.cfg.SeedMaxActive {
+		if e.conf().SeedMaxActive > 0 && n >= e.conf().SeedMaxActive {
 			break
 		}
 		a, err := e.load(h, "seed-resume")

@@ -5,64 +5,79 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 )
 
-// File is config.json: every field optional; absent fields keep the value from the environment or
-// the defaults. Sizes are bytes, times seconds.
+// File is config.json (and the body of GET/PATCH /t2j/config): every field optional; absent fields
+// keep the value from the environment or the defaults. Sizes are bytes, times seconds.
 type File struct {
-	APIVersion int     `json:"api_version,omitempty"`
-	Listen     *string `json:"listen,omitempty"`
-	Cache      *struct {
-		BudgetBytes    *int64   `json:"budget_bytes,omitempty"`
-		MinFreeBytes   *int64   `json:"min_free_bytes,omitempty"`
-		MinFreePercent *float64 `json:"min_free_percent,omitempty"`
-	} `json:"cache,omitempty"`
-	Network *struct {
-		Mode               *string `json:"mode,omitempty"`
-		PeerPort           *int    `json:"peer_port,omitempty"`
-		PortFile           *string `json:"port_file,omitempty"`
-		UTP                *bool   `json:"utp,omitempty"`
-		DHT                *bool   `json:"dht,omitempty"`
-		PEX                *bool   `json:"pex,omitempty"`
-		LPD                *bool   `json:"lpd,omitempty"`
-		IPv6               *bool   `json:"ipv6,omitempty"`
-		ConnsPerTorrent    *int    `json:"conns_per_torrent,omitempty"`
-		UploadLimitBytes   *int64  `json:"upload_limit_bytes,omitempty"`
-		DownloadLimitBytes *int64  `json:"download_limit_bytes,omitempty"`
-		Tunnel             *struct {
-			WireguardConf         *string `json:"wireguard_conf,omitempty"`
-			WireguardConfFile     *string `json:"wireguard_conf_file,omitempty"`
-			NATPMP                *bool   `json:"nat_pmp,omitempty"`
-			NATPMPGateway         *string `json:"nat_pmp_gateway,omitempty"`
-			NATPMPIntervalSeconds *int    `json:"nat_pmp_interval_seconds,omitempty"`
-			FetchLinksViaTunnel   *bool   `json:"fetch_links_via_tunnel,omitempty"`
-		} `json:"tunnel,omitempty"`
-	} `json:"network,omitempty"`
-	Seeding *struct {
-		Ratio                    *float64   `json:"ratio,omitempty"`
-		Hours                    *float64   `json:"hours,omitempty"`
-		MaxActive                *int       `json:"max_active,omitempty"`
-		LimitWhileStreamingBytes *int64     `json:"limit_while_streaming_bytes,omitempty"`
-		Resume                   *bool      `json:"resume,omitempty"`
-		Rules                    []SeedRule `json:"rules,omitempty"`
-	} `json:"seeding,omitempty"`
-	Stream *struct {
-		ReadaheadBytes         *int64 `json:"readahead_bytes,omitempty"`
-		ProtectEdgesBytes      *int64 `json:"protect_edges_bytes,omitempty"`
-		LingerSeconds          *int   `json:"linger_seconds,omitempty"`
-		LingerMaxSeconds       *int   `json:"linger_max_seconds,omitempty"`
-		MetadataTimeoutSeconds *int   `json:"metadata_timeout_seconds,omitempty"`
-	} `json:"stream,omitempty"`
-	Identity *struct {
-		PeerIDPrefix  *string `json:"peer_id_prefix,omitempty"`
-		UserAgent     *string `json:"user_agent,omitempty"`
-		ClientVersion *string `json:"client_version,omitempty"`
-	} `json:"identity,omitempty"`
-	Log *struct {
-		Level  *string `json:"level,omitempty"`
-		Format *string `json:"format,omitempty"`
-	} `json:"log,omitempty"`
+	APIVersion int           `json:"api_version,omitempty"`
+	Listen     *string       `json:"listen,omitempty"`
+	Cache      *FileCache    `json:"cache,omitempty"`
+	Network    *FileNetwork  `json:"network,omitempty"`
+	Seeding    *FileSeeding  `json:"seeding,omitempty"`
+	Stream     *FileStream   `json:"stream,omitempty"`
+	Identity   *FileIdentity `json:"identity,omitempty"`
+	Log        *FileLog      `json:"log,omitempty"`
+}
+
+type FileCache struct {
+	BudgetBytes    *int64   `json:"budget_bytes,omitempty"`
+	MinFreeBytes   *int64   `json:"min_free_bytes,omitempty"`
+	MinFreePercent *float64 `json:"min_free_percent,omitempty"`
+}
+
+type FileNetwork struct {
+	Mode               *string     `json:"mode,omitempty"`
+	PeerPort           *int        `json:"peer_port,omitempty"`
+	PortFile           *string     `json:"port_file,omitempty"`
+	UTP                *bool       `json:"utp,omitempty"`
+	DHT                *bool       `json:"dht,omitempty"`
+	PEX                *bool       `json:"pex,omitempty"`
+	LPD                *bool       `json:"lpd,omitempty"`
+	IPv6               *bool       `json:"ipv6,omitempty"`
+	ConnsPerTorrent    *int        `json:"conns_per_torrent,omitempty"`
+	UploadLimitBytes   *int64      `json:"upload_limit_bytes,omitempty"`
+	DownloadLimitBytes *int64      `json:"download_limit_bytes,omitempty"`
+	Tunnel             *FileTunnel `json:"tunnel,omitempty"`
+}
+
+type FileTunnel struct {
+	WireguardConf         *string `json:"wireguard_conf,omitempty"`
+	WireguardConfFile     *string `json:"wireguard_conf_file,omitempty"`
+	NATPMP                *bool   `json:"nat_pmp,omitempty"`
+	NATPMPGateway         *string `json:"nat_pmp_gateway,omitempty"`
+	NATPMPIntervalSeconds *int    `json:"nat_pmp_interval_seconds,omitempty"`
+	FetchLinksViaTunnel   *bool   `json:"fetch_links_via_tunnel,omitempty"`
+}
+
+type FileSeeding struct {
+	Ratio                    *float64   `json:"ratio,omitempty"`
+	Hours                    *float64   `json:"hours,omitempty"`
+	MaxActive                *int       `json:"max_active,omitempty"`
+	LimitWhileStreamingBytes *int64     `json:"limit_while_streaming_bytes,omitempty"`
+	Resume                   *bool      `json:"resume,omitempty"`
+	Rules                    []SeedRule `json:"rules"`
+}
+
+type FileStream struct {
+	ReadaheadBytes         *int64 `json:"readahead_bytes,omitempty"`
+	ProtectEdgesBytes      *int64 `json:"protect_edges_bytes,omitempty"`
+	LingerSeconds          *int   `json:"linger_seconds,omitempty"`
+	LingerMaxSeconds       *int   `json:"linger_max_seconds,omitempty"`
+	MetadataTimeoutSeconds *int   `json:"metadata_timeout_seconds,omitempty"`
+}
+
+type FileIdentity struct {
+	PeerIDPrefix  *string `json:"peer_id_prefix,omitempty"`
+	UserAgent     *string `json:"user_agent,omitempty"`
+	ClientVersion *string `json:"client_version,omitempty"`
+}
+
+type FileLog struct {
+	Level  *string `json:"level,omitempty"`
+	Format *string `json:"format,omitempty"`
 }
 
 // SeedRule overrides the seeding policy for torrents with a tracker on the host (a suffix match:
@@ -73,8 +88,23 @@ type SeedRule struct {
 	Hours       float64 `json:"hours"`
 }
 
+// DecodeFile reads config.json text strictly (unknown fields are errors).
+func DecodeFile(buf []byte) (*File, error) {
+	var f File
+	dec := json.NewDecoder(bytes.NewReader(buf))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&f); err != nil {
+		return nil, err
+	}
+	if f.APIVersion > 1 {
+		return nil, fmt.Errorf("api_version %d is newer than this engine supports (1)", f.APIVersion)
+	}
+	return &f, nil
+}
+
 // LoadFile reads config.json over c. A missing file is not an error.
 func (c *Config) LoadFile(path string) error {
+	c.ConfigPath = path
 	buf, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil
@@ -82,16 +112,11 @@ func (c *Config) LoadFile(path string) error {
 	if err != nil {
 		return err
 	}
-	var f File
-	dec := json.NewDecoder(bytes.NewReader(buf))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&f); err != nil {
+	f, err := DecodeFile(buf)
+	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
-	if f.APIVersion > 1 {
-		return fmt.Errorf("%s: api_version %d is newer than this engine supports (1)", path, f.APIVersion)
-	}
-	c.apply(&f)
+	c.Apply(f)
 	return nil
 }
 
@@ -103,7 +128,8 @@ func set[T any](dst *T, v *T) bool {
 	return false
 }
 
-func (c *Config) apply(f *File) {
+// Apply sets the fields present in f.
+func (c *Config) Apply(f *File) {
 	set(&c.HTTPAddr, f.Listen)
 	if x := f.Cache; x != nil {
 		if set(&c.CacheBudget, x.BudgetBytes) {
@@ -148,7 +174,7 @@ func (c *Config) apply(f *File) {
 		set(&c.SeedLimitWhileStreaming, x.LimitWhileStreamingBytes)
 		set(&c.SeedResume, x.Resume)
 		if x.Rules != nil {
-			c.SeedRules = x.Rules
+			c.SeedRules = append([]SeedRule(nil), x.Rules...)
 		}
 	}
 	if x := f.Stream; x != nil {
@@ -173,4 +199,117 @@ func (c *Config) apply(f *File) {
 		set(&c.LogLevel, x.Level)
 		set(&c.LogFormat, x.Format)
 	}
+}
+
+func p[T any](v T) *T { return &v }
+
+// ToFile is the whole configuration as config.json.
+func (c *Config) ToFile() *File {
+	rules := c.SeedRules
+	if rules == nil {
+		rules = []SeedRule{}
+	}
+	return &File{
+		APIVersion: 1,
+		Listen:     p(c.HTTPAddr),
+		Cache: &FileCache{
+			BudgetBytes:    p(c.CacheBudget),
+			MinFreeBytes:   p(c.MinFreeBytes),
+			MinFreePercent: p(c.MinFreePercent),
+		},
+		Network: &FileNetwork{
+			Mode:               p(c.NetworkMode),
+			PeerPort:           p(c.PeerPort),
+			PortFile:           p(c.PortFile),
+			UTP:                p(c.EnableUTP),
+			DHT:                p(c.EnableDHT),
+			PEX:                p(c.EnablePEX),
+			LPD:                p(c.EnableLPD),
+			IPv6:               p(c.EnableIPv6),
+			ConnsPerTorrent:    p(c.ConnsPerTorrent),
+			UploadLimitBytes:   p(c.UploadLimit),
+			DownloadLimitBytes: p(c.DownloadLimit),
+			Tunnel: &FileTunnel{
+				WireguardConf:         p(c.Tunnel.WireguardConf),
+				WireguardConfFile:     p(c.Tunnel.WireguardConfFile),
+				NATPMP:                p(c.Tunnel.NATPMP),
+				NATPMPGateway:         p(c.Tunnel.NATPMPGateway),
+				NATPMPIntervalSeconds: p(int(c.Tunnel.NATPMPInterval / time.Second)),
+				FetchLinksViaTunnel:   p(c.Tunnel.FetchLinksViaTunnel),
+			},
+		},
+		Seeding: &FileSeeding{
+			Ratio:                    p(c.SeedRatio),
+			Hours:                    p(c.SeedTime.Hours()),
+			MaxActive:                p(c.SeedMaxActive),
+			LimitWhileStreamingBytes: p(c.SeedLimitWhileStreaming),
+			Resume:                   p(c.SeedResume),
+			Rules:                    rules,
+		},
+		Stream: &FileStream{
+			ReadaheadBytes:         p(c.Readahead),
+			ProtectEdgesBytes:      p(c.ProtectEdges),
+			LingerSeconds:          p(int(c.Linger / time.Second)),
+			LingerMaxSeconds:       p(int(c.LingerMax / time.Second)),
+			MetadataTimeoutSeconds: p(int(c.MetadataTimeout / time.Second)),
+		},
+		Identity: &FileIdentity{
+			PeerIDPrefix:  p(c.PeerIDPrefix),
+			UserAgent:     p(c.UserAgent),
+			ClientVersion: p(c.ClientVersion),
+		},
+		Log: &FileLog{Level: p(c.LogLevel), Format: p(c.LogFormat)},
+	}
+}
+
+// Clone is a copy that shares nothing mutable with c.
+func (c *Config) Clone() *Config {
+	n := *c
+	n.SeedRules = append([]SeedRule(nil), c.SeedRules...)
+	return &n
+}
+
+// MergePatch applies an RFC 7386 JSON merge patch to target (both decoded JSON objects).
+func MergePatch(target, patch map[string]any) map[string]any {
+	if target == nil {
+		target = map[string]any{}
+	}
+	for k, v := range patch {
+		if v == nil {
+			delete(target, k)
+			continue
+		}
+		if pm, ok := v.(map[string]any); ok {
+			tm, _ := target[k].(map[string]any)
+			target[k] = MergePatch(tm, pm)
+			continue
+		}
+		target[k] = v
+	}
+	return target
+}
+
+// WriteFile writes config.json atomically, readable by the owner only (it may hold a WireGuard key).
+func WriteFile(path string, f *File) error {
+	buf, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(append(buf, '\n')); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }

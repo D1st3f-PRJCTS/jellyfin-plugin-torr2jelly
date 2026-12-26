@@ -1,0 +1,240 @@
+# t2j-stream
+
+Двигун стрімінгу торентів для плагіна Jellyfin Torr2Jelly. Це клієнт BitTorrent на Go
+([anacrolix/torrent](https://github.com/anacrolix/torrent) v1.66) з HTTP API, сумісним із тією
+частиною TorrServer, якою користується плагін. Наявні `.strm` (`/stream?link=<hash>&index=<id>&play`)
+працюють без змін.
+
+Чого немає в TorrServer:
+
+- **Один бюджет диска на всі торенти.** Витісняються найдавніше читані шматки, але ніколи — шматки навколо відкритого стріму. Є нижня межа вільного місця.
+- **Перевірка SHA-1** для кожного шматка, знайденого на диску після перезапуску, під час його першого читання. Битий шматок не потрапить ні до плеєра, ні до пірів.
+- **Приватні торенти за BEP 27:** без DHT, PEX і LSD. До приватного торента не додаються чужі трекери.
+- **Події трекера:** `started`, `stopped` (і під час зупинки), `completed`, чесні `uploaded`/`downloaded`/`left`.
+- **Сідування після перегляду:** до ратіо X або Y годин, з окремими правилами для трекерів і лімітом швидкості. Торент без читачів не закривається, поки політика діє.
+- **Зміна порту для вхідних і `/settings set` не обривають ані торентів, ані стрімів.**
+- **Режим `tunnel`:** userspace WireGuard (wireguard-go + gVisor netstack, без TUN, NET_ADMIN і root), через який іде весь трафік роя. Прокидання порту через NAT-PMP. Fail-closed: тунель лежить — трафіку роя немає.
+- **Prometheus `/metrics`** і структуровані логи (JSON).
+
+## Збірка
+
+Потрібен Go ≥ 1.25. CGO не потрібен.
+
+```sh
+go build ./cmd/t2j-stream           # для своєї платформи
+scripts/build.sh 0.1.0              # dist/t2j-stream_<os>_<arch>[.exe] + SHA256SUMS
+go test -race ./...
+```
+
+Платформи: linux/amd64, linux/arm64, windows/amd64, darwin/amd64, darwin/arm64. Бінарники статичні,
+uTP — чиста реалізація на Go.
+
+## Запуск
+
+```
+t2j-stream serve --data-dir DIR --cache-dir DIR [--listen 127.0.0.1:8090] [--config FILE]
+                 [--api-token-file FILE] [--log-file FILE] [--log-level info] [--log-format json]
+                 [--exit-with-stdin]
+t2j-stream version                                   # JSON: version, api, commit, go, anacrolix, os, arch
+t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db TorrServer, двигун зупинений
+```
+
+- **Пріоритет налаштувань:** значення за замовчуванням < змінні `T2J_*` < `config.json` < прапорці.
+- **`--listen`** за замовчуванням `127.0.0.1:8090`, або `T2J_HTTP_ADDR`.
+- **`--log-file`:** лог у файл із ротацією 10 МБ × 5; паніки теж потрапляють туди.
+- **`--exit-with-stdin`:** EOF на stdin — коректне завершення, як після SIGTERM. Для режиму «двигун живе, доки живе Jellyfin».
+- **Завершення:** SIGTERM / SIGINT, на Windows CTRL_C / CTRL_BREAK, або `POST /t2j/shutdown`. Трекери отримують `stopped` (до 5 с).
+- **Коди виходу:**
+  - 0 — нормально;
+  - 1 — помилка;
+  - 2 — поганий конфіг чи аргументи (рядок у stderr);
+  - 3 — data-dir зайнятий іншим екземпляром;
+  - 4 — порт API зайнятий.
+- **Підхоплення запущеного екземпляра.** Щойно API почав слухати, `<data-dir>/engine.json` отримує `pid`, `listen`, `version`, `api` і `instance_id` (постійний для data-dir). Під час коректного завершення файл видаляється. Плагін за ним знаходить уже запущений двигун.
+
+Каталог кешу належить лише двигуну: не діліть його з TorrServer і не кладіть у кеш Jellyfin
+(його задача очищення видаляє старі файли).
+
+## Конфігурація
+
+`config.json` (snake_case; усі поля необов'язкові; розміри в байтах, час — у секундах):
+
+```json
+{
+  "api_version": 1,
+  "listen": "127.0.0.1:8090",
+  "cache": {"budget_bytes": 322122547200, "min_free_bytes": 21474836480, "min_free_percent": 5},
+  "network": {
+    "mode": "direct",
+    "peer_port": 0, "port_file": "",
+    "utp": true, "dht": false, "pex": true, "lpd": false, "ipv6": false,
+    "conns_per_torrent": 50, "upload_limit_bytes": 5242880, "download_limit_bytes": 0,
+    "tunnel": {
+      "wireguard_conf_file": "/path/wg.conf", "wireguard_conf": "",
+      "nat_pmp": true, "nat_pmp_gateway": "", "nat_pmp_interval_seconds": 45,
+      "fetch_links_via_tunnel": false
+    }
+  },
+  "seeding": {
+    "ratio": 1.0, "hours": 168, "max_active": 30,
+    "limit_while_streaming_bytes": 1048576, "resume": true,
+    "rules": [{"tracker_host": "tracker.example.org", "ratio": 0, "hours": 168}]
+  },
+  "stream": {"readahead_bytes": 67108864, "protect_edges_bytes": 16777216,
+             "linger_seconds": 60, "linger_max_seconds": 3600, "metadata_timeout_seconds": 60},
+  "identity": {"peer_id_prefix": "", "user_agent": "", "client_version": ""},
+  "log": {"level": "info", "format": "json"}
+}
+```
+
+- **Бюджет і вільне місце.** Витіснення стартує, коли зайнято більше `budget_bytes` або вільного менше за більше з `min_free_bytes` і `min_free_percent`. Шматки навколо позиції кожного стріму (до readahead) і перші/останні `protect_edges_bytes` файлу (індекси MKV/MP4) не витісняються.
+- **Сідування.** Після останнього читача торент сідує, поки його ратіо (усі сесії) менше `ratio` і не минуло `hours`. Правило з `rules`, чий `tracker_host` збігається з хостом одного з трекерів торента, замінює загальні значення; `ratio: 0` означає «лише час». Поки йде стрім, торенти, що лише сідують, ділять ліміт `limit_while_streaming_bytes`. Після рестарту незавершене сідування відновлюється.
+- **Readahead** починається з 16 МБ і росте разом із суцільним читанням до `readahead_bytes`.
+- **`linger_seconds`** — скільки торент лишається в рої після останнього читача, навіть без політики сідування.
+- **Ідентичність** за замовчуванням чесна:
+  - peer-id `-GT0003-` (anacrolix);
+  - User-Agent і версія в extended handshake — `t2j-stream/<версія> anacrolix/<версія>` (≤ 64 символи, без слів, які фільтрують трекери на UNIT3D).
+  - Під інший клієнт двигун не маскується.
+
+Змінні оточення для тих самих налаштувань (зручно в Docker):
+
+- **API і каталоги:** `T2J_HTTP_ADDR`, `T2J_DATA_DIR`, `T2J_CACHE_DIR`.
+- **Кеш:** `T2J_CACHE_BUDGET` (наприклад `300G`), `T2J_MIN_FREE`, `T2J_MIN_FREE_PERCENT`.
+- **Порт:** `T2J_PEER_PORT`, `T2J_PORT_FILE`.
+- **Мережа:** `T2J_NETWORK_MODE`, `T2J_WG_CONF_FILE`, `T2J_NAT_PMP`, `T2J_NAT_PMP_GATEWAY`, `T2J_DHT`, `T2J_PEX`, `T2J_LPD`, `T2J_UTP`, `T2J_IPV6`, `T2J_CONNS_PER_TORRENT`.
+- **Швидкість:** `T2J_UPLOAD_LIMIT`, `T2J_DOWNLOAD_LIMIT`, `T2J_SEED_LIMIT_WHILE_STREAMING`.
+- **Сідування:** `T2J_SEED_RATIO`, `T2J_SEED_TIME` (`168h`), `T2J_SEED_MAX_ACTIVE`, `T2J_SEED_RESUME`.
+- **Стрім:** `T2J_LINGER`, `T2J_LINGER_MAX`, `T2J_READAHEAD`, `T2J_PROTECT_EDGES`, `T2J_METADATA_TIMEOUT`, `T2J_STALL_THRESHOLD`.
+- **Ідентичність:** `T2J_PEER_ID_PREFIX`, `T2J_USER_AGENT`, `T2J_CLIENT_VERSION`.
+- **Інше:** `T2J_ECHO_VERSION`, `T2J_FFPROBE`, `T2J_LOG_LEVEL`, `T2J_LOG_FORMAT`, `T2J_DEBUG`.
+
+## HTTP API
+
+### Сумісне з TorrServer
+
+- `GET /echo` → рядок версії (`T2J_ECHO_VERSION`, за замовчуванням `t2j-stream/<версія>`).
+- `POST /torrents`, дії:
+  - `list` — масив, `[]` якщо порожньо; для збережених торентів `data` дослівно, як у TorrServer;
+  - `get` — статус або 404 без тіла;
+  - `add` — magnet, хеш або http(s)-посилання на .torrent;
+  - `set` — порожній title стає ім'ям торента; poster і category замінюються навіть порожніми; data — лише непорожня;
+  - `rem` — з клієнта (stopped), бази й кешу;
+  - `drop`, `wipe`.
+  - Відповіді мають ключі й omitempty TorrServer `state.TorrentStatus`; `stat` 0–5 з тими самими рядками.
+- `POST /torrent/upload` — multipart, будь-яке поле файлу, плюс `save`, `title`, `category`, `poster`, `data`. Присутнє `save` з будь-яким значенням означає «зберегти», як у TorrServer. Один файл — об'єкт, кілька — масив.
+- `GET|HEAD /stream?link=…&index=…&play` (і `/stream/<ім'я>?…`, `/play/<hash>/<id>`):
+  - Range/206, HEAD, ETag, Last-Modified, Content-Type медіа;
+  - HEAD для збереженого торента відповідає з бази, не будячи торент у рої;
+  - нумерація файлів — як у TorrServer MatriX.147+: v1-список файлів разом із padding, «природне» сортування шляхів, `id = позиція + 1`; торент з одним файлом ігнорує `index`;
+  - `&stat` — статус, `&preload` — підвантажити початок, `&save` — зберегти;
+  - невідомий хеш — 404, без `index` — 400, невідомий id — 404.
+- `POST /settings` `get` / `set` / `def`. `set` зливає лише передані ключі й нічого не обриває. Що означають поля:
+  - `CacheSize` → загальний бюджет, якщо бюджет не задано явно в env чи config;
+  - `TorrentDisconnectTimeout` → linger, обрізаний до `linger_max_seconds`;
+  - `PeersListenPort` → порт наживо;
+  - `UploadRateLimit` / `DownloadRateLimit` (КіБ/с) → ліміти, якщо не задано явно;
+  - `ConnectionsLimit` → з'єднань на торент;
+  - решта зберігається й повертається як є.
+- `GET /ffp/status`, `GET /ffp/<hash>/<id>` — ffprobe, якщо бінарник є (`T2J_FFPROBE` або в PATH).
+- `GET /metrics` — Prometheus.
+
+### Власне, `/t2j`
+
+- `GET /t2j/version`.
+- `GET /t2j/health` — завжди 200, поки процес живий. Поля:
+  - `status` (`ok` / `degraded`) і `status_reason`;
+  - `streams`, `torrents{stored,loaded,seeding}`, `cache{used,budget,disk_free,min_free}`;
+  - `network{mode,peer_port,port_source,tunnel{state,last_handshake,endpoint,forwarded_port,port_renewed_at,public_ip,error}}`.
+- `GET /t2j/config` — чинний конфіг (WireGuard-ключ замасковано як `***`).
+- `PATCH /t2j/config` — JSON merge-patch.
+  - Відповідь: `{"applied": [...], "restart_required": [...], "config": {...}}`. Незмінені значення — no-op.
+  - Наживо: кеш, режим мережі, порт, ліміти, тунель, сідування, стрім, `log.level`.
+  - Перезапуску потребують `listen`, `network.utp|dht|pex|lpd|ipv6`, `identity.*`, `log.format`: anacrolix бере їх під час створення клієнта.
+  - Зміни записуються атомарно в `--config` (права 0600).
+- `POST /t2j/import/torrserver` — multipart, поле `db` (копія config.db), або `{"path": "/abs/config.db"}`. Відповідь `{"imported","updated","skipped","errors"}`. `data` переноситься дослівно.
+- `POST /t2j/shutdown`.
+- `GET /t2j/debug/client` — текстовий стан клієнта anacrolix (трекери, піри).
+
+### Токен
+
+З `--api-token-file` мутуючі виклики вимагають `Authorization: Bearer <token>` або Basic із
+токеном як паролем (логін будь-який):
+
+- `/torrents` add/set/rem/drop/wipe;
+- `/torrent/upload`;
+- `/settings` set/def;
+- `PATCH /t2j/config`, `/t2j/shutdown`, `/t2j/import/*`, `/t2j/debug/*`.
+
+Стріми й читання відкриті: `.strm` не несуть облікових даних.
+
+## Мережа
+
+Увесь трафік роя йде через одну групу сокетів: TCP і uTP пірів, HTTP- і UDP-трекери, вебсіди,
+метадані за посиланнями, DHT bootstrap. Тому порт і мережа змінюються без перестворення
+клієнта.
+
+- **Зміна порту:**
+  - джерела — `peer_port`, `/settings` PeersListenPort, `port_file` (gluetun `forwarded_port`) або NAT-PMP;
+  - відкриваються нові сокети, старі закриваються, трекери отримують повторний анонс;
+  - TCP-з'єднання пірів живуть, uTP-з'єднання перепідключаються, стріми не помічають.
+- **`direct`:** мережа хоста.
+- **`tunnel`:**
+  - WireGuard з `wireguard_conf_file` (wg-quick: `[Interface]` PrivateKey/Address/DNS/MTU, `[Peer]` PublicKey/PresharedKey/Endpoint/AllowedIPs/PersistentKeepalive) у власному netstack процесу;
+  - на мережі хоста — лише UDP самого WireGuard до endpoint;
+  - DNS — через DNS із конфігу, всередині тунелю. Імена UDP-трекерів двигун резолвить сам, бо anacrolix резолвив би їх системним DNS;
+  - WebTorrent (wss/WebRTC), проксі з оточення, LPD, IPv6 і UPnP вимкнені.
+  - **Fail-closed:** якщо тунель не піднявся або лежить, сокети прив'язані до «мертвої» мережі — жодного з'єднання на мережі хоста. Віддача вже закешованого працює. Двигун пробує знову кожні 30 с.
+  - **Прокидання порту (ProtonVPN):** NAT-PMP до шлюзу (за замовчуванням перший DNS з конфігу, у ProtonVPN 10.2.0.1). Запити UDP і TCP мають вигляд internal 0, suggested 1, 60 с і оновлюються кожні 45 с; отриманий порт стає портом для вхідних.
+  - Завантаження `.torrent` за http-посиланням іде повз тунель (зазвичай це Prowlarr у локальній мережі), якщо не ввімкнено `fetch_links_via_tunnel`.
+
+## Метрики
+
+Префікс `t2j_`:
+
+- **Стріми:**
+  - `stream_ttfb_seconds{cache=warm|cold}` — час до першого байта;
+  - `stream_stalls_total`, `stream_stall_seconds` — читання довші за `T2J_STALL_THRESHOLD`;
+  - `streams_active`, `stream_requests_total{method,code}`, `stream_bytes_total`, `stream_start_errors_total{reason}`.
+- **Кеш:**
+  - `cache_used_bytes`, `cache_budget_bytes`, `cache_budget_ratio`, `disk_free_bytes`, `disk_min_free_bytes`;
+  - `cache_evicted_bytes_total`, `cache_verified_pieces_total`, `cache_verify_failures_total`, `cache_writes_refused_total`.
+- **Торенти й рій:**
+  - `torrents_stored|loaded|seeding`;
+  - `peers_connected`, `seeders_connected`, `peers_known`;
+  - `download_speed_bytes`, `upload_speed_bytes`, `downloaded_bytes_total`, `uploaded_bytes_total`, `piece_hash_failures_total`.
+- **Мережа й налаштування:** `peer_port`, `peer_port_changes_total{result}`, `upload_limit_bytes`, `torrent_loads_total{reason}`, `torrent_unloads_total{reason}`, `settings_sets_total`.
+
+У логах (JSON, slog):
+
+- рядок `stream` на кожен запит: hash, файл, Range, статус, байти, ttfb, тривалість, warm, зависання, піри;
+- `stream stall`;
+- `torrent loaded` / `unloaded` (з причиною);
+- `torrent seeding after viewing`;
+- `cache: eviction`;
+- `peer port changed`;
+- `settings applied` / `config patched`;
+- `tunnel up` / `reconnected`.
+
+## Тіньовий запуск поруч із TorrServer
+
+`deploy/docker-compose.shadow.yml`: образ із `Dockerfile` (статичний бінарник на scratch, не root)
+у мережі gluetun (`network_mode: service:gluetun`), HTTP на 8091, свій peer-порт (не прокинутий:
+його тримає TorrServer), свої каталоги даних і кешу.
+
+```sh
+docker compose -f docker-compose.yml -f t2j-stream/deploy/docker-compose.shadow.yml up -d --build t2j-stream
+curl http://<gluetun>:8091/t2j/health
+```
+
+Імпорт бібліотеки з копії config.db TorrServer (двигун зупинений, або через API):
+
+```sh
+docker compose run --rm --entrypoint /t2j-stream t2j-stream import-torrserver --data-dir /data --db /data/torrserver-config.db
+```
+
+## Обмеження й відомі речі
+
+- `&m3u`, `/viewed`, DLNA і веб-інтерфейс TorrServer не реалізовані: плагін їх не використовує.
+- Магнет без метаданих при ввімкненому DHT анонсується в DHT ще до того, як відомий прапорець private. Тому DHT за замовчуванням вимкнений; приватні торенти додавайте з .torrent.
+- Нумерація файлів відповідає TorrServer MatriX.147+ (2026-10-13 сортування змінилося для номерів без провідних нулів). `.strm`, створені старішим TorrServer, вже зараз можуть вказувати на інший файл; імпорт переносить `data` дослівно.
+- Перемикання uTP, DHT, PEX, LPD, IPv6 та ідентичності потребує перезапуску (див. `PATCH /t2j/config`).

@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -92,6 +93,26 @@ func (s *Server) RegisterManage(m *Manage) {
 		go m.Shutdown()
 	}))
 	s.mux.HandleFunc("POST /t2j/import/torrserver", auth(s.importTorrServer))
+	s.mux.HandleFunc("GET /t2j/config", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.e.ConfigView())
+	})
+	s.mux.HandleFunc("PATCH /t2j/config", auth(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		res, err := s.e.PatchConfig(body)
+		if err != nil {
+			code := http.StatusInternalServerError
+			if errors.Is(err, engine.ErrBadConfig) {
+				code = http.StatusBadRequest
+			}
+			writeError(w, code, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	}))
 	// The BitTorrent client's own status dump (trackers, peers, pieces), for debugging.
 	s.mux.HandleFunc("GET /t2j/debug/client", auth(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")

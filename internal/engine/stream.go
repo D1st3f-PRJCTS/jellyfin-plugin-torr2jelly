@@ -57,7 +57,7 @@ func (e *Engine) Resolve(ctx context.Context, h metainfo.Hash, reason string) (*
 	if a.t.Info() != nil {
 		return a, nil
 	}
-	wctx, cancel := e.waitCtx(ctx, e.cfg.MetadataTimeout)
+	wctx, cancel := e.waitCtx(ctx, e.conf().MetadataTimeout)
 	defer cancel()
 	select {
 	case <-a.t.GotInfo():
@@ -112,7 +112,7 @@ func (e *Engine) OpenStream(ctx context.Context, a *Active, id int) (*Stream, er
 	s.r.SetContext(ctx)
 	// Start small (players probe with short reads after every seek) and grow with the contiguous
 	// run up to the configured readahead.
-	maxRA := e.cfg.Readahead
+	maxRA := e.conf().Readahead
 	minRA := min(maxRA, 16<<20)
 	s.r.SetReadaheadFunc(func(rc torrent.ReadaheadContext) int64 {
 		return min(max(minRA, 2*(rc.CurrentPos-rc.ContiguousReadStartPos)), maxRA)
@@ -143,7 +143,7 @@ func findTorrentFile(t *torrent.Torrent, f compat.File) *torrent.File {
 // prefetchEdges asks for the last ProtectEdges bytes of a file early: players read the index of
 // MP4 (and seek tables of MKV) from the end before they play.
 func (e *Engine) prefetchEdges(a *Active, tf *torrent.File) {
-	edge := e.cfg.ProtectEdges
+	edge := e.conf().ProtectEdges
 	if edge <= 0 || tf.Length() <= 2*edge {
 		return
 	}
@@ -163,9 +163,9 @@ func (s *Stream) pieceAt(fileOff int64) int {
 // out of eviction, and marks the current piece as recently used.
 func (s *Stream) protect() {
 	cur := s.pieceAt(s.pos)
-	ahead := s.pieceAt(min(s.pos+s.e.cfg.Readahead, s.tf.Length()-1)) + 2
+	ahead := s.pieceAt(min(s.pos+s.e.conf().Readahead, s.tf.Length()-1)) + 2
 	ranges := [][2]int{{max(cur-1, 0), min(ahead, s.nPiece)}}
-	if edge := s.e.cfg.ProtectEdges; edge > 0 {
+	if edge := s.e.conf().ProtectEdges; edge > 0 {
 		ranges = append(ranges,
 			[2]int{s.pieceAt(0), s.pieceAt(min(edge, s.tf.Length()-1)) + 1},
 			[2]int{s.pieceAt(max(s.tf.Length()-edge, 0)), s.pieceAt(s.tf.Length()-1) + 1})
@@ -182,7 +182,7 @@ func (s *Stream) Read(p []byte) (int, error) {
 	}
 	start := time.Now()
 	n, err := s.r.Read(p)
-	if d := time.Since(start); d >= s.e.cfg.StallThreshold {
+	if d := time.Since(start); d >= s.e.conf().StallThreshold {
 		s.Stalls++
 		s.StallTime += d
 		s.e.M.StreamStalls.Inc()

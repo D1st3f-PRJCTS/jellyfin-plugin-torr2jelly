@@ -24,24 +24,24 @@ import (
 
 func (e *Engine) defaultSettings() compat.BTSets {
 	return compat.BTSets{
-		CacheSize:                e.cfg.CacheBudget,
+		CacheSize:                e.conf().CacheBudget,
 		ReaderReadAHead:          95,
 		PreloadCache:             0,
 		UseDisk:                  true,
-		TorrentsSavePath:         e.cfg.CacheDir,
+		TorrentsSavePath:         e.conf().CacheDir,
 		RetrackersMode:           0,
-		TorrentDisconnectTimeout: int(e.cfg.Linger / time.Second),
-		EnableIPv6:               e.cfg.EnableIPv6,
+		TorrentDisconnectTimeout: int(e.conf().Linger / time.Second),
+		EnableIPv6:               e.conf().EnableIPv6,
 		DisableTCP:               false,
-		DisableUTP:               !e.cfg.EnableUTP,
+		DisableUTP:               !e.conf().EnableUTP,
 		DisableUPNP:              true,
-		DisableDHT:               !e.cfg.EnableDHT,
-		DisablePEX:               !e.cfg.EnablePEX,
-		DownloadRateLimit:        kib(e.cfg.DownloadLimit),
-		UploadRateLimit:          kib(e.cfg.UploadLimit),
-		ConnectionsLimit:         e.cfg.ConnsPerTorrent,
-		PeersListenPort:          e.cfg.PeerPort,
-		EnableLPD:                e.cfg.EnableLPD,
+		DisableDHT:               !e.conf().EnableDHT,
+		DisablePEX:               !e.conf().EnablePEX,
+		DownloadRateLimit:        kib(e.conf().DownloadLimit),
+		UploadRateLimit:          kib(e.conf().UploadLimit),
+		ConnectionsLimit:         e.conf().ConnsPerTorrent,
+		PeersListenPort:          e.conf().PeerPort,
+		EnableLPD:                e.conf().EnableLPD,
 		FriendlyName:             "t2j-stream",
 	}
 }
@@ -78,15 +78,15 @@ func (e *Engine) Settings() compat.BTSets {
 	s := e.settings
 	e.mu.Unlock()
 	s.PeersListenPort = e.socks.Port()
-	if e.cfg.CacheBudgetLocked {
+	if e.conf().CacheBudgetLocked {
 		// Return what the client set, so a client comparing values does not push them again.
 	} else {
 		s.CacheSize = e.cache.Budget()
 	}
-	s.DisableDHT = !e.cfg.EnableDHT
-	s.DisableUTP = !e.cfg.EnableUTP
+	s.DisableDHT = !e.conf().EnableDHT
+	s.DisableUTP = !e.conf().EnableUTP
 	s.DisableUPNP = true
-	s.EnableLPD = e.cfg.EnableLPD
+	s.EnableLPD = e.conf().EnableLPD
 	return s
 }
 
@@ -144,14 +144,14 @@ func (e *Engine) persistSettings() {
 // applyMappedSettings puts the mapped fields of s into effect. logChanges is false at startup.
 func (e *Engine) applyMappedSettings(s compat.BTSets, logChanges bool) {
 	var changes []any
-	if !e.cfg.CacheBudgetLocked && s.CacheSize > 0 && s.CacheSize != e.cache.Budget() {
+	if !e.conf().CacheBudgetLocked && s.CacheSize > 0 && s.CacheSize != e.cache.Budget() {
 		changes = append(changes, "cache_budget", s.CacheSize)
 		e.cache.SetBudget(s.CacheSize)
 	}
 	if s.TorrentDisconnectTimeout > 0 {
 		l := time.Duration(s.TorrentDisconnectTimeout) * time.Second
-		if l > e.cfg.LingerMax {
-			l = e.cfg.LingerMax
+		if l > e.conf().LingerMax {
+			l = e.conf().LingerMax
 		}
 		e.mu.Lock()
 		if l != e.linger {
@@ -160,14 +160,14 @@ func (e *Engine) applyMappedSettings(s compat.BTSets, logChanges bool) {
 		}
 		e.mu.Unlock()
 	}
-	if !e.cfg.UploadLimitLocked {
+	if !e.conf().UploadLimitLocked {
 		want := limitOfKiB(s.UploadRateLimit)
 		if want != e.upLimiter.Limit() {
 			changes = append(changes, "upload_limit_kib", s.UploadRateLimit)
 			e.upLimiter.SetLimit(want)
 		}
 	}
-	if !e.cfg.DownloadLimitLocked {
+	if !e.conf().DownloadLimitLocked {
 		want := limitOfKiB(s.DownloadRateLimit)
 		if want != e.downLimiter.Limit() {
 			changes = append(changes, "download_limit_kib", s.DownloadRateLimit)

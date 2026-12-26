@@ -22,6 +22,8 @@ import (
 // netState is the tunnel part of the engine. Guarded by its own mutex: the NAT-PMP loop and the
 // health endpoint use it while the engine lock is busy.
 type netState struct {
+	// Serialises reconnects (the retry loop and PATCH /t2j/config may both ask).
+	reconn        sync.Mutex
 	mu            sync.Mutex
 	tun           *tunnel.Tunnel
 	confText      string
@@ -32,21 +34,21 @@ type netState struct {
 	natpmpLastErr string
 }
 
-func (e *Engine) tunnelMode() bool { return e.cfg.NetworkMode == "tunnel" }
+func (e *Engine) tunnelMode() bool { return e.conf().NetworkMode == "tunnel" }
 
 // wireguardText reads the WireGuard configuration: the file when one is named, else the inline text.
 func (e *Engine) wireguardText() (string, error) {
-	if f := e.cfg.Tunnel.WireguardConfFile; f != "" {
+	if f := e.conf().Tunnel.WireguardConfFile; f != "" {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			return "", fmt.Errorf("reading WireGuard config: %w", err)
 		}
 		return string(b), nil
 	}
-	if e.cfg.Tunnel.WireguardConf == "" {
+	if e.conf().Tunnel.WireguardConf == "" {
 		return "", errors.New("tunnel mode without a WireGuard config")
 	}
-	return e.cfg.Tunnel.WireguardConf, nil
+	return e.conf().Tunnel.WireguardConf, nil
 }
 
 // startTunnel brings the tunnel up, or reports why it could not. Returns the network to bind on:
@@ -75,12 +77,12 @@ func (e *Engine) startTunnel(ctx context.Context) netswitch.Network {
 	return netswitch.Down{}
 }
 
-// tunnelLoop retries a tunnel that did not come up, and keeps the forwarded port.
+// tunnelLoop retries a tunnel that did not come up, and keeps the forwarded port. It idles in
+// direct mode (the mode can change at runtime).
 func (e *Engine) tunnelLoop() {
 	defer e.wg.Done()
 	retry := time.NewTicker(30 * time.Second)
 	defer retry.Stop()
-	interval := e.cfg.Tunnel.NATPMPInterval
 	pmp := time.NewTimer(2 * time.Second)
 	defer pmp.Stop()
 	for {
@@ -88,6 +90,9 @@ func (e *Engine) tunnelLoop() {
 		case <-e.stop:
 			return
 		case <-retry.C:
+			if !e.tunnelMode() {
+				continue
+			}
 			e.ns.mu.Lock()
 			up := e.ns.tun != nil
 			e.ns.mu.Unlock()
@@ -95,10 +100,11 @@ func (e *Engine) tunnelLoop() {
 				e.reconnectTunnel("retry")
 			}
 		case <-pmp.C:
-			if e.cfg.Tunnel.NATPMP {
+			c := e.conf()
+			if c.NetworkMode == "tunnel" && c.Tunnel.NATPMP {
 				e.renewPort()
 			}
-			pmp.Reset(interval)
+			pmp.Reset(c.Tunnel.NATPMPInterval)
 		}
 	}
 }
@@ -107,6 +113,11 @@ func (e *Engine) tunnelLoop() {
 // configuration with a working tunnel is a no-op; new keys or peers are applied to the running
 // device; a new interface means a new tunnel, and the sockets move to it.
 func (e *Engine) reconnectTunnel(why string) {
+	e.ns.reconn.Lock()
+	defer e.ns.reconn.Unlock()
+	if !e.tunnelMode() {
+		return
+	}
 	ctx, cancel := e.waitCtx(context.Background(), 30*time.Second)
 	defer cancel()
 	text, err := e.wireguardText()
@@ -200,7 +211,7 @@ func (e *Engine) setNATPMPError(err error) {
 }
 
 func (e *Engine) natpmpGateway(t *tunnel.Tunnel) (netip.Addr, error) {
-	if g := e.cfg.Tunnel.NATPMPGateway; g != "" {
+	if g := e.conf().Tunnel.NATPMPGateway; g != "" {
 		return netip.ParseAddr(g)
 	}
 	if dns := t.Config().DNS; len(dns) > 0 {
@@ -319,7 +330,7 @@ func noProxy(*http.Request) (*url.URL, error) { return nil, nil }
 // Prowlarr on the local network), through the tunnel when configured so.
 func (e *Engine) linkClient() *http.Client {
 	c := &http.Client{Timeout: 60 * time.Second}
-	if e.tunnelMode() && e.cfg.Tunnel.FetchLinksViaTunnel {
+	if e.tunnelMode() && e.conf().Tunnel.FetchLinksViaTunnel {
 		c.Transport = &http.Transport{Proxy: noProxy, DialContext: e.socks.DialContext}
 	}
 	return c

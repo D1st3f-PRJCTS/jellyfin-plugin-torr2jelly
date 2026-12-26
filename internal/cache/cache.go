@@ -26,7 +26,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/anacrolix/torrent/metainfo"
@@ -309,12 +308,12 @@ func (m *Manager) run() {
 }
 
 func (m *Manager) statDisk() {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(m.opts.Dir, &st); err != nil {
+	free, total, err := diskSpace(m.opts.Dir)
+	if err != nil {
 		return
 	}
-	m.diskFree.Store(int64(st.Bavail) * int64(st.Bsize))
-	m.diskTotal.Store(int64(st.Blocks) * int64(st.Bsize))
+	m.diskFree.Store(free)
+	m.diskTotal.Store(total)
 	m.writtenSinceStat.Store(0)
 }
 

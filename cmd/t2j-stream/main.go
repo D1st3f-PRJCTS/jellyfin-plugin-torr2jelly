@@ -123,7 +123,7 @@ func serve(args []string) int {
 		}
 	}
 
-	log, logCloser, err := logging.New(cfg.LogLevel, cfg.LogFormat, *logFile)
+	log, levelVar, logCloser, err := logging.New(cfg.LogLevel, cfg.LogFormat, *logFile)
 	if err != nil {
 		return fail(exitBadConfig, "opening log: %v", err)
 	}
@@ -166,6 +166,7 @@ func serve(args []string) int {
 		log.Error("starting engine", "err", err)
 		return fail(exitError, "starting engine: %v", err)
 	}
+	e.SetLogLevelFunc(func(l string) { levelVar.Set(logging.ParseLevel(l)) })
 	e.Start()
 
 	started := time.Now()

@@ -29,7 +29,7 @@ func (e *Engine) Health() Health {
 			"min_free":  e.cache.MinFree(),
 		},
 		Network: map[string]any{
-			"mode":        e.cfg.NetworkMode,
+			"mode":        e.conf().NetworkMode,
 			"peer_port":   e.socks.Port(),
 			"port_source": e.portSource(),
 		},

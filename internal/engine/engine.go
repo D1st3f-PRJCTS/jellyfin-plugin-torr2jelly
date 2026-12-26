@@ -35,7 +35,9 @@ var (
 const limiterBurst = 1 << 20
 
 type Engine struct {
+	// cfg is the configuration at start; conf() is the one in effect (PATCH /t2j/config replaces it).
 	cfg   *config.Config
+	cfgp  atomic.Pointer[config.Config]
 	log   *slog.Logger
 	store *store.Store
 	cache *cache.Manager
@@ -53,6 +55,7 @@ type Engine struct {
 	settings  compat.BTSets
 	portSrc   string
 	ns        netState
+	lc        liveConfig
 	linger    time.Duration
 	conns     int
 
@@ -82,6 +85,7 @@ func New(cfg *config.Config, log *slog.Logger, st *store.Store) (*Engine, error)
 		conns:     cfg.ConnsPerTorrent,
 		stop:      make(chan struct{}),
 	}
+	e.cfgp.Store(cfg)
 	var err error
 	e.cache, err = cache.New(cache.Options{
 		Dir:            cfg.CacheDir,
@@ -199,15 +203,10 @@ func New(cfg *config.Config, log *slog.Logger, st *store.Store) (*Engine, error)
 func (e *Engine) Start() {
 	e.wg.Add(1)
 	go e.housekeeping()
-	if e.cfg.PortFile != "" {
-		e.wg.Add(1)
-		go e.watchPortFile()
-	}
-	if e.tunnelMode() {
-		e.wg.Add(1)
-		go e.tunnelLoop()
-	}
-	if e.cfg.SeedResume {
+	e.wg.Add(2)
+	go e.watchPortFile()
+	go e.tunnelLoop()
+	if e.conf().SeedResume {
 		go e.resumeSeeding()
 	}
 }
@@ -242,6 +241,9 @@ func (e *Engine) Close() {
 		e.log.Warn("torrent client did not close in time")
 	}
 	e.cache.Close()
+	// The client closes its uTP socket (and so our PacketConn) in a goroutine of its own; closing
+	// the PacketConn first makes the uTP reader spin on read errors. Give it a moment.
+	time.Sleep(200 * time.Millisecond)
 	e.socks.Close()
 	e.ns.mu.Lock()
 	if e.ns.tun != nil {
@@ -269,6 +271,10 @@ func (e *Engine) awaitStoppedAnnounces(d time.Duration) {
 func (e *Engine) Cache() *cache.Manager { return e.cache }
 
 func (e *Engine) Client() *torrent.Client { return e.cl }
+
+// conf is the configuration in effect. Treat it as read-only: changes go through PatchConfig,
+// which swaps in a new copy.
+func (e *Engine) conf() *config.Config { return e.cfgp.Load() }
 
 func limitOf(bytesPerSec int64) rate.Limit {
 	if bytesPerSec <= 0 {
@@ -323,10 +329,10 @@ func (e *Engine) SetPeerPort(port int, source string) error {
 func (e *Engine) PeerPort() int { return e.socks.Port() }
 
 func (e *Engine) readPortFile() (int, bool) {
-	if e.cfg.PortFile == "" {
+	if e.conf().PortFile == "" {
 		return 0, false
 	}
-	b, err := os.ReadFile(e.cfg.PortFile)
+	b, err := os.ReadFile(e.conf().PortFile)
 	if err != nil || len(b) > 64 {
 		return 0, false
 	}
@@ -337,9 +343,10 @@ func (e *Engine) readPortFile() (int, bool) {
 	return p, true
 }
 
+// watchPortFile follows the port file (when one is configured; it can be set at runtime).
 func (e *Engine) watchPortFile() {
 	defer e.wg.Done()
-	t := time.NewTicker(e.cfg.PortFileInterval)
+	t := time.NewTicker(e.conf().PortFileInterval)
 	defer t.Stop()
 	last, _ := e.readPortFile()
 	for {
@@ -347,6 +354,10 @@ func (e *Engine) watchPortFile() {
 		case <-e.stop:
 			return
 		case <-t.C:
+		}
+		if e.conf().PortFile == "" {
+			last = 0
+			continue
 		}
 		p, ok := e.readPortFile()
 		if !ok || p == last {

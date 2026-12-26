@@ -19,6 +19,8 @@ var Version = "0.1.0-dev"
 type Config struct {
 	// HTTP API address, e.g. ":8090".
 	HTTPAddr string
+	// config.json the configuration was read from, and is written back to on PATCH /t2j/config.
+	ConfigPath string
 	// Directory of the database (bbolt) and other state.
 	DataDir string
 	// Directory of the piece cache. Must not be shared with another program.

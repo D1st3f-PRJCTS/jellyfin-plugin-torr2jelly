@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.12.0.0",
+        "changelog": "A preferred audio language replaces the built-in Ukrainian preference: Settings - Preferred audio language is Not set by default, and then no language is considered anywhere (search, quality profile, the automatic version in a language, notifications); set any language as preferred or required. Language chips show only the preferred language. Release names are read more carefully: a language word in a title is not an audio language, and track names such as 'Dolby Digital' no longer count. A series merge into a placeholder folder replaces the placeholder with the real episode and its watched state. The engine services no longer throw when Jellyfin shuts down.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.12.0.0/Torr2Jelly_1.12.0.0.zip",
+        "checksum": "b55e8fd97148b27637adcf6f133bf8ea",
+        "timestamp": "2026-12-26T15:01:09Z"
+      },
+      {
         "version": "1.11.0.0",
         "changelog": "Out-of-date releases are visible in the admin page: a Library section lists each release the stale check flagged, with the reason in plain words, what the tracker said and the replacement, plus Check now and Start over buttons; the Overview counts flagged releases and old versions waiting for the tracker to confirm; an item's \"Why is it missing\" panel shows the release state to administrators only; the stale-check settings live under Automation and the replacement notification under Notifications. Nothing is turned off while an engine switch is still running on the server.",
         "targetAbi": "10.9.0.0",

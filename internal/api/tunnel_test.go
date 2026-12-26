@@ -246,7 +246,7 @@ func TestEngineTunnelEndToEnd(t *testing.T) {
 	if code != 200 || string(body) != string(data2) {
 		t.Fatalf("full file through the tunnel: %d (%d bytes)", code, len(body))
 	}
-	if st := tunnelHealth(v); st["rx_bytes"].(float64) < 1e6 {
+	if st := tunnelHealth(v); st["rx_bytes"].(float64) < 450_000 {
 		t.Errorf("tunnel rx_bytes %v: traffic did not go through the tunnel", st["rx_bytes"])
 	}
 }

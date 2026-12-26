@@ -227,6 +227,9 @@ func TestEvictionBudgetLRUAndProtection(t *testing.T) {
 	f := mkFixture(t, n*pl, pl)
 	gn := &gone{}
 	m := newMgr(t, t.TempDir(), 80<<20, gn) // evicts used-budget+64MiB = 84 pieces
+	if m.DiskFree() < 100<<20+512<<20 {
+		t.Skipf("needs ~100 MiB written with the 256 MiB write floor to spare; %d MiB free", m.DiskFree()>>20)
+	}
 	_, piece := openT(t, m, f)
 	for i := 0; i < n; i++ {
 		writePiece(t, f, piece(i), i)
@@ -277,6 +280,39 @@ func TestEvictionBudgetLRUAndProtection(t *testing.T) {
 	m.evictIfNeeded()
 	if m.Used() != 0 {
 		t.Fatalf("used %d after releasing protection", m.Used())
+	}
+}
+
+// The small-scale version of the above that fits any disk: with a tiny budget the pass frees
+// everything that is not protected, whatever the order.
+func TestEvictionKeepsProtectedPieces(t *testing.T) {
+	const pl = 1 << 20
+	f := mkFixture(t, 8*pl, pl)
+	gn := &gone{}
+	m := newMgr(t, t.TempDir(), 1, gn)
+	_, piece := openT(t, m, f)
+	for i := 0; i < 8; i++ {
+		writePiece(t, f, piece(i), i)
+	}
+	pr := m.Protect(f.hash)
+	pr.Set([2]int{2, 4}, [2]int{7, 8})
+	m.evictIfNeeded()
+	for i := 0; i < 8; i++ {
+		want := i == 2 || i == 3 || i == 7
+		if got := piece(i).Completion().Complete; got != want {
+			t.Errorf("piece %d complete=%v want %v", i, got, want)
+		}
+	}
+	if m.Used() != 3*pl || m.EvictedPieces() != 5 {
+		t.Errorf("used %d evicted %d", m.Used(), m.EvictedPieces())
+	}
+	if got := gn.pieces(f.hash); len(got) != 5 {
+		t.Errorf("OnPiecesGone %v", got)
+	}
+	// the survivors still read back
+	buf := make([]byte, pl)
+	if _, err := piece(3).ReadAt(buf, 0); err != nil || !bytes.Equal(buf, f.data[3*pl:4*pl]) {
+		t.Error("protected piece unreadable", err)
 	}
 }
 

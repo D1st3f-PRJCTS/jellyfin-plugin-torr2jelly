@@ -71,6 +71,9 @@ func (e *Engine) load(h metainfo.Hash, reason string) (*Active, error) {
 	}
 	e.active[h] = a
 	e.mu.Unlock()
+	// anacrolix turns data download off for good after a failed write; resume it once the disk
+	// has room again instead.
+	t.SetOnWriteChunkError(func(err error) { e.onWriteError(a, err) })
 
 	e.M.TorrentLoads.WithLabelValues(reason).Inc()
 	e.log.Info("torrent loaded", "hash", hash, "title", rec.Title, "reason", reason, "has_info", t.Info() != nil,
@@ -159,6 +162,42 @@ func (e *Engine) persistStats(a *Active) {
 	})
 }
 
+// onWriteError pauses the torrent's downloading after a failed piece write (the disk floor) and
+// asks the cache to make room; housekeeping resumes it.
+func (e *Engine) onWriteError(a *Active, err error) {
+	e.M.WriteErrors.Inc()
+	e.mu.Lock()
+	first := !a.writeBlocked
+	a.writeBlocked = true
+	e.mu.Unlock()
+	a.t.DisallowDataDownload()
+	e.cache.Kick()
+	if first {
+		e.log.Warn("piece write failed, download paused until the disk has room", "hash", a.hashStr, "err", err)
+	}
+}
+
+// resumeWrites turns data download back on for torrents paused by a write error, once writes are
+// accepted again.
+func (e *Engine) resumeWrites() {
+	if e.cache.Critical() {
+		return
+	}
+	e.mu.Lock()
+	var as []*Active
+	for _, a := range e.active {
+		if a.writeBlocked {
+			a.writeBlocked = false
+			as = append(as, a)
+		}
+	}
+	e.mu.Unlock()
+	for _, a := range as {
+		a.t.AllowDataDownload()
+		e.log.Info("download resumed: the disk has room again", "hash", a.hashStr)
+	}
+}
+
 // readerOpened and readerClosed track the streams of a torrent.
 func (e *Engine) readerOpened(a *Active) {
 	e.mu.Lock()
@@ -213,6 +252,7 @@ func (e *Engine) housekeeping() {
 			e.mu.Unlock()
 		case <-tick.C:
 			e.sample()
+			e.resumeWrites()
 			e.reap()
 		}
 	}

@@ -334,6 +334,9 @@ func (m *Manager) critical() bool {
 	return m.diskFree.Load()-m.writtenSinceStat.Load() < floor
 }
 
+// Critical says whether piece writes are refused right now.
+func (m *Manager) Critical() bool { return m.critical() }
+
 func (m *Manager) afterWrite(n int64) {
 	if m.writtenSinceStat.Add(n) > 256<<20 || m.used.Load() > m.budget.Load() {
 		m.Kick()

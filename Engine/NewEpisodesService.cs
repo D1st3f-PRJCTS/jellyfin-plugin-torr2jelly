@@ -76,6 +76,7 @@ public sealed class NewEpisodesService
     private readonly WatchedStateGuard? _guard;
     private readonly Notifier? _notifier;
     private readonly UkrUpgradeService? _ukr;
+    private readonly TorrentGrabMemory? _grabs;
     private readonly TmdbClient _tmdb;
     private readonly StrmEngine _engine;
     private readonly TorrentSearchService _search;
@@ -109,11 +110,13 @@ public sealed class NewEpisodesService
         ILogger<NewEpisodesService> logger,
         WatchedStateGuard? guard = null,
         Notifier? notifier = null,
-        UkrUpgradeService? ukr = null)
+        UkrUpgradeService? ukr = null,
+        TorrentGrabMemory? grabs = null)
     {
         _guard = guard;
         _notifier = notifier;
         _ukr = ukr;
+        _grabs = grabs;
         _tmdb = tmdb;
         _engine = engine;
         _search = search;
@@ -475,15 +478,18 @@ public sealed class NewEpisodesService
             }
 
             // The right series and season: now the quality profile (Ukrainian audio, resolution, size per episode).
+            // The tracker's updated copy of the release the season comes from is the release the user already has: it
+            // keeps replacing it in place whatever the profile says, which only ranks it.
             var verdict = profile.Evaluate(release, episode: true);
-            if (!verdict.Accepted)
+            if (!verdict.Accepted && !same)
             {
                 recorder.Reject(release, verdict.Rejection!, verdict.Detail);
                 continue;
             }
 
-            recorder.Accept(release, verdict.Score);
-            candidates.Add(new Candidate(release, same, verdict.Score));
+            var score = verdict.Accepted ? verdict.Score : profile.Score(release, release.Labels!);
+            recorder.Accept(release, score);
+            candidates.Add(new Candidate(release, same, score));
         }
 
         // Releases the search dropped as not freeleech: said as such when they would have been candidates.
@@ -521,6 +527,46 @@ public sealed class NewEpisodesService
         {
             ct.ThrowIfCancellationRequested();
             var release = candidate.Release;
+
+            // A .torrent downloaded before (same link, same size) is judged on what it showed then: a download is a grab.
+            if (_grabs?.Recall(release) is { } known)
+            {
+                if (Held(known.Hash))
+                {
+                    recorder.Reject(release, "already_held");
+                    continue;
+                }
+
+                if (known.Rejection != null)
+                {
+                    recorder.Reject(release, known.Rejection, "перевірено раніше");
+                    continue;
+                }
+
+                if (known.ExternalUkrainianFile != null && profile.RequiresUkrainian && !candidate.SameRelease)
+                {
+                    recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(known.ExternalUkrainianFile));
+                    continue;
+                }
+
+                if (known.HasEpisodes)
+                {
+                    var knownGain = known.EpisodeSet().Where(wanted.Contains).ToList();
+                    if (knownGain.Count == 0)
+                    {
+                        sawNothingNew = true;
+                        recorder.Reject(release, "no_wanted_episodes", "перевірено раніше");
+                        continue;
+                    }
+
+                    if (!candidate.SameRelease && profile.CheckSize(known.EpisodeBytes(knownGain), episode: true) is { } knownSize)
+                    {
+                        recorder.Reject(release, knownSize.Rejection!, knownSize.Detail);
+                        continue;
+                    }
+                }
+            }
+
             byte[]? bytes;
             try
             {
@@ -552,13 +598,23 @@ public sealed class NewEpisodesService
 
             if (!string.IsNullOrWhiteSpace(release.InfoHash) && !TorrentHash.Equal(metadata.Hash, release.InfoHash))
             {
+                _grabs?.Remember(release, metadata, "hash_mismatch");
                 recorder.Reject(release, "hash_mismatch");
                 continue;
             }
 
+            // Ukrainian audio only as a separate file: a .strm plays the video alone, so it does not count as Ukrainian.
+            var externalUkr = ExternalAudio.UkrainianTrackFile(metadata);
+            _grabs?.Remember(release, metadata, null, episodes: true);
             if (Held(metadata.Hash))
             {
                 recorder.Reject(release, "already_held");
+                continue;
+            }
+
+            if (externalUkr != null && profile.RequiresUkrainian && !candidate.SameRelease)
+            {
+                recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(externalUkr));
                 continue;
             }
 
@@ -571,8 +627,8 @@ public sealed class NewEpisodesService
                 continue;
             }
 
-            // The name rarely says how big one episode is: the files do.
-            if (profile.CheckSize(EpisodeBytes(metadata, gain), episode: true) is { } sizeVerdict)
+            // The name rarely says how big one episode is: the files do (not for the release the season comes from).
+            if (!candidate.SameRelease && profile.CheckSize(EpisodeBytes(metadata, gain), episode: true) is { } sizeVerdict)
             {
                 recorder.Reject(release, sizeVerdict.Rejection!, sizeVerdict.Detail);
                 continue;

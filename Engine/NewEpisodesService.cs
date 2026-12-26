@@ -146,7 +146,12 @@ public sealed class NewEpisodesService
 
     private sealed record SeriesRef(Guid ItemId, string Name, string? OriginalTitle, int? Year, string Dir, string? Imdb, int? Tvdb, int? Tmdb);
 
-    private sealed record Candidate(TorrentSearchResult Release, bool SameRelease, double Score);
+    /// <param name="SeasonMap">For a season released as a title of its own (see <see cref="SeasonTitle"/>): its files' season one is the season searched.</param>
+    private sealed record Candidate(TorrentSearchResult Release, bool SameRelease, double Score, IReadOnlyDictionary<int, int>? SeasonMap = null);
+
+    // The English season names of a series (TMDb), for a configured language in which a season is only "Сезон 2".
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, (DateTime At, IReadOnlyDictionary<int, string> Names)> _englishSeasonNames = new();
+    private static readonly TimeSpan SeasonNamesFor = TimeSpan.FromHours(24);
 
     // ------------------------------------------------------------------------------------------------------------
     // Public surface
@@ -374,6 +379,10 @@ public sealed class NewEpisodesService
             state.LastAdded = added;
             state.LastAddedUtc = Clock();
             state.Message = outcome.Replaced > 0 ? $"додано {added}; роздачу сезону оновлено" : $"додано {added}";
+            if (outcome.SeasonTitle is { } titled)
+            {
+                state.Message += $" (реліз під назвою сезону «{titled.Names[0]}»: S01 → S{titled.Season:D2})";
+            }
             state.Missing = missing.Select(Tag).ToList();
             state.MissingSinceUtc = state.Missing.Count > 0 ? Clock() : null;
             state.NextCheckUtc = Clock() + (state.Missing.Count > 0 ? RetryMissing : Interval(config));
@@ -395,6 +404,9 @@ public sealed class NewEpisodesService
     {
         public HashSet<(int Season, int Episode)> Added { get; } = new();
         public int Replaced { get; set; }
+
+        /// <summary>The season was taken from a release under its own title (renumbered).</summary>
+        public SeasonTitle? SeasonTitle { get; set; }
         public string? ReleaseTitle { get; set; }
         public TorrentSearchResult? Picked { get; set; }
         public string Reason { get; set; } = "на трекерах ще немає роздачі з цими серіями";
@@ -421,6 +433,21 @@ public sealed class NewEpisodesService
         var titles = new[] { item.OriginalTitle, airing.OriginalName, item.Name, airing.Name }
             .Where(t => !string.IsNullOrWhiteSpace(t)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var results = await _search.SearchForItemAsync(ids, titles!, item.Year ?? airing.FirstAirYear, true, ct);
+
+        // A season the trackers release as a title of its own ("Show: Other Worlds (2021) S01"): searched by that title
+        // too, and taken renumbered when the release proves to be it (see SeasonTitle).
+        var seasonTitle = await SeasonTitleAsync(item, airing, season, ct);
+        if (seasonTitle != null)
+        {
+            var queries = new List<string?>();
+            foreach (var series in new[] { item.OriginalTitle, airing.OriginalName, item.Name, airing.Name }.Where(t => !string.IsNullOrWhiteSpace(t)))
+            {
+                queries.AddRange(seasonTitle.Names.Select(name => series + " " + name));
+            }
+
+            var extra = await _search.SearchForItemAsync(new MediaSearchIds(true, null, null), queries.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), seasonTitle.Year, true, ct);
+            results = TorrentSearchService.MergeDistinct(results, extra);
+        }
 
         // The releases the season's episodes come from now, by name: a release with the same name and other counters
         // is the tracker's updated copy of it.
@@ -504,9 +531,82 @@ public sealed class NewEpisodesService
             return null;
         }
 
+        // A release of the season under its own title: null and true when it is a candidate, a code when it is that
+        // release but may not be taken, false when it is not such a release at all (the usual rules apply).
+        bool ScreenSeasonTitled(TorrentSearchResult release, out string? rejection, out string? detail, out bool same)
+        {
+            rejection = null;
+            detail = null;
+            same = false;
+            if (seasonTitle == null)
+            {
+                return false;
+            }
+
+            if (!seasonTitle.Matches(release, airing.TmdbId, item.Tvdb, out detail))
+            {
+                if (detail == null)
+                {
+                    return false; // not the season's title at all
+                }
+
+                rejection = "season_numbering";
+                return true;
+            }
+
+            if (!Uri.TryCreate(release.DownloadUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            {
+                rejection = "no_torrent_file";
+                return true;
+            }
+
+            var tag = SeasonTag.Parse(release.Title);
+            if (tag.LastEpisode is { } last && last <= haveLast)
+            {
+                detail = $"до E{last:D2}, а є до E{haveLast:D2}";
+                rejection = "nothing_new";
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(release.InfoHash) && Held(release.InfoHash))
+            {
+                rejection = "already_held";
+                return true;
+            }
+
+            same = ownerKeys.Contains(SeasonTag.ReleaseKey(release.Title));
+            if (!same && owners.Count > 0 && !config.AutoEpisodesAllowOtherRelease)
+            {
+                rejection = "other_release";
+            }
+
+            return true;
+        }
+
         var candidates = new List<Candidate>();
         foreach (var release in results)
         {
+            if (ScreenSeasonTitled(release, out var titledRejection, out var titledDetail, out var titledSame))
+            {
+                if (titledRejection != null)
+                {
+                    recorder.Reject(release, titledRejection, titledDetail);
+                    continue;
+                }
+
+                var titledVerdict = profile.Evaluate(release, episode: true);
+                if (!titledVerdict.Accepted && !titledSame)
+                {
+                    recorder.Reject(release, titledVerdict.Rejection!, titledVerdict.Detail);
+                    continue;
+                }
+
+                var titledScore = titledVerdict.Accepted ? titledVerdict.Score : profile.Score(release, release.Labels!);
+                recorder.Accept(release, titledScore);
+                candidates.Add(new Candidate(release, titledSame, titledScore, seasonTitle!.SeasonMap));
+                continue;
+            }
+
             var rejection = Screen(release, out var detail, out var same);
             if (rejection != null)
             {
@@ -534,7 +634,13 @@ public sealed class NewEpisodesService
         {
             if (recorder.Find(release) == null)
             {
-                var rejection = Screen(release, out var detail, out _);
+                string? rejection;
+                string? detail;
+                if (!ScreenSeasonTitled(release, out rejection, out detail, out _))
+                {
+                    rejection = Screen(release, out detail, out _);
+                }
+
                 recorder.Reject(release, rejection ?? "not_freeleech", rejection == null ? null : detail);
             }
         }
@@ -589,7 +695,8 @@ public sealed class NewEpisodesService
 
                 if (known.HasEpisodes)
                 {
-                    var knownGain = known.EpisodeSet().Where(wanted.Contains).ToList();
+                    // The memory keeps the files' own numbers; a renumbered season counts in the series' numbers.
+                    var knownGain = known.EpisodeSet().Where(e => wanted.Contains(Map(candidate.SeasonMap, e))).ToList();
                     if (knownGain.Count == 0)
                     {
                         sawNothingNew = true;
@@ -664,7 +771,14 @@ public sealed class NewEpisodesService
                 continue;
             }
 
-            var inside = EpisodesInside(metadata);
+            // A season under its own title: its files must be season one only and fit the season TMDb describes.
+            if (candidate.SeasonMap != null && seasonTitle?.CheckFiles(VideoPaths(metadata)) is { } numbering)
+            {
+                recorder.Reject(release, "season_numbering", numbering);
+                continue;
+            }
+
+            var inside = EpisodesInside(metadata, candidate.SeasonMap);
             var gain = inside.Where(wanted.Contains).ToHashSet();
             if (gain.Count == 0)
             {
@@ -674,7 +788,7 @@ public sealed class NewEpisodesService
             }
 
             // The name rarely says how big one episode is: the files do (not for the release the season comes from).
-            if (!candidate.SameRelease && profile.CheckSize(EpisodeBytes(metadata, gain), episode: true) is { } sizeVerdict)
+            if (!candidate.SameRelease && profile.CheckSize(EpisodeBytes(metadata, gain, candidate.SeasonMap), episode: true) is { } sizeVerdict)
             {
                 recorder.Reject(release, sizeVerdict.Rejection!, sizeVerdict.Detail);
                 continue;
@@ -712,11 +826,11 @@ public sealed class NewEpisodesService
             }
             else if (superseded.Count > 0)
             {
-                added = await _engine.ReplaceSeriesTorrentsAsync(item.Dir, torrent, superseded, ct, StrmEngine.AddedByAutoEpisodes);
+                added = await _engine.ReplaceSeriesTorrentsAsync(item.Dir, torrent, superseded, ct, StrmEngine.AddedByAutoEpisodes, seasonMap: candidate.SeasonMap);
             }
             else
             {
-                added = await _engine.AddTorrentToSeriesAsync(item.Dir, torrent, ct, StrmEngine.AddedByAutoEpisodes);
+                added = await _engine.AddTorrentToSeriesAsync(item.Dir, torrent, ct, StrmEngine.AddedByAutoEpisodes, seasonMap: candidate.SeasonMap);
             }
 
             if (!added.Success || added.Pending)
@@ -734,7 +848,8 @@ public sealed class NewEpisodesService
 
                 outcome.Transient = true;
                 outcome.Reason = added.Pending ? "TorrServer ще не прочитав список файлів торента" : "не вдалося записати серії, див. журнал Jellyfin";
-                recorder.Reject(release, added.Pending ? "metadata_pending" : "write_failed");
+                recorder.Reject(release, added.Pending ? "metadata_pending" : added.Failure == SeriesTorrentFailure.InvalidSeasonMap ? "season_numbering" : "write_failed",
+                    added.Failure == SeriesTorrentFailure.InvalidSeasonMap ? added.Message : null);
                 continue;
             }
 
@@ -763,6 +878,7 @@ public sealed class NewEpisodesService
 
             recorder.Pick(release);
             outcome.Picked = release;
+            outcome.SeasonTitle = candidate.SeasonMap != null ? seasonTitle : null;
             outcome.Replaced = superseded.Count;
             outcome.ReleaseTitle = release.Title;
             outcome.Transient = false;
@@ -821,21 +937,21 @@ public sealed class NewEpisodesService
         return null;
     }
 
-    /// <summary>The size of one of the <paramref name="episodes"/> in the torrent: its video files, on average.</summary>
-    internal static long? EpisodeBytes(TorrentMetadata metadata, IReadOnlySet<(int Season, int Episode)> episodes)
+    /// <summary>
+    /// The size of one of the <paramref name="episodes"/> (in the series' numbers, <paramref name="seasonMap"/> applied)
+    /// in the torrent: its video files, on average.
+    /// </summary>
+    internal static long? EpisodeBytes(TorrentMetadata metadata, IReadOnlySet<(int Season, int Episode)> episodes, IReadOnlyDictionary<int, int>? seasonMap = null)
     {
-        var videos = metadata.Files.Where(f => EpisodeMatcher.IsVideoFile(f.Path)).OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
-        var infos = videos.Select(f => EpisodeMatcher.ParseEpisodeInfo(f.Path, 0)).ToList();
-        EpisodeMatcher.AssignFallbackEpisodeNumbers(infos);
+        var lengths = metadata.Files.Where(f => EpisodeMatcher.IsVideoFile(f.Path)).GroupBy(f => f.Path, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().Length, StringComparer.Ordinal);
         var sizes = new List<long>();
-        for (var i = 0; i < videos.Count; i++)
+        foreach (var file in LayoutPlanner.EpisodesOf(lengths.Keys, seasonMap))
         {
-            var info = infos[i];
-            var last = info.EndEpisodeNumber is { } end && end > info.EpisodeNumber ? end : info.EpisodeNumber;
-            var count = last - info.EpisodeNumber + 1;
-            if (Enumerable.Range(info.EpisodeNumber, count).Any(e => episodes.Contains((info.SeasonNumber, e))))
+            var count = file.LastEpisode - file.Episode + 1;
+            if (Enumerable.Range(file.Episode, count).Any(e => episodes.Contains((file.Season, e))))
             {
-                sizes.Add(videos[i].Length / Math.Max(1, count));
+                sizes.Add(lengths[file.Path] / Math.Max(1, count));
             }
         }
 
@@ -862,23 +978,65 @@ public sealed class NewEpisodesService
         return set;
     }
 
-    /// <summary>The episodes a torrent holds, numbered the way a sync would name them.</summary>
-    internal static HashSet<(int Season, int Episode)> EpisodesInside(TorrentMetadata metadata)
+    /// <summary>
+    /// The episodes a torrent holds, numbered exactly as the library names them (<see cref="LayoutPlanner.EpisodesOf"/>),
+    /// with <paramref name="seasonMap"/> applied.
+    /// </summary>
+    internal static HashSet<(int Season, int Episode)> EpisodesInside(TorrentMetadata metadata, IReadOnlyDictionary<int, int>? seasonMap = null)
     {
-        var videos = metadata.Files.Where(f => EpisodeMatcher.IsVideoFile(f.Path)).OrderBy(f => f.Path, NaturalOrder.Instance).ToList();
-        var infos = videos.Select(f => EpisodeMatcher.ParseEpisodeInfo(f.Path, 0)).ToList();
-        EpisodeMatcher.AssignFallbackEpisodeNumbers(infos);
         var set = new HashSet<(int, int)>();
-        foreach (var info in infos)
+        foreach (var file in LayoutPlanner.EpisodesOf(VideoPaths(metadata), seasonMap))
         {
-            var last = info.EndEpisodeNumber is { } end && end > info.EpisodeNumber ? end : info.EpisodeNumber;
-            for (var episode = info.EpisodeNumber; episode <= last; episode++)
+            for (var episode = file.Episode; episode <= file.LastEpisode; episode++)
             {
-                set.Add((info.SeasonNumber, episode));
+                set.Add((file.Season, episode));
             }
         }
 
         return set;
+    }
+
+    /// <summary>The paths of a torrent's video files.</summary>
+    internal static List<string> VideoPaths(TorrentMetadata metadata) =>
+        metadata.Files.Where(f => EpisodeMatcher.IsVideoFile(f.Path)).Select(f => f.Path).ToList();
+
+    /// <summary>An episode in the files' own numbers, in the series' numbers.</summary>
+    private static (int Season, int Episode) Map(IReadOnlyDictionary<int, int>? seasonMap, (int Season, int Episode) episode) =>
+        (LayoutPlanner.MapSeason(seasonMap, episode.Season), episode.Episode);
+
+    /// <summary>
+    /// The season of a series as a title of its own (see <see cref="SeasonTitle"/>), or null. The season's name comes
+    /// from TMDb in the configured language and, when that is not English, in English too (a season without a
+    /// translation is only "Сезон 2" there); a failed English lookup only leaves the configured one.
+    /// </summary>
+    private async Task<SeasonTitle?> SeasonTitleAsync(SeriesRef item, TmdbSeriesState airing, int season, CancellationToken ct)
+    {
+        if (season < 2 || !airing.Seasons.TryGetValue(season, out var info) || info.Year is not > 0)
+        {
+            return null;
+        }
+
+        var names = new List<string?> { info.Name };
+        if (!TmdbClient.ConfiguredLanguage().StartsWith("en", StringComparison.OrdinalIgnoreCase))
+        {
+            var now = Clock();
+            if (!_englishSeasonNames.TryGetValue(airing.TmdbId, out var cached) || now - cached.At >= SeasonNamesFor)
+            {
+                try
+                {
+                    cached = (now, await _tmdb.GetSeasonNamesAsync(airing.TmdbId, "en-US", ct));
+                    _englishSeasonNames[airing.TmdbId] = cached;
+                }
+                catch (TmdbException)
+                {
+                    cached = (now, new Dictionary<int, string>());
+                }
+            }
+
+            names.Add(cached.Names.TryGetValue(season, out var english) ? english : null);
+        }
+
+        return SeasonTitle.For(season, info, names, new[] { item.OriginalTitle, airing.OriginalName, item.Name, airing.Name });
     }
 
     private async Task RemoveIfUnreferencedAsync(string hash, CancellationToken ct)

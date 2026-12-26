@@ -17,6 +17,9 @@ public sealed record TmdbSeriesState(
     int LastEpisode,
     IReadOnlyDictionary<int, int> SeasonEpisodeCounts)
 {
+    /// <summary>The regular seasons' names (in the configured language), first air years and lengths.</summary>
+    public IReadOnlyDictionary<int, TmdbSeasonInfo> Seasons { get; init; } = new Dictionary<int, TmdbSeasonInfo>();
+
     /// <summary>Episodes of <paramref name="season"/> that have aired: the whole season for earlier ones.</summary>
     public int Aired(int season)
     {
@@ -34,8 +37,31 @@ public sealed record TmdbSeriesState(
     }
 }
 
+/// <summary>One season as TMDb lists it under the series: its name, the year it first aired, its length.</summary>
+public sealed record TmdbSeasonInfo(string? Name, int? Year, int EpisodeCount);
+
 public partial class TmdbClient
 {
+    /// <summary>The names of a series' regular seasons in <paramref name="language"/> (<c>/tv/{id}</c>).</summary>
+    public async Task<IReadOnlyDictionary<int, string>> GetSeasonNamesAsync(int tmdbId, string language, CancellationToken ct = default)
+    {
+        var key = GetKey();
+        var path = "/tv/" + tmdbId.ToString(CultureInfo.InvariantCulture);
+        using var doc = await GetJsonAsync(key, path, new[] { ("language", language) }, ct);
+        var names = new Dictionary<int, string>();
+        foreach (var season in JsonArray(doc.RootElement, "seasons"))
+        {
+            var number = Int(season, "season_number");
+            var name = GetString(season, "name");
+            if (number > 0 && !string.IsNullOrWhiteSpace(name))
+            {
+                names[number] = name.Trim();
+            }
+        }
+
+        return names;
+    }
+
     /// <summary>How far a series has aired (<c>/tv/{id}</c>). Throws <see cref="TmdbException"/> like every lookup.</summary>
     public async Task<TmdbSeriesState> GetSeriesStateAsync(int tmdbId, CancellationToken ct = default)
     {
@@ -53,12 +79,16 @@ public partial class TmdbClient
         }
 
         var counts = new Dictionary<int, int>();
+        var seasons = new Dictionary<int, TmdbSeasonInfo>();
         foreach (var season in JsonArray(root, "seasons"))
         {
             var number = Int(season, "season_number");
             if (number > 0)
             {
                 counts[number] = Int(season, "episode_count");
+                var aired = GetString(season, "air_date");
+                int? airYear = aired != null && aired.Length >= 4 && int.TryParse(aired.AsSpan(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out var y) ? y : null;
+                seasons[number] = new TmdbSeasonInfo(GetString(season, "name"), airYear, counts[number]);
             }
         }
 
@@ -71,7 +101,7 @@ public partial class TmdbClient
 
         var status = GetString(root, "status") ?? string.Empty;
         var ended = status.Equals("Ended", StringComparison.OrdinalIgnoreCase) || status.Equals("Canceled", StringComparison.OrdinalIgnoreCase);
-        return new TmdbSeriesState(tmdbId, GetString(root, "name"), GetString(root, "original_name"), year, ended, lastSeason, lastEpisode, counts);
+        return new TmdbSeriesState(tmdbId, GetString(root, "name"), GetString(root, "original_name"), year, ended, lastSeason, lastEpisode, counts) { Seasons = seasons };
     }
 
     /// <summary>The TMDb id of the movie an IMDb id names (<c>/find</c>), or null.</summary>

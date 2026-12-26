@@ -225,18 +225,16 @@ public sealed class TorrentGrabMemory
     /// <summary>The episodes in a torrent's video files, numbered the way a sync names them, with the size of one.</summary>
     internal static Dictionary<string, long> EpisodeSizes(TorrentMetadata metadata)
     {
+        // The files' own numbers (no season map), read exactly as the library reads them.
         var map = new Dictionary<string, long>(StringComparer.Ordinal);
-        var videos = metadata.Files.Where(f => EpisodeMatcher.IsVideoFile(f.Path)).OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
-        var infos = videos.Select(f => EpisodeMatcher.ParseEpisodeInfo(f.Path, 0)).ToList();
-        EpisodeMatcher.AssignFallbackEpisodeNumbers(infos);
-        for (var i = 0; i < videos.Count; i++)
+        var lengths = metadata.Files.Where(f => EpisodeMatcher.IsVideoFile(f.Path)).GroupBy(f => f.Path, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().Length, StringComparer.Ordinal);
+        foreach (var file in LayoutPlanner.EpisodesOf(lengths.Keys))
         {
-            var info = infos[i];
-            var last = info.EndEpisodeNumber is { } end && end > info.EpisodeNumber ? end : info.EpisodeNumber;
-            var count = last - info.EpisodeNumber + 1;
-            for (var episode = info.EpisodeNumber; episode <= last; episode++)
+            var count = file.LastEpisode - file.Episode + 1;
+            for (var episode = file.Episode; episode <= file.LastEpisode; episode++)
             {
-                map[Tag((info.SeasonNumber, episode))] = videos[i].Length / Math.Max(1, count);
+                map[Tag((file.Season, episode))] = lengths[file.Path] / Math.Max(1, count);
             }
         }
 

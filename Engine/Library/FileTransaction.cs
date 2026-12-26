@@ -79,6 +79,23 @@ internal sealed class FileTransaction : IDisposable
     /// </summary>
     public IReadOnlyDictionary<string, string?> FinalState => _finalState;
 
+    /// <summary>
+    /// Called with a folder just before the first change in it is made (its parent folder for a file, the folder itself
+    /// for a folder made or removed). The engine tells Jellyfin's library monitor to look away from it, as Jellyfin's own
+    /// metadata savers do around their writes, so that the monitor does not refresh (or rebase to a library root) on
+    /// changes the plugin reports itself. Exceptions are swallowed.
+    /// </summary>
+    public Action<string>? BeforeChange { get; set; }
+
+    /// <summary>
+    /// Called once, when the transaction is finished (committed or taken back), with every folder
+    /// <see cref="BeforeChange"/> was called for. Exceptions are swallowed.
+    /// </summary>
+    public Action<IReadOnlyCollection<string>>? Finished { get; set; }
+
+    private readonly HashSet<string> _touchedDirs = new(RootPolicy.PathComparer);
+    private bool _finishedRaised;
+
     /// <summary>The folders this transaction made (from its journal; their parents are not listed).</summary>
     public IReadOnlyCollection<string> CreatedDirectories => DirectoriesBy("mkdir");
 
@@ -288,6 +305,53 @@ internal sealed class FileTransaction : IDisposable
         }
 
         CloseAndDeleteJournal();
+        RaiseFinished();
+    }
+
+    private void RaiseFinished()
+    {
+        if (_finishedRaised)
+        {
+            return;
+        }
+
+        _finishedRaised = true;
+        if (_touchedDirs.Count == 0 || Finished == null)
+        {
+            return;
+        }
+
+        try
+        {
+            Finished(_touchedDirs.ToList());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "A transaction-finished handler failed");
+        }
+    }
+
+    private void NoteBeforeChange(JournalOp op)
+    {
+        if (op.Op is not ("create" or "overwrite" or "delete" or "mkdir" or "rmdir"))
+        {
+            return;
+        }
+
+        var dir = op.Op is "mkdir" or "rmdir" ? op.Path : Path.GetDirectoryName(op.Path);
+        if (string.IsNullOrEmpty(dir) || !_touchedDirs.Add(dir) || BeforeChange == null)
+        {
+            return;
+        }
+
+        try
+        {
+            BeforeChange(dir);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "A before-change handler failed for {Dir}", dir);
+        }
     }
 
     /// <summary>
@@ -295,6 +359,18 @@ internal sealed class FileTransaction : IDisposable
     /// taken back: the journal is then kept as ".pending" for the engine to retry before its next operation.
     /// </summary>
     public bool Rollback()
+    {
+        try
+        {
+            return RollbackCore();
+        }
+        finally
+        {
+            RaiseFinished();
+        }
+    }
+
+    private bool RollbackCore()
     {
         if (_done)
         {
@@ -730,6 +806,7 @@ internal sealed class FileTransaction : IDisposable
         op.T = DateTime.UtcNow.Ticks;
         WriteLine(op);
         _ops.Add(op);
+        NoteBeforeChange(op);
     }
 
     private void WriteLine(JournalOp op)

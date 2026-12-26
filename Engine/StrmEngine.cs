@@ -191,7 +191,7 @@ public sealed class LibraryIdSnapshot
     }
 }
 
-public partial class StrmEngine
+public partial class StrmEngine : IDisposable
 {
     /// <summary><see cref="StrmSyncResult.ErrorMessage"/> used when a torrent's file list is not available yet.</summary>
     public const string MetadataNotReadyMessage = "metadata not ready";
@@ -545,7 +545,22 @@ public partial class StrmEngine
     /// <summary>A copy of every library manifest entry (hash → entry).</summary>
     public IReadOnlyDictionary<string, ManifestEntry> GetManifestEntries() => _manifest.Snapshot();
 
-    private FileTransaction BeginTransaction(string label) => new(_journalDir, _logger, label, IsPathAvailable);
+    /// <summary>Asks Jellyfin for the refreshes still waiting in the notifier (the plugin is stopping).</summary>
+    public void Dispose()
+    {
+        _notifier.Dispose();
+        GC.SuppressFinalize(this);
+    }
+
+    private FileTransaction BeginTransaction(string label) => new(_journalDir, _logger, label, IsPathAvailable)
+    {
+        // Jellyfin's library monitor looks away from the folders a transaction changes (as around Jellyfin's own NFO
+        // saves) and comes back 45 seconds after the transaction finished; the plugin reports the changes itself
+        // (LibraryChangeNotifier). Otherwise a library with real-time monitoring refreshes them again, and rebases to the
+        // library root when two sibling folders change within its delay.
+        BeforeChange = dir => _notifier.LookAway(dir),
+        Finished = dirs => _notifier.LookBack(dirs)
+    };
 
     // Notices for the status page (renumbered torrents, journals set aside), newest last, bounded.
     private readonly List<string> _notices = new();

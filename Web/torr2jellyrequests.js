@@ -13,7 +13,7 @@ window._t2jCreateRequests = function (host) {
     var configCache = null;      // { user, at, promise }
     var searchSeq = 0, searchAbort = null, searchQuery = '', searchStates = {};
     var homeSection = null, homeCache = null, homeLoading = false, homeShowAll = false;
-    var why = { itemId: null, at: 0, data: null, loading: false, seq: 0, panel: null, polling: 0, takeStates: {}, showAll: false, version: 0 };
+    var why = { itemId: null, at: 0, data: null, stale: [], loading: false, seq: 0, panel: null, polling: 0, stalePolling: 0, takeStates: {}, showAll: false, version: 0 };
 
     function t(uk, en) { return host.lang() === 'uk' ? uk : en; }
     function icon(name, cls) { return host.icon(name, cls); }
@@ -59,6 +59,7 @@ window._t2jCreateRequests = function (host) {
         .t2j-why > .sectionTitle { margin: 0 0 .4em; }
         .t2j-why-lines { display: flex; flex-direction: column; gap: .25em; }
         .t2j-why-lines .fieldDescription { margin: 0; padding: 0; white-space: normal; overflow-wrap: anywhere; }
+        .t2j-why-stale { margin-top: .6em; }
         .t2j-why-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; margin: .7em 0 .3em; }
         .t2j-why-actions .emby-button { margin: 0; }
         .t2j-why-actions .t2j-btn-icon { margin-inline-end: .4em; }
@@ -155,7 +156,12 @@ window._t2jCreateRequests = function (host) {
             intake_superseded: t('перебито іншим додаванням', 'superseded by another add'),
             recovery_pending: t('чекає відновлення', 'recovery pending'),
             ukr_external_only: t('UKR лише окремим аудіофайлом', 'UKR only as a separate audio file'),
-            ukr_not_delivered: t('ця роздача вже не дала UKR', 'this release did not deliver UKR before')
+            ukr_not_delivered: t('ця роздача вже не дала UKR', 'this release did not deliver UKR before'),
+            stale_release: t('той самий мертвий торент', 'the dead torrent itself'),
+            same_torrent: t('знову той самий торент', 'the same torrent again'),
+            missing_episodes: t('бракує серій старого', 'lacks episodes of the old one'),
+            season_numbering: t('інша нумерація', 'numbered differently'),
+            playing: t('чекає: старе зараз дивляться', 'waits: the old one is playing')
         };
         return map[code] || code || '';
     }
@@ -539,19 +545,37 @@ window._t2jCreateRequests = function (host) {
         if (!page || !itemId) { removeWhy(); return; }
         if (why.itemId !== itemId) {
             removeWhy();
-            why = { itemId: itemId, at: 0, data: null, loading: false, seq: why.seq + 1, panel: null, polling: 0, takeStates: {}, showAll: false, version: 0 };
+            why = { itemId: itemId, at: 0, data: null, stale: [], loading: false, seq: why.seq + 1, panel: null, polling: 0, stalePolling: 0, takeStates: {}, showAll: false, version: 0 };
         }
         if (!why.loading && Date.now() - why.at > 60000) loadWhy(itemId);
-        else if (why.data) renderWhy(page);
+        else if (why.data || why.stale.length) renderWhy(page);
+    }
+
+    // Out-of-date releases of this movie or series (administrators only: the route needs elevation). Only the ones
+    // with something to say: the server leaves out the current ones; a check failure is not shown.
+    async function loadStale(itemId) {
+        if (!host.isAdmin) return { items: [], running: false };
+        // Whether the user is an administrator may still be resolving right after sign-in: wait for it briefly.
+        for (var i = 0; i < 10 && host.isAdmin() === null; i++) await new Promise(function (r) { setTimeout(r, 300); });
+        if (host.isAdmin() !== true) return { items: [], running: false };
+        try {
+            var data = await api('Stale?itemId=' + encodeURIComponent(itemId));
+            var items = (data && Array.isArray(data.Items) ? data.Items : []).filter(function (x) { return x.State && x.State !== 'ok' && x.State !== 'error'; });
+            return { items: items, running: !!(data && data.Running) };
+        } catch (e) { return { items: [], running: false }; }
     }
 
     async function loadWhy(itemId) {
         var mySeq = why.seq;
         why.loading = true;
         try {
-            var data = await api('Items/' + encodeURIComponent(itemId) + '/Availability');
+            var results = await Promise.all([
+                api('Items/' + encodeURIComponent(itemId) + '/Availability').catch(function () { return null; }),
+                loadStale(itemId)
+            ]);
             if (mySeq !== why.seq || stopped) return;
-            why.data = data;
+            why.data = results[0];
+            why.stale = results[1].items;
             why.version++;
         } catch (error) {
             if (mySeq !== why.seq) return;
@@ -580,17 +604,25 @@ window._t2jCreateRequests = function (host) {
 
     function renderWhy(page) {
         var data = why.data;
-        if (!data) { removeWhy(); return; }
+        var stale = why.stale || [];
+        if (!data && !stale.length) { removeWhy(); return; }
         if (!why.panel || !document.body.contains(why.panel)) {
             why.panel = document.createElement('div');
             why.panel.className = 'verticalSection detailVerticalSection t2j-why';
             why.panel.setAttribute('role', 'region');
         }
         if (!placeWhy(page)) return;
-        why.panel.setAttribute('aria-label', t('Чому немає', 'Why it is not here'));
+        // Only an out-of-date release to tell about (the item itself plays): the panel is about the release.
+        var heading = data ? t('Чому немає', 'Why it is not here') : t('Стан роздачі', 'Release status');
+        why.panel.setAttribute('aria-label', heading);
         // Drawn again only after something changed: the page watcher calls this several times per view.
         if (why.panel._t2jVersion === why.version && why.panel.firstChild) return;
         why.panel._t2jVersion = why.version;
+        if (!data) {
+            why.panel.innerHTML = '<h2 class="sectionTitle">' + esc(heading) + '</h2>' + staleHtml(stale, false);
+            bindWhy(page, null);
+            return;
+        }
 
         var w = data.Watch || null;
         var lines = [];
@@ -636,9 +668,115 @@ window._t2jCreateRequests = function (host) {
         }
         if (actions) html += '<div class="t2j-why-actions">' + actions + '</div>';
 
+        if (stale.length) html += staleHtml(stale, true);
         if (data.IsAdmin && w) html += candidatesHtml(w, isSeries);
         why.panel.innerHTML = html;
         bindWhy(page, data);
+    }
+
+    function staleStateText(state) {
+        var map = {
+            suspect: t('підозра: стежу уважніше', 'suspicious: watched more closely'),
+            stale: t('неактуальна: шукаю заміну', 'out of date: a replacement is being looked for'),
+            no_replacement: t('неактуальна: заміни не знайшлося', 'out of date: no replacement found'),
+            version_added: t('додано іншу версію; стара піде, коли трекер підтвердить, що її більше немає', 'another version added; the old one goes once the tracker confirms it is dead'),
+            watched: t('неактуальна, але всі вже подивились: заміну не завантажую', 'out of date, but everyone has watched it: no replacement is fetched'),
+            replaced: t('замінено', 'replaced')
+        };
+        return map[state] || state || '';
+    }
+
+    function staleSignalText(code) {
+        var map = {
+            tracker_unregistered: t('трекер більше не знає цей торент', 'the tracker no longer knows this torrent'),
+            tracker_frozen: t('трекер закрив роздачу або злив її з іншою', 'the tracker closed or merged the release'),
+            tracker_pending: t('роздача чекає перевірки модератором трекера', 'the release is waiting for the tracker\'s moderation'),
+            reuploaded: t('на сторінці роздачі вже інший торент', 'the release\'s page has another torrent now'),
+            missing: t('роздачі більше не видно в пошуку трекера', 'the release no longer shows up in the tracker\'s search'),
+            no_seeders: t('давно немає сідів', 'no seeders for a long time')
+        };
+        return map[code] || code || '';
+    }
+
+    // The out-of-date releases of the item: state, why (in plain words), when, and "check now" / "start over".
+    function staleHtml(items, withTitle) {
+        var html = withTitle ? '<h3 class="sectionTitle" style="font-size:1.05em;margin:1em 0 .3em;">' + esc(t('Неактуальні роздачі', 'Out-of-date releases')) + '</h3>' : '';
+        items.forEach(function (x) {
+            var lines = [];
+            var eps = Array.isArray(x.Episodes) && x.Episodes.length
+                ? ' · ' + (x.Episodes.length <= 4 ? x.Episodes.join(', ') : x.Episodes.slice(0, 3).join(', ') + ' … ' + x.Episodes[x.Episodes.length - 1])
+                : '';
+            lines.push('<div class="fieldDescription"><strong>' + esc(staleStateText(x.State)) + '</strong></div>');
+            if (x.ReleaseTitle) lines.push('<div class="fieldDescription">' + esc(x.ReleaseTitle + eps) + '</div>');
+            var reasons = (x.Signals || []).map(staleSignalText).filter(Boolean);
+            if (reasons.length) lines.push('<div class="fieldDescription">' + esc(reasons.join('; ')) + '</div>');
+            if (x.Message) lines.push('<div class="fieldDescription">' + esc(x.Message) + '</div>');
+            if (x.NewTitle && (x.State === 'version_added' || x.State === 'replaced')) lines.push('<div class="fieldDescription">' + esc(t('нова: ', 'new: ') + x.NewTitle) + '</div>');
+            var times = [];
+            if (x.FirstStaleUtc) times.push(t('з ', 'since ') + fmtDate(x.FirstStaleUtc));
+            if (x.LastCheckedUtc) times.push(t('перевірено ', 'checked ') + fmtDate(x.LastCheckedUtc));
+            if (x.NextCheckUtc && x.State !== 'replaced') times.push(t('наступна ', 'next ') + fmtDate(x.NextCheckUtc));
+            if (times.length) lines.push('<div class="fieldDescription">' + esc(times.join(' · ')) + '</div>');
+            html += '<div class="t2j-why-lines t2j-why-stale">' + lines.join('') + '</div>';
+            if (x.State !== 'replaced') {
+                var busy = why.stalePolling > 0;
+                html += '<div class="t2j-why-actions">'
+                    + '<button is="emby-button" type="button" class="emby-button raised" data-why-stale-check="' + esc(x.Hash) + '"' + (busy ? ' disabled' : '') + '>' + icon(busy ? 'hourglass_empty' : 'refresh', 't2j-btn-icon') + '<span>' + esc(busy ? t('Перевіряю…', 'Checking…') : t('Перевірити зараз', 'Check now')) + '</span></button>'
+                    + '<button is="emby-button" type="button" class="emby-button button-flat" data-why-stale-reset="' + esc(x.Hash) + '">' + icon('restart_alt', 't2j-btn-icon') + '<span>' + esc(t('Почати спочатку', 'Start over')) + '</span></button>'
+                    + '</div>';
+            }
+        });
+        return html;
+    }
+
+    // "Check now" of an out-of-date release: a check of this item in the background, followed while it is on screen.
+    async function staleCheck(btn, hash) {
+        var itemId = why.itemId, mySeq = why.seq;
+        btn.disabled = true;
+        try {
+            var res = await fetch(host.url('Plugins/Torr2Jelly/Stale/Check?hash=' + encodeURIComponent(hash)), { method: 'POST', headers: host.auth() });
+            if (res.status === 409) host.toast(t('Перевірка вже йде; дочекаємось її.', 'A check is already running; waiting for it.'), true);
+            else if (!res.ok) {
+                var body = await res.json().catch(function () { return {}; });
+                host.toast((body && body.error) || ('HTTP ' + res.status), false);
+                btn.disabled = false;
+                return;
+            }
+        } catch (e) { host.toast(e.message, false); btn.disabled = false; return; }
+        why.stalePolling = 1;
+        why.version++;
+        var page = host.itemPage();
+        if (page) renderWhy(page);
+        for (var i = 0; i < 60 && mySeq === why.seq && !stopped; i++) {
+            await new Promise(function (resolve) { setTimeout(resolve, 4000); });
+            if (mySeq !== why.seq || stopped) break;
+            var result = await loadStale(itemId);
+            if (mySeq !== why.seq) return;
+            why.stale = result.items;
+            why.version++;
+            if (!result.running) break;
+        }
+        if (mySeq !== why.seq) return;
+        why.stalePolling = 0;
+        why.version++;
+        page = host.itemPage();
+        if (page) renderWhy(page);
+    }
+
+    async function staleReset(btn, hash) {
+        var mySeq = why.seq;
+        btn.disabled = true;
+        try {
+            var res = await fetch(host.url('Plugins/Torr2Jelly/Stale/Reset?hash=' + encodeURIComponent(hash)), { method: 'POST', headers: host.auth() });
+            if (!res.ok && res.status !== 404) throw new Error('HTTP ' + res.status);
+            host.toast(t('У наступному прогоні її перевірять з нуля.', 'It is looked at from scratch in the next run.'), true);
+            var result = await loadStale(why.itemId);
+            if (mySeq !== why.seq) return;
+            why.stale = result.items;
+            why.version++;
+            var page = host.itemPage();
+            if (page) renderWhy(page);
+        } catch (e) { host.toast(e.message, false); btn.disabled = false; }
     }
 
     function buttonHtml(act, iconName, text, cls, disabled) {
@@ -682,6 +820,13 @@ window._t2jCreateRequests = function (host) {
 
     function bindWhy(page, data) {
         var panel = why.panel;
+        panel.querySelectorAll('[data-why-stale-check]').forEach(function (btn) {
+            btn.addEventListener('click', function () { if (!btn.disabled) staleCheck(btn, btn.getAttribute('data-why-stale-check')); });
+        });
+        panel.querySelectorAll('[data-why-stale-reset]').forEach(function (btn) {
+            btn.addEventListener('click', function () { if (!btn.disabled) staleReset(btn, btn.getAttribute('data-why-stale-reset')); });
+        });
+        if (!data) return;
         panel.querySelectorAll('[data-why]').forEach(function (btn) {
             btn.addEventListener('click', function () {
                 var act = btn.getAttribute('data-why');
@@ -753,7 +898,7 @@ window._t2jCreateRequests = function (host) {
         why.version++;
         page = host.itemPage();
         if (!why.data) {
-            removeWhy();
+            if (!why.stale.length) removeWhy(); else if (page) renderWhy(page);
             host.toast(t('Готово: роздачу додано.', 'Done: a release was added.'), true);
             host.refreshItem(itemId);
         } else if (page) {

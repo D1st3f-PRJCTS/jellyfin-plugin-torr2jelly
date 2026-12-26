@@ -2673,6 +2673,8 @@
     try { requests = typeof window._t2jCreateRequests === 'function' ? window._t2jCreateRequests({
         escape: escapeHtml, lang: getLang, auth: getAuthHeaders, url: getApiUrl, icon: iconHtml,
         user: getCurrentUserIdSafe, toast: showToast, setAct: setActState, formatSize: formatSize, pickLink: pickLink,
+        // true / false / null (still resolving): out-of-date releases on the item page are for administrators only.
+        isAdmin: getIsAdminCached,
         actionButton: actionButtonHtml,
         releaseRow: function (item, idx, actionsHtml, extraChipsHtml, leadIcon, extraBodyHtml) {
             return releaseRowHtml(item, idx, getI18n(), actionsHtml, extraChipsHtml, leadIcon, extraBodyHtml);

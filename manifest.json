@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.11.0.0",
+        "changelog": "Out-of-date releases are visible in the admin page: a Library section lists each release the stale check flagged, with the reason in plain words, what the tracker said and the replacement, plus Check now and Start over buttons; the Overview counts flagged releases and old versions waiting for the tracker to confirm; an item's \"Why is it missing\" panel shows the release state to administrators only; the stale-check settings live under Automation and the replacement notification under Notifications. Nothing is turned off while an engine switch is still running on the server.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.11.0.0/Torr2Jelly_1.11.0.0.zip",
+        "checksum": "db67ce7059a58cc0186ffa017f0ff49d",
+        "timestamp": "2026-12-26T14:12:11Z"
+      },
+      {
         "version": "1.10.1.0",
         "changelog": "A movie folder gets only movie.nfo (Jellyfin does not read a second <folder>.nfo next to it). An existing movie.nfo is never replaced: only missing TMDb/IMDb ids are added, the rest of the file stays byte for byte; files the plugin cannot write back exactly (other encodings, very large) are left alone, and Jellyfin's own stream details are never replaced.",
         "targetAbi": "10.9.0.0",

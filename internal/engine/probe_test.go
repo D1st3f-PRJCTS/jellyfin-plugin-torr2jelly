@@ -529,6 +529,7 @@ func TestProbeNoStoppedWhenLoadedMeanwhile(t *testing.T) {
 		}
 	}
 	ft.mu.Unlock()
+	calls := recordReannounce(t)
 	res, err := e.Probe(hash)
 	if err != nil || !res.Probed || !res.Trackers[0].OK {
 		t.Fatalf("probe %+v %v", res, err)
@@ -537,6 +538,72 @@ func TestProbeNoStoppedWhenLoadedMeanwhile(t *testing.T) {
 		if ev == "stopped" {
 			t.Error("stopped sent for a torrent the client now holds")
 		}
+	}
+	if n := len(calls()); n != 1 {
+		t.Errorf("client reannounced %d times, want once", n)
+	}
+}
+
+// recordReannounce replaces the reannounce hook for the test; the result lists the calls' times.
+func recordReannounce(t *testing.T) func() []time.Time {
+	var mu sync.Mutex
+	var at []time.Time
+	old := reannounce
+	reannounce = func(a *Active) {
+		mu.Lock()
+		at = append(at, time.Now())
+		mu.Unlock()
+		a.t.Reannounce()
+	}
+	t.Cleanup(func() { reannounce = old })
+	return func() []time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]time.Time(nil), at...)
+	}
+}
+
+// A stream starting right as the probe's "stopped" goes out: the client announces again once the
+// probe's requests are probeHostGap behind, so the tracker hears it last.
+func TestProbeClientHasTheLastWord(t *testing.T) {
+	ft := newFakeHTTPTracker(t)
+	e, st, _ := probeEngine(t, nil)
+	probeHostGap = 150 * time.Millisecond
+	s := mkSynth(t, "LastWord.mkv", 1, 16384, false)
+	hash := putSynth(t, st, s, [][]string{{ft.url("/ok/announce")}}, false)
+	var once sync.Once
+	var stoppedAt time.Time
+	ft.mu.Lock()
+	ft.hook = func(r trackerReq) {
+		if r.q.Get("event") == "stopped" {
+			once.Do(func() {
+				stoppedAt = time.Now()
+				if _, err := e.load(s.hash, "test"); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
+	ft.mu.Unlock()
+	calls := recordReannounce(t)
+	if res, err := e.Probe(hash); err != nil || !res.Probed || !res.Trackers[0].OK {
+		t.Fatalf("probe %+v %v", res, err)
+	}
+	c := calls()
+	if len(c) != 1 {
+		t.Fatalf("client reannounced %d times, want once", len(c))
+	}
+	if gap := c[0].Sub(stoppedAt); gap < 100*time.Millisecond {
+		t.Errorf("reannounce %v after the probe's stopped, want at least the host gap", gap)
+	}
+
+	// A torrent that stays idle: no reannounce.
+	idle := putSynth(t, st, mkSynth(t, "Idle.mkv", 1, 16384, false), [][]string{{ft.url("/ok/announce")}}, false)
+	if _, err := e.Probe(idle); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(calls()); n != 1 {
+		t.Errorf("reannounce for an idle torrent (%d calls)", n)
 	}
 }
 

@@ -583,7 +583,8 @@ public sealed class StaleReleaseService
         // none to ask and three or more said so) the answers of that tracker in this run are not taken.
         var incidents = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var probed = answers.Select(a => a.Entry.Hash).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var host in answers.SelectMany(a => DeadHosts(a.Result.Trackers).Select(h => (Host: h, a.Entry))).GroupBy(x => x.Host, StringComparer.OrdinalIgnoreCase))
+        var byHost = answers.SelectMany(a => DeadHosts(a.Result.Trackers).Select(h => (Host: h, a.Entry))).GroupBy(x => x.Host, StringComparer.OrdinalIgnoreCase).ToList();
+        foreach (var host in byHost)
         {
             var dead = host.Select(x => x.Entry).ToList();
             if (dead.Count < 2)

@@ -244,19 +244,20 @@ public static class StaleSignals
     /// <remarks>
     /// Last, for a season release only: a listing that is the same release at a later moment (<see cref="SameReleaseLater"/>,
     /// published after the torrent was added) is its page with a new .torrent; it is recorded with the torrent's own
-    /// size and name, so the next look sees the page re-uploaded.
+    /// size and name, so the next look sees the page re-uploaded. Never without the time the torrent was added: a
+    /// listing of the same name could then just as well be an older copy of the release.
     /// </remarks>
     public static List<ReleaseTopic> Recognize(string hash, string? torrentTitle, long torrentSize, IReadOnlyList<TorrentSearchResult> results, DateTime? addedUtc = null)
     {
         var topics = RecognizeListed(hash, torrentTitle, torrentSize, results);
-        if (topics.Count > 0 || string.IsNullOrWhiteSpace(torrentTitle))
+        if (topics.Count > 0 || string.IsNullOrWhiteSpace(torrentTitle) || addedUtc == null)
         {
             return topics;
         }
 
         return results
             .Where(r => string.IsNullOrWhiteSpace(r.InfoHash) || !TorrentHash.Equal(r.InfoHash, hash))
-            .Where(r => SameReleaseLater(torrentTitle, r.Title) && (addedUtc == null || (r.PublishDate?.ToUniversalTime() ?? DateTime.MinValue) > addedUtc))
+            .Where(r => SameReleaseLater(torrentTitle, r.Title) && (r.PublishDate?.ToUniversalTime() ?? DateTime.MinValue) > addedUtc)
             .Select(ReleaseOrigins.TopicOf)
             .Where(t => t != null)
             .Select(t => { t!.Size = torrentSize; t.Title = torrentTitle; t.InfoHash = null; t.PublishedUtc = null; return t; })

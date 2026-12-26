@@ -238,8 +238,9 @@ public static class StaleReleaseTests
         check(ambiguous.Count == 0, "recognize: two listings of about that size and neither named like it is no recognition");
         var named = StaleSignals.Recognize(hash, Title, Size, new[]
         {
-            Listing("Example", "https://tracker.example/t3", Size + 1_000_000, title: "Completely Different Name"),
-            Listing("Example", "https://tracker.example/t4", Size + 2_000_000, title: Title)
+            // Both within the listing's rounding of the torrent's size (0.03%).
+            Listing("Example", "https://tracker.example/t3", Size + 500_000, title: "Completely Different Name"),
+            Listing("Example", "https://tracker.example/t4", Size + 1_000_000, title: Title)
         });
         check(named.Single().Key == "tracker.example/t4", "recognize: the listing that carries the torrent's name wins");
 
@@ -251,7 +252,8 @@ public static class StaleReleaseTests
             "recognize: the same season release at a later moment is recorded with the torrent's own size and name");
         var oldListing = Listing("Example", "https://tracker.example/t5", Size * 2, title: "Example Show (S2E1-3) (2026) WEB-DL 1080p", published: added.AddDays(-2));
         check(StaleSignals.Recognize(hash, Title, Size, new[] { oldListing }, added).Count == 0, "recognize: a listing published before the torrent was added is no later moment");
-        check(StaleSignals.Recognize(hash, Title, Size, new[] { oldListing }).Count == 1, "recognize: without the time the torrent was added the date is not asked");
+        check(StaleSignals.Recognize(hash, Title, Size, new[] { oldListing }).Count == 0 && StaleSignals.Recognize(hash, Title, Size, new[] { later }).Count == 0,
+            "recognize: without the time the torrent was added no listing counts as a later moment");
         check(StaleSignals.Recognize(hash, null, Size, new[] { later }, added).Count == 0, "recognize: a nameless torrent cannot be recognised as a later release");
 
         check(StaleSignals.SameReleaseLater("Example Show (S2E1) (2026) WEB-DL 1080p", "Example Show (S2E1-3) (2026) WEB-DL 1080p"), "same release later: the counter grows");

@@ -5727,6 +5727,7 @@
             switchBtn: 'Switch', cancel: 'Cancel', needConsent: 'Tick the box above first.', needUrl: 'Enter the TorrServer address and save first.',
             switched: 'Switched. Rewritten files: {strm}.', switching: 'Switching… (this can take a few minutes on a large library)',
             sideBySide: 'The built-in engine runs next to TorrServer', sideBySideOff: 'Turn it off',
+            switchStillRunning: 'The switch is still running on the server. Look here again later: the page shows the result once it is done.',
             needStart: 'The built-in engine has to run before the switch. Start it: until you switch it runs next to TorrServer, and nothing in the library changes.',
             startBtn: 'Start the engine', starting: 'Starting the engine…', startFailed: 'The engine did not start: ',
             tsUnreachable: 'TorrServer does not answer at this address. Check the address and the login, save, and try again.',
@@ -5778,6 +5779,7 @@
             switchBtn: 'Перемкнути', cancel: 'Скасувати', needConsent: 'Спершу поставте позначку вище.', needUrl: 'Спершу введіть адресу TorrServer і збережіть.',
             switched: 'Перемкнено. Переписано файлів: {strm}.', switching: 'Перемикаю… (на великій медіатеці це може тривати кілька хвилин)',
             sideBySide: 'Вбудований двигун працює поруч із TorrServer', sideBySideOff: 'Вимкнути',
+            switchStillRunning: 'Перемикання ще триває на сервері. Загляньте сюди пізніше: сторінка покаже результат, коли воно завершиться.',
             needStart: 'Перед перемиканням вбудований двигун має працювати. Запустіть його: доки ви не перемкнете, він працює поруч із TorrServer, і в медіатеці нічого не змінюється.',
             startBtn: 'Запустити двигун', starting: 'Запускаю двигун…', startFailed: 'Двигун не запустився: ',
             tsUnreachable: 'TorrServer не відповідає за цією адресою. Перевірте адресу й вхід, збережіть і спробуйте знову.',
@@ -6155,6 +6157,8 @@
     async function engineOff() {
         var now = await call('GET', 'Status');
         if (!now.ok || !now.data || !now.data.Settings) { return false; }
+        // A switch still running on the server (it may take longer than the page waits) needs the engine: leave it.
+        if (now.data.ModeSwitch && now.data.ModeSwitch.State === 'running') { return false; }
         if (now.data.Settings.Enabled) {
             var r = await call('POST', 'Settings', Object.assign({}, now.data.Settings, { Enabled: false }));
             if (!r.ok) { toast(errorOf(r)); return false; }
@@ -6276,6 +6280,9 @@
             preview = null;
             q('t2jeConsent').checked = false;
             q('t2jeMissingOk').checked = false;
+        } else if (sw.State === 'running') {
+            // Longer than the page waits: the server goes on; nothing is undone (the engine is needed for it).
+            q('t2jeSwitchResult').textContent = tr.switchStillRunning;
         } else {
             await undoStart();
             q('t2jeSwitchResult').textContent = rep.Blocked || sw.Error || sw.State || '';

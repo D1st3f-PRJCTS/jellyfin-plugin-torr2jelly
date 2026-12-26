@@ -488,7 +488,8 @@ public partial class StrmEngine
         await _lock.WaitAsync(ct);
         try
         {
-            EnsureRecovered();
+            // A library no sync has read yet is recorded first: the moved torrents keep what is known about them.
+            EnsureAdopted();
             var roots = GetCategoryRoots();
             var managedRoots = GetManagedRoots(roots);
             var plan = PlanSeriesMergeCore(targetDir, sourceDirs, managedRoots);

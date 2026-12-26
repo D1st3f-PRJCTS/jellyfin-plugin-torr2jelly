@@ -183,5 +183,22 @@ public static class SeriesMergeTests
         check(f.Diff(after).Count == 0, "merge: the next sync keeps the merged folder as it is");
         var again = await f.Engine.MergeSeriesAsync(target, sources.Where(Directory.Exists).ToList(), plan.Token);
         check(again.Refused != null, "merge: the same token does not merge twice");
+
+        // A merge before any sync read the library (a fresh install): the library is recorded first, so the moved
+        // torrents keep their placement history and the kept folder's own torrent is known too.
+        using var fresh = new GoldenFixture(Library(layout, torrents));
+        foreach (var folder in new[] { "Nocturna E01 ATVP (2026)", "Nocturna E02 ATVP (2026)", "Nocturna (2026)", "Nocturna E04 ATVP (2026)" })
+        {
+            Nfo(fresh, folder, "<uniqueid type=\"tmdb\">777</uniqueid>");
+        }
+
+        var freshGroup = fresh.Engine.FindSeriesDuplicates().Single();
+        var freshTarget = freshGroup.Folders[0].Dir;
+        var freshSources = freshGroup.Folders.Skip(1).Select(x => x.Dir).ToList();
+        var freshPlan = fresh.Engine.PlanSeriesMerge(freshTarget, freshSources);
+        var freshMerged = await fresh.Engine.MergeSeriesAsync(freshTarget, freshSources, freshPlan.Token);
+        check(freshMerged.Refused == null && fresh.Engine.GetManifestAdoptedUtc() != null && fresh.Engine.GetManifestEntry(H('3')) is { Dir: var kept } && kept == freshTarget &&
+              new[] { H('1'), H('2'), H('4') }.All(h => fresh.Engine.GetManifestEntry(h) is { IsSeries: true, AddedBy: "adopted" } e && e.Dir == freshTarget && e.Files.Count == 1),
+            "merge: a merge before the first sync records the library first, then merges");
     }
 }

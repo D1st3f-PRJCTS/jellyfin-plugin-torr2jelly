@@ -28,6 +28,8 @@ public static class EngineHardeningTests
         await InstanceAsync(check);
         await SwitchAsync(check);
         await FollowUpsAsync(check);
+        await UnreadableScopeAsync(check);
+        await CredentialLogsAsync(check);
         TrackerHostParsing(check);
         await TrackerHostsAsync(check);
         await BackendSecretAsync(check);
@@ -591,6 +593,160 @@ public static class EngineHardeningTests
             }
         }
         finally { File.SetUnixFileMode(shows, (UnixFileMode)0b111101101); }
+    }
+
+    // ------------------------------------------------------------------------------------------ unreadable folders, retry delay, logs
+
+    private static async Task UnreadableScopeAsync(Action<bool, string> check)
+    {
+        // the retry delay, straight from the history
+        StreamBaseHistory H(int failed, int unreadable) => new() { LastFailed = failed, LastUnreadable = unreadable };
+        check(EngineModeService.NextFollowUpDelay(H(2, 2)) == TimeSpan.FromHours(6), "retry: only unreadable folders keep it owed: 6 hours");
+        check(EngineModeService.NextFollowUpDelay(H(3, 2)) == TimeSpan.FromMinutes(10) && EngineModeService.NextFollowUpDelay(H(1, 0)) == TimeSpan.FromMinutes(10), "retry: files still on the old base: 10 minutes");
+        check(EngineModeService.NextFollowUpDelay(H(0, 0)) == TimeSpan.FromMinutes(10) && new StreamBasePass(1, 2, 3).Remaining == 5, "retry: nothing left: 10 minutes; Remaining is OnOldBase plus Unreadable");
+
+        if (!OperatingSystem.IsLinux() || !File.Exists("/bin/sleep"))
+        {
+            Console.WriteLine("SKIP unreadable scope: needs Linux (chmod 000)");
+            return;
+        }
+
+        const UnixFileMode Open = (UnixFileMode)0b111101101;
+        bool Readable(string d) { try { Directory.GetFiles(d); return true; } catch { return false; } }
+        void Owe(Env env)
+        {
+            var history = new StreamBaseHistory();
+            history.Switch(TsBase, env.EngineBase, DateTime.UtcNow.AddHours(-1));
+            history.Save(env.Stack.Paths.StreamBaseFile);
+        }
+
+        // ---- 1. a locked folder of another tool's library does not matter
+        using (var env = new Env())
+        {
+            env.Cfg.Engine.Mode = "Embedded";
+            var mine = EngineModeTests.WriteStrm(env.Media, "Alpha", EngineModeTests.Strm(env.EngineBase, H1));
+            var otherLib = Path.Combine(env.Root, "other-library");
+            var locked = Path.Combine(otherLib, "Show");
+            Directory.CreateDirectory(locked);
+            File.WriteAllText(Path.Combine(locked, "Show.strm"), EngineModeTests.Strm(TsBase, H3, 4));
+            env.Stack.LibraryLocations.Add(otherLib);
+            File.SetUnixFileMode(locked, UnixFileMode.None);
+            try
+            {
+                var scan = await env.Stack.Strm.ScanStreamBaseAsync(new[] { TsBase }, env.EngineBase);
+                var ignoredHere = Readable(locked);
+                if (ignoredHere)
+                {
+                    Console.WriteLine("SKIP unreadable scope: chmod 000 is ignored here (running as root)");
+                }
+                else
+                {
+                    check(scan.ReadErrors == 0, "unreadable: a locked folder of another library (no category, nothing in the manifest) is not a read error");
+                    Owe(env);
+                    var pass = await env.Stack.Modes.RunPendingPassAsync(CancellationToken.None);
+                    check(pass is { Remaining: 0, Unreadable: 0 } && !StreamBaseHistory.Load(env.Stack.Paths.StreamBaseFile).Pending, "unreadable: the pass finishes and Pending is cleared");
+                }
+            }
+            finally { File.SetUnixFileMode(locked, Open); }
+        }
+
+        // ---- 2. a locked folder in a category keeps it owed, rarely retried
+        using (var env = new Env())
+        {
+            env.Cfg.Engine.Mode = "Embedded";
+            var shows = Path.Combine(env.Media, "shows");
+            Directory.CreateDirectory(Path.Combine(shows, "Beta"));
+            File.WriteAllText(Path.Combine(shows, "Beta", "Beta.strm"), EngineModeTests.Strm(TsBase, H3, 2));
+            env.Cfg.Categories = new() { new("Movies", "movies", "movie", new() { 2000 }, true), new("Shows", "shows", "tv", new() { 5000 }, true) };
+            File.SetUnixFileMode(Path.Combine(shows, "Beta"), UnixFileMode.None);
+            try
+            {
+                var scan = await env.Stack.Strm.ScanStreamBaseAsync(new[] { TsBase }, env.EngineBase);
+                if (scan.ReadErrors == 0) Console.WriteLine("SKIP unreadable scope: chmod 000 is ignored here (running as root)");
+                else
+                {
+                    Owe(env);
+                    var pass = await env.Stack.Modes.RunPendingPassAsync(CancellationToken.None);
+                    var h = StreamBaseHistory.Load(env.Stack.Paths.StreamBaseFile);
+                    check(pass is { Unreadable: >= 1, OnOldBase: 0 } && h.Pending, "unreadable: a locked folder in a category is a read error and keeps the pass owed");
+                    check(h.LastFailed > 0 && h.LastFailed == h.LastUnreadable && EngineModeService.NextFollowUpDelay(h) == TimeSpan.FromHours(6), "unreadable: the pass records LastUnreadable == LastFailed, so the next try is in 6 hours");
+                }
+            }
+            finally { File.SetUnixFileMode(Path.Combine(shows, "Beta"), Open); }
+        }
+
+        // ---- 3. a locked folder holding a version the manifest records counts
+        using (var env = new Env())
+        {
+            var otherLib = Path.Combine(env.Root, "other-library");
+            var itemDir = Path.Combine(otherLib, "Show");
+            var alt = Path.Combine(itemDir, "Show - 4K.strm");
+            Directory.CreateDirectory(itemDir);
+            File.WriteAllText(alt, EngineModeTests.Strm(TsBase, H2, 2));
+            var manifest = new Jellyfin.Plugin.Torr2Jelly.Engine.LibraryManifest(Path.Combine(env.Root, "data"), NullLogger.Instance);
+            var entry = new Jellyfin.Plugin.Torr2Jelly.Engine.ManifestEntry { Kind = "alternate", Dir = itemDir, Category = "Movies", AddedBy = "test", StrmPath = alt };
+            entry.Files["1"] = entry.Record(alt);
+            manifest.Set(H2, entry);
+            check(manifest.Flush(), "unreadable: the manifest with a version in another library is saved");
+            env.Stack.LibraryLocations.Add(otherLib);
+            File.SetUnixFileMode(itemDir, UnixFileMode.None);
+            try
+            {
+                var scan = await env.Stack.Strm.ScanStreamBaseAsync(new[] { TsBase }, env.EngineBase);
+                var readable = Readable(itemDir);
+                if (readable) Console.WriteLine("SKIP unreadable scope: chmod 000 is ignored here (running as root)");
+                else check(scan.ReadErrors >= 1, "unreadable: a locked folder with a recorded version in another library is a read error");
+            }
+            finally { File.SetUnixFileMode(itemDir, Open); }
+        }
+    }
+
+    private static async Task CredentialLogsAsync(Action<bool, string> check)
+    {
+        const string Secret = "s3cretpw";
+        check(Jellyfin.Plugin.Torr2Jelly.Daemon.TorrServerDaemonManager.RedactUrl($"http://user:{Secret}@ts.test:8090/base/?k=1#f") == "http://ts.test:8090/base"
+              && Jellyfin.Plugin.Torr2Jelly.Daemon.TorrServerDaemonManager.RedactUrl("not a url") == "(invalid URL)"
+              && Jellyfin.Plugin.Torr2Jelly.Daemon.TorrServerDaemonManager.RedactUrl(null) == "(invalid URL)", "redact: credentials, query and fragment are dropped");
+
+        using var env = new Env();
+        var external = $"http://user:{Secret}@ts.test:8090";
+        env.Cfg.ExternalTorrServerUrl = external;
+        env.Cfg.TorrServerStreamUrl = "";
+        env.Cfg.Engine.Mode = "External";
+        check(EngineEndpoints.StreamBase(env.Cfg).Contains(Secret), "logs: the stream base of this setup does carry the credentials (the case under test)");
+        var file = EngineModeTests.WriteStrm(env.Media, "Alpha", EngineModeTests.Strm(env.EngineBase, H1));
+        var history = new StreamBaseHistory();
+        history.Switch(env.EngineBase, EngineEndpoints.StreamBase(env.Cfg), DateTime.UtcNow.AddHours(-1));
+        history.Save(env.Stack.Paths.StreamBaseFile);
+        var pass = await env.Stack.Modes.RunPendingPassAsync(CancellationToken.None);
+        check(pass is { Rewritten: 1 } && EngineModeTests.Read(file).StartsWith(external + "/stream?"), "logs: the .strm files are rewritten to the base with credentials");
+
+        // a second pass with something left behind prints the warning of the mode service
+        string[] before;
+        lock (env.Stack.Logs) before = env.Stack.Logs.ToArray();
+        check(before.Any(l => l.Contains("ts.test:8090")), "logs: the new address is in the log");
+        if (OperatingSystem.IsLinux())
+        {
+            var dir = Path.GetDirectoryName(file)!;
+            var other = EngineModeTests.WriteStrm(env.Media, "Beta", EngineModeTests.Strm(env.EngineBase, H3, 2));
+            var otherDir = Path.GetDirectoryName(other)!;
+            File.SetUnixFileMode(otherDir, UnixFileMode.None);
+            try
+            {
+                var again = new StreamBaseHistory();
+                again.Switch(env.EngineBase, EngineEndpoints.StreamBase(env.Cfg), DateTime.UtcNow.AddHours(-1));
+                again.Save(env.Stack.Paths.StreamBaseFile);
+                var p2 = await env.Stack.Modes.RunPendingPassAsync(CancellationToken.None);
+                if (p2 is not { Unreadable: >= 1 }) Console.WriteLine("SKIP logs: chmod 000 is ignored here, the warning path is not reached");
+                else check(env.Stack.Logs.Any(l => l.Contains("still on an old stream address")), "logs: the 'still on an old address' warning was printed");
+            }
+            finally { File.SetUnixFileMode(otherDir, (UnixFileMode)0b111101101); }
+        }
+
+        string[] all;
+        lock (env.Stack.Logs) all = env.Stack.Logs.ToArray();
+        check(all.Length > 0 && all.All(l => !l.Contains(Secret) && !l.Contains("user:")), $"logs: no message of the mode service or the strm engine contains the password or 'user:' ({all.Length} messages)");
+        check(all.Any(l => l.Contains("http://ts.test:8090")), "logs: the address appears without credentials");
     }
 
     // ------------------------------------------------------------------------------------------ private tracker hosts

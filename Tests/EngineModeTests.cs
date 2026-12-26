@@ -114,6 +114,19 @@ public static class EngineModeTests
         return plugin;
     }
 
+    internal sealed class CaptureLogger<T> : Microsoft.Extensions.Logging.ILogger<T>
+    {
+        private readonly List<string> _sink;
+        public CaptureLogger(List<string> sink) { _sink = sink; }
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            var text = formatter(state, exception) + (exception == null ? "" : " " + exception);
+            lock (_sink) _sink.Add(text);
+        }
+    }
+
     internal sealed class Stack
     {
         public IApplicationPaths AppPaths = null!;
@@ -125,6 +138,8 @@ public static class EngineModeTests
         public int Scans;
         public StrmEngine Strm = null!;
         public List<string> LibraryLocations = new();
+        /// <summary>Every formatted message (with exception text) of the engine's mode service and StrmEngine.</summary>
+        public readonly List<string> Logs = new();
 
         public static Stack Create(string root, PluginConfiguration cfg)
         {
@@ -147,9 +162,9 @@ public static class EngineModeTests
                 if (m.Name.StartsWith("ReportFileSystemChange")) System.Threading.Interlocked.Increment(ref s.Scans);
                 return null;
             };
-            var strm = new StrmEngine(NullLogger<StrmEngine>.Instance, lib, monitor, s.AppPaths, daemon, http);
+            var strm = new StrmEngine(new CaptureLogger<StrmEngine>(s.Logs), lib, monitor, s.AppPaths, daemon, http);
             s.Strm = strm;
-            s.Modes = new EngineModeService(NullLogger<EngineModeService>.Instance, s.Paths, s.Api, s.Manager, strm, daemon);
+            s.Modes = new EngineModeService(new CaptureLogger<EngineModeService>(s.Logs), s.Paths, s.Api, s.Manager, strm, daemon);
             s.Controller = new EngineController(NullLogger<EngineController>.Instance, s.Manager, s.Modes, s.Api, s.Paths);
             return s;
         }

@@ -144,21 +144,21 @@ public sealed class RequestService
         }
 
         var (snapshot, items) = Library(refresh: true);
-        var inHiddenLibrary = false;
-        if (snapshot.Lookup(normalized, tmdbId, null) == LibraryIdSnapshot.AsStream)
+        var inLibrary = snapshot.Lookup(normalized, tmdbId, null);
+        var inLibraryItem = ItemOf(items, normalized, tmdbId);
+        var visible = Visible(user, inLibraryItem);
+        if (inLibrary == LibraryIdSnapshot.AsStream && visible)
         {
-            var inLibraryItem = ItemOf(items, normalized, tmdbId);
-            if (Visible(user, inLibraryItem))
-            {
-                return new RequestCreateResult("in_library", null, inLibraryItem);
-            }
-
-            // In a library this user may not open. They are never told: the request goes on like any other (quota
-            // included) and waits for an administrator, who sees that the title is there.
-            inHiddenLibrary = true;
+            return new RequestCreateResult("in_library", null, inLibraryItem);
         }
 
-        if (inHiddenLibrary)
+        // In the library (with a stream or only as a placeholder) but in a library this user may not open. They are
+        // never told: the request is their own (never joined to somebody else's, which would cost no quota and
+        // show its state). A title that is there with a stream waits for an administrator, who sees it is there.
+        var ownOnly = inLibrary != null && !visible;
+        var inHiddenLibrary = ownOnly && inLibrary == LibraryIdSnapshot.AsStream;
+
+        if (ownOnly)
         {
             // Never joined to somebody else's request: that would cost no quota and show its state. The user's own
             // open request for the title is returned as it is.
@@ -234,7 +234,8 @@ public sealed class RequestService
                 InHiddenLibrary = inHiddenLibrary
             },
             limit,
-            since);
+            since,
+            ownOnly);
         if (outcome == RequestAddOutcome.QuotaExceeded)
         {
             return new RequestCreateResult("quota_exceeded", null);
@@ -243,7 +244,7 @@ public sealed class RequestService
         if (outcome == RequestAddOutcome.Exists)
         {
             // Somebody (or, for a hidden title, the user themself) asked for the same title at the same moment.
-            return new RequestCreateResult(null, inHiddenLibrary ? View(stored!, user) : await JoinAsync(stored!, user, ct));
+            return new RequestCreateResult(null, ownOnly ? View(stored!, user) : await JoinAsync(stored!, user, ct));
         }
 
         var request = stored!;

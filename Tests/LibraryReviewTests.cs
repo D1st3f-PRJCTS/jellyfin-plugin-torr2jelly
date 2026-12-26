@@ -32,6 +32,7 @@ public static class LibraryReviewTests
             await Stage2(check);
             await Renumbering(check);
             await Review3(check);
+            await PlaybackHook(check);
         }
         finally
         {
@@ -537,6 +538,94 @@ public static class LibraryReviewTests
             {
                 foreach (var dir in locked) File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             }
+        }
+    }
+    // ---- p1-playback's StrmFilesWritten, raised once per committed update; the episode list follows changes by hand
+    private static async Task PlaybackHook(Action<bool, string> check)
+    {
+        static string H(char c) => new(c, 40);
+        var e1 = Path.Combine("shows", "Alpha Show (2020)", "Season 01", "Alpha Show - S01E01.strm");
+        var e2 = Path.Combine("shows", "Alpha Show (2020)", "Season 01", "Alpha Show - S01E02.strm");
+
+        using (var f = new GoldenFixture(Library()))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var raised = new List<string>();
+            f.Engine.StrmFilesWritten += paths => raised.AddRange(paths);
+            await f.Engine.FullSyncAsync(f.Torrents);
+            check(raised.Count == 0, "playback hook: a sync that writes nothing raises nothing");
+
+            foreach (var file in f.Torrents.First(t => t.Hash == HA).FileStats!) file.Id = file.Id == 1 ? 2 : 1;
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var expected = new[] { Path.Combine(f.Media, e1), Path.Combine(f.Media, e2) };
+            check(raised.OrderBy(p => p, StringComparer.Ordinal).SequenceEqual(expected), "playback hook: .strm files rewritten for new file numbers are raised, once each " + string.Join("|", raised));
+
+            raised.Clear();
+            var rewritten = await f.Engine.RewriteStreamBaseAsync(new[] { Base }, "http://other.test:8090");
+            check(rewritten > 0 && raised.Count == 0 && File.ReadAllText(expected[0]).StartsWith("http://other.test:8090/", StringComparison.Ordinal),
+                "playback hook: a rewritten stream address raises nothing (the same torrent files)");
+        }
+
+        // An update that is taken back raises nothing: the first rewrite succeeds, the second cannot be written.
+        using (var f = new GoldenFixture(Write(new
+        {
+            categories = new[] { new { name = "Shows", folder = "shows", type = "show" } },
+            streamBase = Base,
+            layout = new object[]
+            {
+                new { p = "shows/Psi (2018)/Season 01/Psi - S01E01.strm", h = H('3'), i = 1 },
+                new { p = "shows/Psi (2018)/Season 02/Psi - S02E01.strm", h = H('3'), i = 2 },
+            },
+            alternateStreams = new Dictionary<string, object>(),
+            torrents = new[] { T(H('3'), "Psi (2018) S01-S02", "Shows", "Psi.S01E01.mkv", "Psi.S02E01.mkv") }
+        })))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var raised = new List<string>();
+            f.Engine.StrmFilesWritten += paths => raised.AddRange(paths);
+            var before = f.Snapshot();
+            // Swapped numbers: file 1 (written first) is the S02 episode now, file 2 the S01 one, whose folder is locked.
+            foreach (var file in f.Torrents[0].FileStats!) file.Id = file.Id == 1 ? 2 : 1;
+            var locked = Path.Combine(f.Media, "shows", "Psi (2018)", "Season 01");
+            File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            try
+            {
+                var report = await f.Engine.FullSyncAsync(f.Torrents);
+                var diff = f.Diff(before);
+                check(report.Failed == 1 && raised.Count == 0 && diff.Count == 0, "playback hook: an update that is taken back raises nothing" + Describe(diff));
+            }
+            finally
+            {
+                File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+
+        // A stand-in written before the file list is known raises nothing; the real file does once the list is known.
+        using (var f = new GoldenFixture(Library()))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var raised = new List<string>();
+            f.Engine.StrmFilesWritten += paths => raised.AddRange(paths);
+            var omega = new TorrTorrent { Hash = H('4'), Title = "Omega Movie (2021) 1080p", Category = "Movies", TorrentSize = 1, FileStats = new() };
+            var stub = await f.Engine.SyncTorrentAsync(omega, "Movies", forceCategory: true, manualIntake: true);
+            check(stub.Success && stub.CreatedStrmFiles.Count == 1 && raised.Count == 0, "playback hook: a stand-in written before the file list is known raises nothing");
+            omega.FileStats = new() { new() { Id = 3, Path = "Omega.Movie.2021.1080p.mkv", Length = 1 } };
+            var real = await f.Engine.SyncTorrentAsync(omega, "Movies", forceCategory: true, manualIntake: true);
+            check(real.Success && raised.Count == 1 && File.ReadAllText(raised[0]).Contains("index=3&", StringComparison.Ordinal),
+                "playback hook: ...and the real file is raised once the list is known " + string.Join("|", raised));
+        }
+
+        // The episode list of a series folder: answered from the index, but files deleted or added by hand count.
+        using (var f = new GoldenFixture(Library()))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var dir = Path.Combine(f.Media, "shows", "Alpha Show (2020)");
+            File.Delete(Path.Combine(f.Media, e2));
+            var list = f.Engine.ListSeriesEpisodes(dir);
+            check(list.Count == 1 && list[0].Path == Path.Combine(f.Media, e1) && list[0].Hash == HA, "series episodes: a .strm deleted by hand is not listed");
+            File.WriteAllText(Path.Combine(dir, "Season 01", "Alpha Show - S01E03.strm"), $"{Base}/stream?link={HA}&index=3&play\n");
+            list = f.Engine.ListSeriesEpisodes(dir);
+            check(list.Count == 2 && list.Any(x => x.Season == 1 && x.Episode == 3 && x.Hash == HA), "series episodes: a .strm added by hand is listed");
         }
     }
 }

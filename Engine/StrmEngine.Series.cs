@@ -263,7 +263,9 @@ public partial class StrmEngine
 
     /// <summary>
     /// The episode .strm files below <paramref name="seriesDir"/>, with the season and episode read from the file name
-    /// the way a sync writes them. Read-only (served from the library index); a missing folder gives an empty list.
+    /// the way a sync writes them, as the folder is now. Read-only; a missing folder gives an empty list. The files the
+    /// library index knows are not read again: only when the folder holds other .strm files than the index says (files
+    /// deleted, added or moved by hand since the last full sync) is it read from disk.
     /// </summary>
     public IReadOnlyList<SeriesEpisodeFile> ListSeriesEpisodes(string seriesDir)
     {
@@ -274,18 +276,18 @@ public partial class StrmEngine
             return list;
         }
 
+        var onDisk = Directory.EnumerateFiles(dir, "*.strm", StrmTreeEnumeration).ToHashSet(PathComparer);
         var snapshot = Index();
         IEnumerable<(string Path, string? Hash, bool Placeholder)> files;
         var indexed = snapshot.ScanRoots.Any(root => IsInsideOrEqual(root, dir)) ? snapshot.StrmsBelow(dir).ToList() : null;
-        if (indexed is { Count: > 0 })
+        if (indexed is { Count: > 0 } && indexed.Count == onDisk.Count && indexed.All(s => onDisk.Contains(s.Path)))
         {
             files = indexed.Select(s => (s.Path, s.Hash, s.IsPlaceholder));
         }
         else
         {
-            // Outside the indexed roots, or a folder the index does not know yet (renamed by hand since the last
-            // read): read it from disk.
-            files = Directory.EnumerateFiles(dir, "*.strm", StrmTreeEnumeration)
+            // Outside the indexed roots, or changed by hand since the index was read: read it from disk.
+            files = onDisk
                 .Select(f => LibraryIndex.ParseStrm(f, TryReadStrmText(f)))
                 .Select(s => (s.Path, s.Hash, s.IsPlaceholder));
         }

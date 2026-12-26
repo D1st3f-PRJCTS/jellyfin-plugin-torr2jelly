@@ -41,6 +41,8 @@ public partial class StrmEngine
             var rewritten = 0;
             var skipped = 0;
             using var tx = BeginTransaction("rewrite stream base");
+            // The same torrent files under a new address: nothing new to probe (StrmFilesWritten stays quiet).
+            tx.QuietStrmWrites = true;
             foreach (var strm in snapshot.AllStrms.Where(s => s.Hash != null || s.IsPlaceholder).OrderBy(s => s.Path, StringComparer.Ordinal))
             {
                 ct.ThrowIfCancellationRequested();

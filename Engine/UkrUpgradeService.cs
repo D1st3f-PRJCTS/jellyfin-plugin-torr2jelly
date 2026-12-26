@@ -828,7 +828,7 @@ public sealed class UkrUpgradeService
                 TorrentTitle = release.Title,
                 Seeders = release.Seeders,
                 Tracker = release.Indexer
-            }, ct);
+            }, ct, StrmEngine.AddedByUkrUpgrade);
             if (!added.Success)
             {
                 recorder.Reject(release, "write_failed");
@@ -1015,11 +1015,17 @@ public sealed class UkrUpgradeService
             return new Outcome { Transient = true, Reason = "TorrServer ще не прочитав список файлів торента" };
         }
 
-        var added = await _engine.AddTorrentToSeriesAsync(target.Folder, torrent, ct);
+        var added = await _engine.AddTorrentToSeriesAsync(target.Folder, torrent, ct, StrmEngine.AddedByUkrUpgrade);
         if (!added.Success || added.Pending)
         {
             recorder.Reject(picked, added.Pending ? "metadata_pending" : "write_failed");
-            await _engine.DeleteTorrentFilesAsync(meta.Hash, ct);
+            // A failed add was taken back by the engine, overwritten episodes included: only a pending registration is
+            // left to forget. Deleting the hash's files blindly could remove files of it the library already had.
+            if (added.Pending)
+            {
+                await _engine.DeleteTorrentFilesAsync(meta.Hash, ct);
+            }
+
             await RemoveIfUnreferencedAsync(meta.Hash, ct);
             return new Outcome { Transient = true, Reason = "не вдалося записати серії, див. журнал Jellyfin" };
         }

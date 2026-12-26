@@ -209,8 +209,9 @@ public partial class StrmEngine
         string targetDir,
         TorrTorrent torrent,
         AddAlternateStreamRequestDto request,
-        CancellationToken cancellationToken = default)
-        => await AddAlternateStreamCoreAsync(targetDir, torrent, request, false, cancellationToken);
+        CancellationToken cancellationToken = default,
+        string? addedBy = null)
+        => await AddAlternateStreamCoreAsync(targetDir, torrent, request, false, cancellationToken, addedBy);
 
     // Disk commit/registration only. Uploads stay outside this gate and are protected by durable markers.
     internal async Task<T> WithDiscoveryCommitLockAsync<T>(Func<Task<T>> commit, CancellationToken ct)
@@ -379,7 +380,8 @@ public partial class StrmEngine
         ? GetCategoryNameForPath(entry.Dir) : null;
 
     private async Task<AlternateStreamResultDto> AddAlternateStreamCoreAsync(
-        string targetDir, TorrTorrent torrent, AddAlternateStreamRequestDto request, bool lockAlreadyHeld, CancellationToken cancellationToken)
+        string targetDir, TorrTorrent torrent, AddAlternateStreamRequestDto request, bool lockAlreadyHeld, CancellationToken cancellationToken,
+        string? addedBy = null)
     {
         ArgumentNullException.ThrowIfNull(torrent);
         ArgumentNullException.ThrowIfNull(request);
@@ -544,7 +546,7 @@ public partial class StrmEngine
                 Title = !string.IsNullOrWhiteSpace(request.TorrentTitle) ? request.TorrentTitle : torrent.Title,
                 TmdbId = request.TmdbId is > 0 ? request.TmdbId : previous?.TmdbId,
                 ImdbId = NormalizeImdbId(request.ImdbId) ?? previous?.ImdbId,
-                AddedBy = lockAlreadyHeld ? AddedByDiscovery : previous?.AddedBy ?? AddedByUser,
+                AddedBy = lockAlreadyHeld ? AddedByDiscovery : previous?.AddedBy ?? addedBy ?? AddedByUser,
                 AddedUtc = previous?.AddedUtc ?? DateTime.UtcNow
             };
             entry.Files[mainFile.Id.ToString(CultureInfo.InvariantCulture)] = entry.Record(strmPath);

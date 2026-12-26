@@ -208,6 +208,7 @@ public partial class StrmEngine
     public const string AddedBySync = "sync";
     public const string AddedByAutoEpisodes = "auto-episodes";
     public const string AddedByDiscovery = "discovery";
+    public const string AddedByUkrUpgrade = "auto-ukrainian";
 
     private const int MaxPlaceholderTitleLength = 512;
     private const int MinPlaceholderYear = 1870;

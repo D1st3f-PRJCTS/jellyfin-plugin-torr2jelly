@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -282,4 +283,49 @@ func TestConfigFileIsUsedAndRewritten(t *testing.T) {
 	}
 	p.stdin.Close()
 	p.wait(t, 15*time.Second)
+}
+
+func TestSignalsShutDownCleanly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX signals")
+	}
+	for _, c := range []struct {
+		sig  syscall.Signal
+		name string
+	}{{syscall.SIGTERM, "terminated"}, {syscall.SIGINT, "interrupt"}} {
+		t.Run(c.name, func(t *testing.T) {
+			data, cache := dirs(t)
+			logPath := filepath.Join(t.TempDir(), "engine.log")
+			p := start(t, nil, "serve", "--data-dir", data, "--cache-dir", cache, "--listen", "127.0.0.1:0", "--log-file", logPath)
+			addr := waitInfo(t, p, data)
+			if resp, err := http.Get("http://" + addr + "/t2j/health"); err != nil {
+				t.Fatal(err)
+			} else {
+				resp.Body.Close()
+			}
+			if err := p.cmd.Process.Signal(c.sig); err != nil {
+				t.Fatal(err)
+			}
+			if code := p.wait(t, 15*time.Second); code != 0 {
+				t.Fatalf("exit %d; stderr %s", code, p.stderr)
+			}
+			if _, err := os.Stat(filepath.Join(data, "engine.json")); !os.IsNotExist(err) {
+				t.Error("engine.json left behind")
+			}
+			b, _ := os.ReadFile(logPath)
+			log := string(b)
+			if !strings.Contains(log, "shutting down") || !strings.Contains(log, "signal "+c.name) || !strings.Contains(log, `"stopped"`) && !strings.Contains(log, "stopped") {
+				t.Errorf("log: %s", log)
+			}
+			if strings.Index(log, "shutting down") > strings.LastIndex(log, "stopped") {
+				t.Error("'stopped' before 'shutting down'")
+			}
+			// the port is free again
+			if ln, err := net.Listen("tcp", addr); err != nil {
+				t.Errorf("listen address still taken: %v", err)
+			} else {
+				ln.Close()
+			}
+		})
+	}
 }

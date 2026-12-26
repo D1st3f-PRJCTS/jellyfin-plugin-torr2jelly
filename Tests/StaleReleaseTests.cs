@@ -52,20 +52,20 @@ public static class StaleReleaseTests
     private static void Links(Action<bool, string> check)
     {
         var token = new string('a', 32);
-        check(ReleaseOrigins.CleanDetailsUrl($"https://unit3d.example/torrents/download/42115.{token}") == "https://unit3d.example/torrents/download/42115", "origins: a token glued to a path segment is cut off");
+        check(ReleaseOrigins.CleanDetailsUrl($"https://unit3d.example/torrents/download/34567.{token}") == "https://unit3d.example/torrents/download/34567", "origins: a token glued to a path segment is cut off");
         var cleaned = ReleaseOrigins.CleanDetailsUrl("https://tracker.example/details?id=5&apikey=SECRET1&passkey=SECRET2&rsskey=SECRET3&token=SECRET4&ApiKey=SECRET5#frag");
         check(cleaned == "https://tracker.example/details?id=5", "origins: apikey, passkey, rsskey and token (any case) are dropped from the query, the fragment too");
-        check(ReleaseOrigins.CleanDetailsUrl("https://tracker.example/t702288#post-9") == "https://tracker.example/t702288", "origins: a fragment alone is dropped");
+        check(ReleaseOrigins.CleanDetailsUrl("https://tracker.example/t123456#post-9") == "https://tracker.example/t123456", "origins: a fragment alone is dropped");
         check(ReleaseOrigins.CleanDetailsUrl(null) == null && ReleaseOrigins.CleanDetailsUrl(" ") == null && ReleaseOrigins.CleanDetailsUrl("magnet:?xt=urn:btih:abc") == null && ReleaseOrigins.CleanDetailsUrl("ftp://tracker.example/t1") == null && ReleaseOrigins.CleanDetailsUrl("not a link") == null,
             "origins: anything that is not an http(s) link gives null");
 
-        check(ReleaseOrigins.TopicKey("https://tracker.example/t702288") == "tracker.example/702288", "topic key: /t702288");
-        var seoShort = ReleaseOrigins.TopicKey("https://forum.example/serial-example-show-s2e1-t=104652.html");
-        var seoLong = ReleaseOrigins.TopicKey("https://forum.example/serial-example-show-s2e1-3-2026-web-dl-1080p-t=104652.html");
-        check(seoShort == "forum.example/104652" && seoLong == seoShort, "topic key: the SEO links of one topic (title changed) give one key");
+        check(ReleaseOrigins.TopicKey("https://tracker.example/t123456") == "tracker.example/123456", "topic key: /t123456");
+        var seoShort = ReleaseOrigins.TopicKey("https://forum.example/serial-example-show-s2e1-t=234567.html");
+        var seoLong = ReleaseOrigins.TopicKey("https://forum.example/serial-example-show-s2e1-3-2026-web-dl-1080p-t=234567.html");
+        check(seoShort == "forum.example/234567" && seoLong == seoShort, "topic key: the SEO links of one topic (title changed) give one key");
         check(ReleaseOrigins.TopicKey("https://forum.example/viewtopic.php?t=123") == "forum.example/123", "topic key: viewtopic.php?t=123");
         check(ReleaseOrigins.TopicKey("https://forum.example/viewtopic.php?t=123&apikey=SECRET") == "forum.example/123", "topic key: a key in the link never reaches the topic key");
-        check(ReleaseOrigins.TopicKey("https://unit3d.example/torrents/42115") == "unit3d.example/42115", "topic key: a numbered torrent page");
+        check(ReleaseOrigins.TopicKey("https://unit3d.example/torrents/34567") == "unit3d.example/34567", "topic key: a numbered torrent page");
         check(ReleaseOrigins.TopicKey("https://www.tracker.example/t5") == "tracker.example/5", "topic key: www. is dropped");
         check(ReleaseOrigins.TopicKey("https://TRACKER.example/t0005") == "tracker.example/5", "topic key: the host is lower-cased and leading zeros go");
         check(ReleaseOrigins.TopicKey("https://tracker.example/") == null && ReleaseOrigins.TopicKey("https://tracker.example") == null, "topic key: a root without a number is no page of its own");

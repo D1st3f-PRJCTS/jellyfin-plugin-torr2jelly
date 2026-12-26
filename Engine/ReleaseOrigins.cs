@@ -67,11 +67,11 @@ public sealed class ReleaseOrigins
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
 
-    // "...-t=104652.html", "/t702288", "/t=5": a forum topic number at the end of the path (SEO links carry the
+    // "...-t=234567.html", "/t123456", "/t=5": a forum topic number at the end of the path (SEO links carry the
     // topic's title before it, which changes with every update of the topic).
     private static readonly Regex PathTopic = new(@"(?:^|[/\-])t=?(\d{1,12})(?:\.html?)?/?$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
-    // A personal token glued to a path segment (UNIT3D's ".../download/42115.{rsskey}").
+    // A personal token glued to a path segment (UNIT3D's ".../download/34567.{rsskey}").
     private static readonly Regex PathToken = new(@"\.[0-9a-fA-F]{20,}", RegexOptions.CultureInvariant);
 
     private static readonly HashSet<string> SecretParams = new(StringComparer.OrdinalIgnoreCase)
@@ -125,10 +125,10 @@ public sealed class ReleaseOrigins
     }
 
     /// <summary>
-    /// The key of a release page: its host and its number, nothing else ("toloka.to/702288", "mazepa.to/104652",
-    /// "utp.to/42115"). The same page gives the same key whatever its title or link style; null when the link carries no
+    /// The key of a release page: its host and its number, nothing else ("toloka.to/123456", "mazepa.to/234567",
+    /// "utp.to/34567"). The same page gives the same key whatever its title or link style; null when the link carries no
     /// clean number. The number is, in this order: a forum topic parameter (<c>t=</c>), a topic number at the end of the path
-    /// ("…-t=104652.html", "/t702288"), an id parameter, the last path segment that is a number. Digits inside a name
+    /// ("…-t=234567.html", "/t123456"), an id parameter, the last path segment that is a number. Digits inside a name
     /// ("/torrent/some-movie-2024-1080p") are no number: such a link gives no page, and no signal.
     /// </summary>
     public static string? TopicKey(string? detailsUrl)

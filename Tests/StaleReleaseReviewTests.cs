@@ -42,9 +42,9 @@ public static class StaleReleaseReviewTests
             check(clean == "https://tracker.example/details.php?id=77&x=1", "link: '" + name + "' is stripped");
         }
 
-        check(ReleaseOrigins.TopicKey("https://tracker.example/viewtopic.php?id=5&t=702288") == "tracker.example/702288", "key: t= wins over an id parameter");
-        check(ReleaseOrigins.TopicKey("https://tracker.example/post/9/view?id=42115") == "tracker.example/42115", "key: an id parameter wins over a numeric path segment");
-        check(ReleaseOrigins.TopicKey("https://www.unit3d.example/torrent/42115/some-name-2026") == "unit3d.example/42115", "key: the last numeric path segment, not the year in the name");
+        check(ReleaseOrigins.TopicKey("https://tracker.example/viewtopic.php?id=5&t=123456") == "tracker.example/123456", "key: t= wins over an id parameter");
+        check(ReleaseOrigins.TopicKey("https://tracker.example/post/9/view?id=34567") == "tracker.example/34567", "key: an id parameter wins over a numeric path segment");
+        check(ReleaseOrigins.TopicKey("https://www.unit3d.example/torrent/34567/some-name-2026") == "unit3d.example/34567", "key: the last numeric path segment, not the year in the name");
         foreach (var slug in new[] { "https://tracker.example/torrent/some-movie-2024-1080p", "https://tracker.example/torrent/12345-some-name-2024", "https://tracker.example/film-123-name.html" })
         {
             check(ReleaseOrigins.TopicKey(slug) == null, "key: a slug with digits in it is no page number (" + slug + ")");
@@ -56,7 +56,7 @@ public static class StaleReleaseReviewTests
         check(ReleaseOrigins.TopicKey("https://tracker.example/torrent/12345") == "tracker.example/12345", "key: a segment of digits only is the number");
         check(ReleaseOrigins.TopicKey("https://tracker.example/") == null && ReleaseOrigins.TopicKey("https://tracker.example/forum/index") == null, "key: no digits, no key");
         check(ReleaseOrigins.TopicKey("not a link") == null && ReleaseOrigins.TopicKey(null) == null, "key: not a link, no key");
-        check(ReleaseOrigins.TopicKey("https://Toloka.EXAMPLE/t702288") == "toloka.example/702288" && ReleaseOrigins.TopicKey("https://toloka.example/t0702288?passkey=ABC") == "toloka.example/702288", "key: host lower-cased, zeros trimmed, secrets ignored");
+        check(ReleaseOrigins.TopicKey("https://Toloka.EXAMPLE/t123456") == "toloka.example/123456" && ReleaseOrigins.TopicKey("https://toloka.example/t0123456?passkey=ABC") == "toloka.example/123456", "key: host lower-cased, zeros trimmed, secrets ignored");
     }
 
     private static void Masking(Action<bool, string> check)
@@ -501,7 +501,7 @@ public static class StaleReleaseReviewTests
     // the series did not have in any of its folders.
     private static async Task FreshEpisodes(Action<bool, string> check)
     {
-        const string Page = "https://forum.example/serial-example-show-s2e1-3-2026-t=104652.html";
+        const string Page = "https://forum.example/serial-example-show-s2e1-3-2026-t=234567.html";
         using (var f = new StaleFixture())
         {
             f.Guard = NewGuard();
@@ -681,7 +681,7 @@ public static class StaleReleaseReviewTests
     {
         using var f = new StaleFixture();
         var oldHash = await f.HaveSeries("A", "Example Show (S2E1) (2026) WEB-DL 1080p", 2, 1, 1);
-        var newHash = f.OfferSeries("N", "Example Show (S2E1-3) (2026) WEB-DL 1080p", 2, 1, 3, "https://forum.example/serial-example-show-s2e1-3-2026-t=104652.html", 3 * Gb, published: f.Now.AddDays(-1));
+        var newHash = f.OfferSeries("N", "Example Show (S2E1-3) (2026) WEB-DL 1080p", 2, 1, 3, "https://forum.example/serial-example-show-s2e1-3-2026-t=234567.html", 3 * Gb, published: f.Now.AddDays(-1));
         await f.Run();
         f.Now = f.Now.AddHours(25);
         var dirsBefore = Directory.GetDirectories(Path.Combine(f.Config.MediaRootPath, "shows")).Length;

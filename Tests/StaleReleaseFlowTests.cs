@@ -383,12 +383,12 @@ public static class StaleReleaseFlowTests
         var oldHash = await f.HaveSeries("A", "Example Show (S2E1) (2026) WEB-DL 1080p", 2, 1, 1);
         var e01 = f.Strm().Single().Key;
         var e01Path = Path.Combine(f.SeriesDir, e01);
-        var newHash = f.OfferSeries("N", "Example Show (S2E1-3) (2026) WEB-DL 1080p", 2, 1, 3, "https://forum.example/serial-example-show-s2e1-3-2026-t=104652.html", 3 * Gb, published: f.Now.AddDays(-1));
+        var newHash = f.OfferSeries("N", "Example Show (S2E1-3) (2026) WEB-DL 1080p", 2, 1, 3, "https://forum.example/serial-example-show-s2e1-3-2026-t=234567.html", 3 * Gb, published: f.Now.AddDays(-1));
 
         var first = await f.Run();
         var entry = f.Entry(oldHash);
         check(entry.State == "suspect" && entry.Origin == "known" && entry.ReplacedCount == 1 && !entry.ReplacedExact && !entry.Signals.Contains("tracker_unregistered"), "stale/season: the first run recognises the topic by its name and only suspects");
-        check(f.Origins.Get(oldHash) is { Source: ReleaseOrigin.SourceBootstrap } origin && origin.Topics.Single().Key == "forum.example/104652" && origin.Topics[0].Size == f.Server[oldHash].Size, "stale/season: the page is recorded with the torrent's own size");
+        check(f.Origins.Get(oldHash) is { Source: ReleaseOrigin.SourceBootstrap } origin && origin.Topics.Single().Key == "forum.example/234567" && origin.Topics[0].Size == f.Server[oldHash].Size, "stale/season: the page is recorded with the torrent's own size");
         check(f.Downloads == 0 && f.Server.ContainsKey(oldHash) && first.Replaced == 0 && StaleFixture.HashOf(e01Path) == oldHash, "stale/season: nothing is downloaded or removed on a suspicion");
         var restarted = f.NewService().Status(all: true).Single();
         check(restarted.State == "suspect" && restarted.ReplacedCount == 1 && restarted.NextCheckUtc == f.Now.AddHours(24), "stale/season: the suspicion survives a restart (state file)");
@@ -400,7 +400,7 @@ public static class StaleReleaseFlowTests
         check(File.Exists(e01Path) && StaleFixture.HashOf(e01Path) == newHash, "stale/season: the episode's file is the same path, now playing the new hash");
         check(f.Strm().Count == 3 && f.Strm().Values.All(h => h == newHash), "stale/season: the new torrent's other episodes are written too");
         check(!f.Server.ContainsKey(oldHash) && f.Removed.Contains(oldHash, StringComparer.OrdinalIgnoreCase) && f.Server.ContainsKey(newHash), "stale/season: the old torrent is removed from the engine, the new one stays");
-        check(f.Downloads == 1 && f.Origins.Get(newHash)?.Topics.Single().Key == "forum.example/104652", "stale/season: one .torrent downloaded, its page recorded for the new torrent");
+        check(f.Downloads == 1 && f.Origins.Get(newHash)?.Topics.Single().Key == "forum.example/234567", "stale/season: one .torrent downloaded, its page recorded for the new torrent");
     }
 
     // ---------------------------------------------------------------- 3b. a movie's page lists another info-hash
@@ -803,11 +803,11 @@ public static class StaleReleaseFlowTests
     private static async Task SearchLinks(Action<bool, string> check)
     {
         using var f = new StaleFixture();
-        f.Offers.Add(new { title = "Example Show (S2E1) (2026) WEB-DL 1080p", size = Gb, seeders = 4, protocol = "torrent", indexer = "Example", infoHash = "", downloadUrl = "http://indexer.test/download/x", guid = "http://indexer.test/guid/1", infoUrl = "https://tracker.example/t702288?apikey=SECRETKEY&passkey=SECRETPASS#post", indexerFlags = new[] { "freeleech" } });
+        f.Offers.Add(new { title = "Example Show (S2E1) (2026) WEB-DL 1080p", size = Gb, seeders = 4, protocol = "torrent", indexer = "Example", infoHash = "", downloadUrl = "http://indexer.test/download/x", guid = "http://indexer.test/guid/1", infoUrl = "https://tracker.example/t123456?apikey=SECRETKEY&passkey=SECRETPASS#post", indexerFlags = new[] { "freeleech" } });
         f.Offers.Add(new { title = "Sample Movie (2020) 1080p", size = Gb, seeders = 4, protocol = "torrent", indexer = "Example", infoHash = "", downloadUrl = "http://indexer.test/download/y", infoUrl = (string?)null, indexerFlags = new[] { "freeleech" } });
         var prowlarr = await new ProwlarrSearchProvider(NullLogger<ProwlarrSearchProvider>.Instance, f).SearchAsync("Example Show");
         var withLink = prowlarr.Single(r => r.Title.StartsWith("Example Show", StringComparison.Ordinal));
-        check(withLink.DetailsUrl == "https://tracker.example/t702288", "search/prowlarr: infoUrl becomes DetailsUrl, cleaned of keys and fragment");
+        check(withLink.DetailsUrl == "https://tracker.example/t123456", "search/prowlarr: infoUrl becomes DetailsUrl, cleaned of keys and fragment");
         check(prowlarr.Single(r => r.Title.StartsWith("Sample Movie", StringComparison.Ordinal)).DetailsUrl == null, "search/prowlarr: no infoUrl, no DetailsUrl");
         var json = JsonSerializer.Serialize(withLink);
         check(!json.Contains("DetailsUrl", StringComparison.OrdinalIgnoreCase) && !json.Contains("tracker.example") && !json.Contains("SECRET"), "search: DetailsUrl is never serialised");
@@ -816,10 +816,10 @@ public static class StaleReleaseFlowTests
         f.Config.TorznabUrl = "http://torznab.example/api"; f.Config.TorznabApiKey = "test";
         f.TorznabResponder = () => new(HttpStatusCode.OK)
         {
-            Content = new StringContent("<rss xmlns:torznab='http://torznab.com/schemas/2015/feed'><channel><item><title>Example Show (S2E1) (2026) WEB-DL 1080p</title><comments>https://tracker.example/t702288?passkey=SECRETPASS#c</comments><enclosure url='http://torznab.example/dl/1' length='1000000000' type='application/x-bittorrent'/><torznab:attr name='seeders' value='4'/><torznab:attr name='downloadvolumefactor' value='0'/></item></channel></rss>", Encoding.UTF8, "application/xml")
+            Content = new StringContent("<rss xmlns:torznab='http://torznab.com/schemas/2015/feed'><channel><item><title>Example Show (S2E1) (2026) WEB-DL 1080p</title><comments>https://tracker.example/t123456?passkey=SECRETPASS#c</comments><enclosure url='http://torznab.example/dl/1' length='1000000000' type='application/x-bittorrent'/><torznab:attr name='seeders' value='4'/><torznab:attr name='downloadvolumefactor' value='0'/></item></channel></rss>", Encoding.UTF8, "application/xml")
         };
         var torznab = await new TorznabSearchProvider(NullLogger<TorznabSearchProvider>.Instance, f).SearchAsync("Example Show");
-        check(torznab.Count == 1 && torznab[0].DetailsUrl == "https://tracker.example/t702288", "search/torznab: <comments> becomes DetailsUrl, cleaned");
-        check(ReleaseOrigins.TopicKeyOf(torznab[0]) == "tracker.example/702288" && ReleaseOrigins.TopicKeyOf(withLink) == ReleaseOrigins.TopicKeyOf(torznab[0]), "search: both providers give the same page key");
+        check(torznab.Count == 1 && torznab[0].DetailsUrl == "https://tracker.example/t123456", "search/torznab: <comments> becomes DetailsUrl, cleaned");
+        check(ReleaseOrigins.TopicKeyOf(torznab[0]) == "tracker.example/123456" && ReleaseOrigins.TopicKeyOf(withLink) == ReleaseOrigins.TopicKeyOf(torznab[0]), "search: both providers give the same page key");
     }
 }

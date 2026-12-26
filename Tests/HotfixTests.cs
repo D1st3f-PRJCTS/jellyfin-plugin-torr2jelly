@@ -4,7 +4,9 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Jellyfin.Plugin.Torr2Jelly;
+using Jellyfin.Plugin.Torr2Jelly.Api;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using Jellyfin.Plugin.Torr2Jelly.Search;
 using Jellyfin.Plugin.Torr2Jelly.Daemon;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Model.Serialization;
@@ -19,6 +21,7 @@ public static partial class HotfixTests
         await OrphanGuardAsync(check);
         await NoGetAsync(check);
         await SettingsPlanAsync(check);
+        Secrets(check);
     }
 
     private static string H(int n) => "ab" + n.ToString("x38");
@@ -347,5 +350,64 @@ public static partial class HotfixTests
             check(server.Sets == 3 && server.Gets == before, "F11: nothing is read or set while management is off");
         }
         finally { try { Directory.Delete(root, true); } catch (IOException) { } }
+    }
+
+    // ---------------------------------------------------------------- F9
+
+    private static JsonElement Js(string json) => JsonDocument.Parse(json).RootElement.Clone();
+
+    private static void Secrets(Action<bool, string> check)
+    {
+        var stored = new PluginConfiguration { ProwlarrApiKey = "prow-secret", TorznabApiKey = "", TmdbApiKey = "tmdb-secret" };
+        var view = SettingsMerger.ToPublicView(stored);
+        check((string?)view["ProwlarrApiKey"] == "" && (string?)view["TorznabApiKey"] == "" && (string?)view["TmdbApiKey"] == "", "F9: the public view blanks every secret");
+        check((bool)view["HasProwlarrApiKey"]! && !(bool)view["HasTorznabApiKey"]! && (bool)view["HasTmdbApiKey"]!, "F9: Has* flags tell which secrets are stored");
+        check(!view.ToJsonString().Contains("prow-secret") && !view.ToJsonString().Contains("tmdb-secret"), "F9: no secret value appears anywhere in the public view");
+        check(stored.ProwlarrApiKey == "prow-secret", "F9: the public view does not modify the stored configuration");
+        var blankSpaces = new PluginConfiguration { TmdbApiKey = "   " };
+        check(!(bool)SettingsMerger.ToPublicView(blankSpaces)["HasTmdbApiKey"]!, "F9: a whitespace key counts as not stored");
+
+        bool Merge(string json, out PluginConfiguration m)
+        {
+            var ok = SettingsMerger.TryMerge(stored, Js(json), out m, out var err);
+            return ok;
+        }
+        check(Merge("{\"ProwlarrApiKey\":\"\",\"TmdbApiKey\":\"\",\"CacheSizeMb\":4096}", out var m1) && m1.ProwlarrApiKey == "prow-secret" && m1.TmdbApiKey == "tmdb-secret" && m1.CacheSizeMb == 4096, "F9: an empty secret keeps the stored one");
+        check(Merge("{\"CacheSizeMb\":4096}", out var m2) && m2.ProwlarrApiKey == "prow-secret" && m2.TmdbApiKey == "tmdb-secret", "F9: an absent secret keeps the stored one");
+        check(Merge("{\"ProwlarrApiKey\":\"   \"}", out var m3) && m3.ProwlarrApiKey == "prow-secret", "F9: a whitespace secret keeps the stored one");
+        check(Merge("{\"ProwlarrApiKey\":null}", out var m4) && m4.ProwlarrApiKey == "prow-secret", "F9: a null secret keeps the stored one");
+        check(Merge("{\"ProwlarrApiKey\":\"new-key\"}", out var m5) && m5.ProwlarrApiKey == "new-key" && m5.TmdbApiKey == "tmdb-secret", "F9: a non-empty secret replaces the stored one");
+        check(Merge("{\"ClearTmdbApiKey\":true}", out var m6) && m6.TmdbApiKey == "" && m6.ProwlarrApiKey == "prow-secret", "F9: ClearTmdbApiKey clears only that key");
+        check(Merge("{\"ClearTmdbApiKey\":false}", out var m7) && m7.TmdbApiKey == "tmdb-secret", "F9: ClearTmdbApiKey=false keeps the key");
+        check(Merge("{\"TmdbApiKey\":\"fresh\",\"ClearTmdbApiKey\":true}", out var m8) && m8.TmdbApiKey == "fresh", "F9: a new value wins over Clear in the same payload");
+        check(Merge("{\"ClearProwlarrApiKey\":true,\"ClearTorznabApiKey\":true}", out var m9) && m9.ProwlarrApiKey == "" && m9.TorznabApiKey == "" && m9.TmdbApiKey == "tmdb-secret", "F9: several Clear flags in one payload");
+        check(Merge("{\"HasProwlarrApiKey\":false,\"HasTmdbApiKey\":false,\"ProwlarrApiKey\":\"\"}", out var m10) && m10.ProwlarrApiKey == "prow-secret" && m10.TmdbApiKey == "tmdb-secret", "F9: Has* fields in the payload are ignored");
+        check(Merge("{\"prowlarrapikey\":\"lower\"}", out var m11) && m11.ProwlarrApiKey == "lower", "F9: secret names are matched case-insensitively");
+        check(stored.ProwlarrApiKey == "prow-secret" && stored.TmdbApiKey == "tmdb-secret", "F9: a merge never modifies the stored configuration");
+        // round trip: what GET returns, sent back as is
+        var roundTrip = view.ToJsonString();
+        check(SettingsMerger.TryMerge(stored, Js(roundTrip), out var rt, out _) && rt.ProwlarrApiKey == "prow-secret" && rt.TmdbApiKey == "tmdb-secret", "F9: the page can send the public view back without losing a key");
+
+        // ---- ProwlarrLinks
+        const string baseUrl = "http://prowlarr.local:9696";
+        string R(string url) => ProwlarrLinks.RestoreApiKey(url, baseUrl, "k3y");
+        check(R(baseUrl + "/1/download?link=abc&file=x") == baseUrl + "/1/download?link=abc&file=x&apikey=k3y", "F9: the key is added to /1/download?...");
+        check(R(baseUrl + "/prowlarr/2/download") == baseUrl + "/prowlarr/2/download?apikey=k3y", "F9: the key is added to /prowlarr/2/download");
+        check(R(baseUrl + "/api/v1/indexer/3/download?link=a") == baseUrl + "/api/v1/indexer/3/download?link=a&apikey=k3y", "F9: the key is added to /api/v1/indexer/3/download");
+        check(R(baseUrl + "/dl/toloka/?path=abc&file=f") == baseUrl + "/dl/toloka/?path=abc&file=f&jackett_apikey=k3y", "F9: Jackett /dl/ gets jackett_apikey");
+        foreach (var path in new[] { "/api/v1/system/status", "/api/v1/indexer", "/1/api", "/api/v1/indexer/3", "/1/download/extra", "/x/download" })
+            check(R(baseUrl + path) == baseUrl + path, "F9: no key for " + path);
+        check(R("http://evil.example:9696/1/download?link=a") == "http://evil.example:9696/1/download?link=a", "F9: no key for a foreign host");
+        check(R("http://prowlarr.local:9697/1/download") == "http://prowlarr.local:9697/1/download", "F9: no key for another port");
+        check(R("https://prowlarr.local:9696/1/download") == "https://prowlarr.local:9696/1/download", "F9: no key for another scheme");
+        check(R(baseUrl + "/1/download/../../api/v1/system/status") == baseUrl + "/1/download/../../api/v1/system/status", "F9: no key for a path with .. that leaves the download link");
+        check(R(baseUrl + "/1/download/%2e%2e/%2e%2e/api/v1/system/status") == baseUrl + "/1/download/%2e%2e/%2e%2e/api/v1/system/status", "F9: no key for an encoded .. that leaves the download link");
+        check(R(baseUrl + "/1/download?apikey=own") == baseUrl + "/1/download?apikey=own", "F9: an existing key is not duplicated");
+        check(R("magnet:?xt=urn:btih:abc") == "magnet:?xt=urn:btih:abc", "F9: magnet links are untouched");
+        check(ProwlarrLinks.RestoreApiKey(baseUrl + "/1/download", baseUrl, "") == baseUrl + "/1/download" && ProwlarrLinks.RestoreApiKey(baseUrl + "/1/download", "", "k") == baseUrl + "/1/download", "F9: no key configured, nothing is added");
+        check(R(baseUrl + "/1/download?link=a#frag") == baseUrl + "/1/download?link=a&apikey=k3y#frag", "F9: the key goes before the fragment");
+        check(ProwlarrLinks.RestoreApiKey(baseUrl + "/1/download", baseUrl, "a b&c") == baseUrl + "/1/download?apikey=a%20b%26c", "F9: the key is escaped");
+        check(ProwlarrLinks.IsDownloadPath("/1/download") && ProwlarrLinks.IsDownloadPath("/a/b/12/download") && ProwlarrLinks.IsDownloadPath("/api/v1/indexer/3/download") && ProwlarrLinks.IsDownloadPath("/dl/x/") && ProwlarrLinks.IsDownloadPath("/jackett/dl/x/y"), "F9: IsDownloadPath accepts download links");
+        check(!ProwlarrLinks.IsDownloadPath("/api/v1/system/status") && !ProwlarrLinks.IsDownloadPath("/api/v1/indexer") && !ProwlarrLinks.IsDownloadPath("/1/api") && !ProwlarrLinks.IsDownloadPath("/dl") && !ProwlarrLinks.IsDownloadPath("/1/../download") && !ProwlarrLinks.IsDownloadPath("/x/download") && !ProwlarrLinks.IsDownloadPath("") && !ProwlarrLinks.IsDownloadPath(null), "F9: IsDownloadPath rejects other paths");
     }
 }

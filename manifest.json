@@ -6,13 +6,13 @@
     "overview": "Stream torrents instantly on Jellyfin without waiting for downloads. Features direct TorrServer streaming, Prowlarr search, and automated .strm library generation.",
     "owner": "d1st3f",
     "category": "General",
-    "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
+    "imageUrl": "https://raw.githubusercontent.com/D1st3f/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
         "version": "1.13.0.0",
         "changelog": "Library changes reach Jellyfin much faster: instead of reporting whole folders (which made Jellyfin rescan a category for about a minute after a merge or a new series), the plugin asks Jellyfin to refresh only the changed files, once per set of changes. A new version of a movie or an episode shows up within seconds without a full scan. While the plugin writes, Jellyfin's real-time monitor looks away from those folders, so it no longer starts a second, full refresh.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.13.0.0/Torr2Jelly_1.13.0.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.13.0.0/Torr2Jelly_1.13.0.0.zip",
         "checksum": "cf0eb8370b0bc2efb487c13f5d5a4581",
         "timestamp": "2026-12-26T15:16:17Z"
       },
@@ -20,7 +20,7 @@
         "version": "1.12.0.0",
         "changelog": "A preferred audio language replaces the built-in Ukrainian preference: Settings - Preferred audio language is Not set by default, and then no language is considered anywhere (search, quality profile, the automatic version in a language, notifications); set any language as preferred or required. Language chips show only the preferred language. Release names are read more carefully: a language word in a title is not an audio language, and track names such as 'Dolby Digital' no longer count. A series merge into a placeholder folder replaces the placeholder with the real episode and its watched state. The engine services no longer throw when Jellyfin shuts down.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.12.0.0/Torr2Jelly_1.12.0.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.12.0.0/Torr2Jelly_1.12.0.0.zip",
         "checksum": "b55e8fd97148b27637adcf6f133bf8ea",
         "timestamp": "2026-12-26T15:01:09Z"
       },
@@ -28,7 +28,7 @@
         "version": "1.11.0.0",
         "changelog": "Out-of-date releases are visible in the admin page: a Library section lists each release the stale check flagged, with the reason in plain words, what the tracker said and the replacement, plus Check now and Start over buttons; the Overview counts flagged releases and old versions waiting for the tracker to confirm; an item's \"Why is it missing\" panel shows the release state to administrators only; the stale-check settings live under Automation and the replacement notification under Notifications. Nothing is turned off while an engine switch is still running on the server.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.11.0.0/Torr2Jelly_1.11.0.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.11.0.0/Torr2Jelly_1.11.0.0.zip",
         "checksum": "db67ce7059a58cc0186ffa017f0ff49d",
         "timestamp": "2026-12-26T14:12:11Z"
       },
@@ -36,7 +36,7 @@
         "version": "1.10.1.0",
         "changelog": "A movie folder gets only movie.nfo (Jellyfin does not read a second <folder>.nfo next to it). An existing movie.nfo is never replaced: only missing TMDb/IMDb ids are added, the rest of the file stays byte for byte; files the plugin cannot write back exactly (other encodings, very large) are left alone, and Jellyfin's own stream details are never replaced.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.10.1.0/Torr2Jelly_1.10.1.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.10.1.0/Torr2Jelly_1.10.1.0.zip",
         "checksum": "1e7885c228e05a6ef6f4f1508748bd7e",
         "timestamp": "2026-12-26T13:55:56Z"
       },
@@ -44,7 +44,7 @@
         "version": "1.10.0.0",
         "changelog": "Abandoned releases are found and replaced automatically. The plugin remembers which tracker page each torrent came from and checks every few hours whether the page got a new torrent, whether the release disappeared, and (built-in engine) what the tracker answers for it (not registered, frozen). A replacement of the same or better quality takes the old one's place, the watched state stays; a worse one is added as another version. Nothing is removed before the replacement is written, nothing that is playing is touched, searches and downloads are limited. A tracker outage is not taken for removed releases.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.10.0.0/Torr2Jelly_1.10.0.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.10.0.0/Torr2Jelly_1.10.0.0.zip",
         "checksum": "0aa33f3a8e150c76306e2bea451947b0",
         "timestamp": "2026-12-26T13:37:09Z"
       },
@@ -52,7 +52,7 @@
         "version": "1.9.0.0",
         "changelog": "Admin page reworked: five tabs (Overview, Add, Library, Requests, Settings), settings in collapsible groups, streaming as one choice — Built-in (recommended) or External TorrServer — with an explicit switch that says what changes. Moving the list from TorrServer is one action; TorrServer's cache is not moved, the engine downloads again what is watched. Download and upload speeds on the overview. Existing External setups stay as they are.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.9.0.0/Torr2Jelly_1.9.0.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.9.0.0/Torr2Jelly_1.9.0.0.zip",
         "checksum": "b420d6c1846f05446842548c04447c42",
         "timestamp": "2026-12-26T13:27:41Z"
       },
@@ -60,7 +60,7 @@
         "version": "1.8.1.0",
         "changelog": "Built-in engine: no more crash at start with the VPN on (uTP and a port that NAT-PMP assigns later): the engine listens on the tunnel's own address.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.8.1.0/Torr2Jelly_1.8.1.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.8.1.0/Torr2Jelly_1.8.1.0.zip",
         "checksum": "98886fff36b519f1dd4f10a6774ae0c9",
         "timestamp": "2026-12-26T10:54:50Z"
       },
@@ -68,7 +68,7 @@
         "version": "1.8.0.0",
         "changelog": "A season a tracker lists as a title of its own with its own S01 (a TMDb season with a name, e.g. a later season under its own title) is now found and added as the right season of the series, only under strict checks (series and season title, season year, no foreign ids, only S01 in the files and no more episodes than TMDb has). A placeholder movie or series now shows why it is still empty: a status line at the top of its description and a 'Torr2Jelly: waiting' tag, visible on TV; removed once it is filled. Real items are never touched.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.8.0.0/Torr2Jelly_1.8.0.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.8.0.0/Torr2Jelly_1.8.0.0.zip",
         "checksum": "8b3cc29bad0f61e68cc1ef7b6ffc15e8",
         "timestamp": "2026-12-26T06:14:36Z"
       },
@@ -76,7 +76,7 @@
         "version": "1.7.0.1",
         "changelog": "Built-in engine: an unreadable folder in another tool's library no longer keeps the stream-address pass owed (a pass held only by unreadable folders is retried every 6 hours); credentials of an external TorrServer URL no longer appear in the log.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.7.0.1/Torr2Jelly_1.7.0.1.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.7.0.1/Torr2Jelly_1.7.0.1.zip",
         "checksum": "a5476b49878bcdfaa9f05da198eec24f",
         "timestamp": "2026-12-26T05:15:25Z"
       },
@@ -84,7 +84,7 @@
         "version": "1.7.0.0",
         "changelog": "Optional built-in stream engine (t2j-stream) in place of a separate TorrServer, off by default: the plugin downloads the engine for its platform from this release, checks its SHA-256, starts and supervises it. It keeps one disk budget for all torrents, seeds after watching under per-tracker rules, follows BEP 27 for private torrents, can run its own WireGuard tunnel with NAT-PMP port forwarding (fail-closed), and serves the same API, so switching rewrites the stream address in the plugin's .strm files only. External TorrServer stays the default and is untouched. New: a token or user:password for an external TorrServer (sent as Bearer or Basic), private tracker hosts for the engine.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.7.0.0/Torr2Jelly_1.7.0.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.7.0.0/Torr2Jelly_1.7.0.0.zip",
         "checksum": "1be6286bc7a70df13dda027a4dbb16fc",
         "timestamp": "2026-12-26T04:59:20Z"
       },
@@ -92,7 +92,7 @@
         "version": "1.6.3.0",
         "changelog": "A season map never gives two episodes the same name; a replacing release inherits the old map only when it is numbered the same way.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.6.3.0/Torr2Jelly_1.6.3.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.6.3.0/Torr2Jelly_1.6.3.0.zip",
         "checksum": "fcf07d176a2875320e0badcce1b8f76c",
         "timestamp": "2026-12-26T04:43:57Z"
       },
@@ -100,7 +100,7 @@
         "version": "1.6.2.0",
         "changelog": "Groundwork for seasons a tracker numbers as S01 (a season map in the library manifest, used once the automatic pick learns to match season titles). New and rewritten .strm files are written without a UTF-8 BOM (existing files are not rewritten for it).",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.6.2.0/Torr2Jelly_1.6.2.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.6.2.0/Torr2Jelly_1.6.2.0.zip",
         "checksum": "440ddfb82c07f2b85bab433abed182aa",
         "timestamp": "2026-12-26T04:25:34Z"
       },
@@ -108,7 +108,7 @@
         "version": "1.6.1.0",
         "changelog": "Changing a torrent's category carries the watched state of its files over and keeps the ids its old folder's NFO had. A file the plugin added is still checked for a carried-over 'watched' mark when Jellyfin created its item while the plugin was not running. Tests leave no temporary folders behind.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.6.1.0/Torr2Jelly_1.6.1.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.6.1.0/Torr2Jelly_1.6.1.0.zip",
         "checksum": "ee5f65d4e63347640715f4a5900362e5",
         "timestamp": "2026-12-26T03:39:57Z"
       },
@@ -116,7 +116,7 @@
         "version": "1.6.0.0",
         "changelog": "New library core. A library manifest records every file the plugin wrote; existing files never move on upgrade (the first run adopts them as they are), folders renamed by hand are followed, and a folder deleted by hand is not brought back. All writes go through a transaction with rollback. An unmounted or unreadable media root is never written to. New items appear in Jellyfin within seconds, without a manual library scan. One release-name parser (Ukrainian season and episode forms, absolute anime numbering, apostrophes); anime numbered 1..N is no longer reported missing. A new season goes into the series' existing folder; a Merge tool joins duplicate series folders with a dry run and carries the watched state over. If TorrServer renumbers files, each .strm follows its file.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.6.0.0/Torr2Jelly_1.6.0.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.6.0.0/Torr2Jelly_1.6.0.0.zip",
         "checksum": "2b33f499a63baeefe38cb7c10de3fcf7",
         "timestamp": "2026-12-26T03:12:29Z"
       },
@@ -124,7 +124,7 @@
         "version": "1.5.0.0",
         "changelog": "'Why isn't it here' panel on placeholder movies and series with missing episodes: state, last and next check, and for admins the candidates with the reason each was rejected, plus Take this / Search manually / Check now. 'I want to watch' requests for every user: TMDb search, per-user quotas, admin approval (optional auto-approve), statuses, Telegram notices; a user never learns about titles in libraries they cannot open. New Status tab (TorrServer, disks, cache size, run journal, Ukrainian-audio upgrade with Look again, prewarm). Labels in search results. No more polling every 400 ms on every page; the web client's index.html is no longer patched on disk.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.5.0.0/Torr2Jelly_1.5.0.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.5.0.0/Torr2Jelly_1.5.0.0.zip",
         "checksum": "6793f3b08f072cc7b9e77a58351578c7",
         "timestamp": "2026-12-26T01:58:52Z"
       },
@@ -132,7 +132,7 @@
         "version": "1.4.0.0",
         "changelog": "Quality and voice profile: Ukrainian audio required/preferred/any, maximum resolution, HDR preference and size limits, applied to new episodes, placeholder movies and Trending Add; every candidate gets a score or a reason it was rejected. Search results carry labels (UKR, resolution, DV/HDR, source, size per episode). Ukrainian audio upgrade: items known to lack Ukrainian audio get a Ukrainian release added as an extra version (the old one stays), at most 10 .torrent downloads per run, never items everyone has watched. Next-episode prewarm on the server while you watch. Telegram notifications (new episodes, filled placeholders, failures, low disk). A memory of downloaded .torrent files keeps private trackers from seeing the same grab again.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.4.0.0/Torr2Jelly_1.4.0.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.4.0.0/Torr2Jelly_1.4.0.0.zip",
         "checksum": "d4fc55b36651009c3fb7909787b9948a",
         "timestamp": "2026-12-26T01:51:18Z"
       },
@@ -140,7 +140,7 @@
         "version": "1.3.0.0",
         "changelog": "Faster starts. On Jellyfin 10.11 and later, TorrServer streams are offered to clients as a direct play through the server (with seeking), so Android TV no longer tries the internal TorrServer address first and loses seconds on a failed attempt; on 10.9/10.10 clients go straight to the remux. Can be turned off (Settings > Playback). New releases get their streams (duration, audio languages, HDR) probed right after they are added, only while the torrent is active anyway, at most 3 files per torrent and never while it is being watched; a nightly task fills in older items with strict limits. Writing stream details into NFO files is optional and off by default.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.3.0.0/Torr2Jelly_1.3.0.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.3.0.0/Torr2Jelly_1.3.0.0.zip",
         "checksum": "1e63d723291c90095044c4a60c85009b",
         "timestamp": "2026-12-26T01:34:11Z"
       },
@@ -148,7 +148,7 @@
         "version": "1.2.4.2",
         "changelog": "TorrServer settings are pushed even more carefully (a push restarts all torrents): a value TorrServer does not keep is remembered per field and value, so a blinking VPN port file or a new port does not push it again; a request TorrServer rejected (4xx) or never received is retried at most once an hour; after two unclear answers (timeout, 5xx) for the same values the plugin stops pushing them until its settings change or Jellyfin restarts; the same values are never pushed twice within an hour.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.2.4.2/Torr2Jelly_1.2.4.2.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.2.4.2/Torr2Jelly_1.2.4.2.zip",
         "checksum": "5bc1be6b64e14b1072a6923dbf795f8d",
         "timestamp": "2026-12-26T01:26:59Z"
       },
@@ -156,7 +156,7 @@
         "version": "1.2.4.1",
         "changelog": "Fixes on top of 1.2.4.0. A failed .torrent download is treated as a temporary error and retried within the hour instead of as 'no such release'. TorrServer settings: a value TorrServer accepted but did not keep is not pushed again until the plugin's settings change or Jellyfin restarts (a push restarts all torrents); a push that did not get through is retried at most once an hour; settings this TorrServer version does not have are left alone; the plugin waits for a VPN port script only while the port really changes.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.2.4.1/Torr2Jelly_1.2.4.1.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.2.4.1/Torr2Jelly_1.2.4.1.zip",
         "checksum": "019610c910f8e93d73845d672bb72f82",
         "timestamp": "2026-12-26T01:04:10Z"
       },
@@ -164,7 +164,7 @@
         "version": "1.2.4.0",
         "changelog": "Safety and tracker hygiene. Scan Library now shows a dry run and deletes orphaned .strm files only after confirmation, never when TorrServer is unreachable or returns an empty or suspicious list. The new-episode check no longer wakes torrents. Managed TorrServer settings: DHT and PEX off, upload limit (seeding), and settings are pushed only when they really differ (a push restarts all torrents). Each .torrent is downloaded once. API keys are no longer sent to the browser. Searching and adding raw releases can be limited to admins (off for non-admins by default). The watched-mark guard survives a restart.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.2.4.0/Torr2Jelly_1.2.4.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.2.4.0/Torr2Jelly_1.2.4.0.zip",
         "checksum": "5d62e86a78d36717c132f6bb28365ed9",
         "timestamp": "2026-12-26T00:46:26Z"
       },
@@ -172,7 +172,7 @@
         "version": "1.2.3.0",
         "changelog": "Fixes: the admin page no longer wipes the saved state of the new-episode and placeholder checks (everything was searched again after a restart); an episode or movie the plugin adds also loses a carried-over 'watched' mark when Jellyfin created its item before the plugin had registered the file.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.2.3.0/Torr2Jelly_1.2.3.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.2.3.0/Torr2Jelly_1.2.3.0.zip",
         "checksum": "0f481f19b544565569f25a0a04a02b40",
         "timestamp": "2026-12-13T12:25:25Z"
       },
@@ -180,7 +180,7 @@
         "version": "1.2.2.0",
         "changelog": "Watched state: an episode or movie the plugin adds also loses a carried-over 'watched' mark when Jellyfin created its item before the plugin had registered the file.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.2.2.0/Torr2Jelly_1.2.2.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.2.2.0/Torr2Jelly_1.2.2.0.zip",
         "checksum": "c7c29db8340b55d0d39093a578233f6f",
         "timestamp": "2026-12-13T12:21:17Z"
       },
@@ -188,7 +188,7 @@
         "version": "1.2.1.0",
         "changelog": "Watched state: only the episodes and placeholder movies the plugin itself brings in lose a 'watched' mark they arrive with (unless played after they were added). Play counts are no longer used to judge, since external players do not always count plays; nothing else in the library is touched.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.2.1.0/Torr2Jelly_1.2.1.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.2.1.0/Torr2Jelly_1.2.1.0.zip",
         "checksum": "de92502fce49ae0b29de42f6f8b24dd3",
         "timestamp": "2026-12-12T23:46:05Z"
       },
@@ -196,7 +196,7 @@
         "version": "1.2.0.0",
         "changelog": "Placeholder movies: the scheduled task also looks for a release for movies that are only placeholders, through the same verified Add as Trending now, with a per-movie back-off and the reason shown on the admin page. New episodes no longer show as watched when Jellyfin hands them a mark they never earned (play count 0).",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.2.0.0/Torr2Jelly_1.2.0.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.2.0.0/Torr2Jelly_1.2.0.0.zip",
         "checksum": "31b1d96f33ed010c35ed5f92e21f1a65",
         "timestamp": "2026-12-12T23:34:02Z"
       },
@@ -204,7 +204,7 @@
         "version": "1.1.1.0",
         "changelog": "New episodes: single episodes, seasons and multi-season packs are all taken when they hold a missing episode. A release that shares episodes with the library is added next to it; Jellyfin shows the shared episodes as versions of one episode. Only the season's own release, re-released with more episodes, still replaces the old torrent in place.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.1.1.0/Torr2Jelly_1.1.1.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.1.1.0/Torr2Jelly_1.1.1.0.zip",
         "checksum": "8321a853fcfed1e1caae25ed727e944a",
         "timestamp": "2026-12-12T20:05:11Z"
       },
@@ -212,7 +212,7 @@
         "version": "1.1.0.1",
         "changelog": "New episodes: a scheduled task (every 3 hours) checks the library's series against TMDb and adds episodes that have aired once a tracker has them, under the usual tracker and freeleech rules. A season re-released with more episodes replaces the old torrent in place, so episode files keep their names and watched state. Releases that only partly overlap what is there are refused. New section on the admin page: switches, per-series status, per-series watch checkbox, Check now. Optional: fill series placeholders automatically. Trending Add can optionally take releases without ids when title and year match exactly (off by default).",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.1.0.1/Torr2Jelly_1.1.0.1.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.1.0.1/Torr2Jelly_1.1.0.1.zip",
         "checksum": "be4ffed4f5eef2c0a6d89a6fad922a38",
         "timestamp": "2026-12-12T14:32:32Z"
       },
@@ -220,7 +220,7 @@
         "version": "1.0.25.0",
         "changelog": "Find releases by id: indexers that support it (Prowlarr, Torznab) are asked for a title's IMDb / TVDB / TMDb id, next to the search by name, for a movie's versions, a series' seasons and the Trending Add. Series pages no longer leave out later seasons (the name is also searched without the series' first year) and list the series' own releases first. Titles in scripts the trackers do not use (e.g. Japanese) no longer return unrelated releases. An IMDb id typed into a search box is searched as an id. Trending Add recognises Ukrainian audio written as 2xUkr/Eng and can verify torrents that carry binary digests. The TorrServer status follows the page language. Builds are checked against Jellyfin 10.9 to 12.4.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.25.0/Torr2Jelly_1.0.25.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.25.0/Torr2Jelly_1.0.25.0.zip",
         "checksum": "e978ab50b03c5f1739cfa6d0a4ebe279",
         "timestamp": "2026-11-21T07:42:51Z"
       },
@@ -228,7 +228,7 @@
         "version": "1.0.24.4",
         "changelog": "Fix Trending now posters stacking vertically on mobile or clients without Jellyfin's optional scroller styles. Explicitly keep a single horizontal, scrollable row while retaining native responsive poster sizes and avoiding the managed itemsContainer lifecycle.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.24.4/Torr2Jelly_1.0.24.4.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.24.4/Torr2Jelly_1.0.24.4.zip",
         "checksum": "0832d89544fa606e4ebf4d59f5a3a12d",
         "timestamp": "2026-10-25T10:53:16Z"
       },
@@ -236,7 +236,7 @@
         "version": "1.0.24.3",
         "changelog": "Native Jellyfin styling for Trending now and movie details: matching posters, spacing, typography, theme colors, icons, ratings and cast. Keep Trending directly below library folders. Improve keyboard focus and background refresh. Avoid native list lifecycle conflicts during navigation. Includes the newer-Jellyfin movie-details compatibility fix.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.24.3/Torr2Jelly_1.0.24.3.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.24.3/Torr2Jelly_1.0.24.3.zip",
         "checksum": "361255df9c6b81e77a985f1d0fd897cb",
         "timestamp": "2026-10-25T03:36:42Z"
       },
@@ -244,7 +244,7 @@
         "version": "1.0.24.1",
         "changelog": "Fix movie details failing on newer Jellyfin versions because the library query return type changed. Existing-library links are optional and cannot break movie details or verified adds. Place Trending now directly below the media-library folders, including when those folders load late.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.24.1/Torr2Jelly_1.0.24.1.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.24.1/Torr2Jelly_1.0.24.1.zip",
         "checksum": "9fbbf8f4f6c3c3f7945b756eb2fe6444",
         "timestamp": "2026-10-24T23:35:26Z"
       },
@@ -252,7 +252,7 @@
         "version": "1.0.24.0",
         "changelog": "Trending TMDB movies on the Jellyfin Web home screen, with movie details, cast, IMDb ratings and background Add jobs. Automatic torrent selection requires matching IDs, title, year, info-hash and movie files; otherwise a placeholder is kept. Ukrainian audio hints are preferred; freeleech and seeders are required. Durable quarantine and recovery protect rejected candidates and manual additions.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.24.0/Torr2Jelly_1.0.24.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.24.0/Torr2Jelly_1.0.24.0.zip",
         "checksum": "f0cfed46f4b0e5480fb0fbcb9126f1d5",
         "timestamp": "2026-10-24T23:18:38Z"
       },
@@ -260,7 +260,7 @@
         "version": "1.0.23.0",
         "changelog": "Add a release from a .torrent file as well as a magnet link: on the admin page (Add torrent tab), and from a movie's or series' page. Files are uploaded to TorrServer, so private-tracker announce URLs and passkeys are kept. Administrators only; files up to 4 MB.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.23.0/Torr2Jelly_1.0.23.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.23.0/Torr2Jelly_1.0.23.0.zip",
         "checksum": "a26c98e63dd14d22e14fef4c019d3bf5",
         "timestamp": "2026-10-23T18:52:06Z"
       },
@@ -268,7 +268,7 @@
         "version": "1.0.22.1",
         "changelog": "The text areas on the plugin's admin page (bulk titles, magnet links) are styled like Jellyfin's native inputs.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.22.1/Torr2Jelly_1.0.22.1.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.22.1/Torr2Jelly_1.0.22.1.zip",
         "checksum": "b813f37a8ac0e809dc8cafce95cf51fd",
         "timestamp": "2026-10-23T17:57:48Z"
       },
@@ -276,7 +276,7 @@
         "version": "1.0.22.0",
         "changelog": "Search shows only freeleech releases by default (one switch in the settings; release-type and tier chips are gone, rows show tracker, size and seeders). Series placeholders, TMDb title lookup with a bulk Placeholders tab, and an admin-only 'add as placeholder' block on Jellyfin's search page. Torrent version rows show size and live seeders instead of the hash tail.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.22.0/Torr2Jelly_1.0.22.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.22.0/Torr2Jelly_1.0.22.0.zip",
         "checksum": "37074a76dd0f3c7ab08fb089bed18da4",
         "timestamp": "2026-10-23T17:29:50Z"
       },
@@ -284,7 +284,7 @@
         "version": "1.0.21.0",
         "changelog": "Movie placeholders: titles that have no stream yet can be listed in the library with their poster and metadata. Adding a release from the movie page replaces the placeholder with the real stream. New admin endpoint POST /Plugins/Torr2Jelly/Placeholders.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.21.0/Torr2Jelly_1.0.21.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.21.0/Torr2Jelly_1.0.21.0.zip",
         "checksum": "395c2cdf1fcb98a0667427ba240f0e0d",
         "timestamp": "2026-10-23T16:23:12Z"
       },
@@ -292,7 +292,7 @@
         "version": "1.0.20.1",
         "changelog": "The search button in the movie and series release dialogs is now aligned with its search field.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.20.1/Torr2Jelly_1.0.20.1.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.20.1/Torr2Jelly_1.0.20.1.zip",
         "checksum": "9cda3b96d2d01545a42717ffaca9a978",
         "timestamp": "2026-10-19T23:58:40Z"
       },
@@ -300,7 +300,7 @@
         "version": "1.0.20.0",
         "changelog": "Native Jellyfin look: the search page section, the item-page dialogs and the settings page are rebuilt from Jellyfin's own components and theme colors (no external fonts or styles). Series pages can add a release straight into the series' folder, season by season. Regular users can only add magnet links, info-hashes or links from the configured indexers. Rewritten README and MIT license file.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.20.0/Torr2Jelly_1.0.20.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.20.0/Torr2Jelly_1.0.20.0.zip",
         "checksum": "ba201dd653a753bbc9a66192d37f8f52",
         "timestamp": "2026-10-19T23:19:41Z"
       },
@@ -308,7 +308,7 @@
         "version": "1.0.19.2",
         "changelog": "Restore the search and item-page integration on Jellyfin 12.x: the search script is now added to the web client page while it is served instead of patching the read-only index.html. Deleting or replacing alternate versions now also works for items in Jellyfin libraries outside the plugin's categories.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.19.2/Torr2Jelly_1.0.19.2.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.19.2/Torr2Jelly_1.0.19.2.zip",
         "checksum": "f5e0222ccfed8a827f2e85b004d3aa82",
         "timestamp": "2026-10-19T21:55:12Z"
       },
@@ -316,7 +316,7 @@
         "version": "1.0.19.1",
         "changelog": "Fix HTTP 401 on the Torr2Jelly settings page with newer Jellyfin servers that disable legacy authorization: the page now sends the standard Authorization header.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.19.1/Torr2Jelly_1.0.19.1.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.19.1/Torr2Jelly_1.0.19.1.zip",
         "checksum": "91762efe578929306f8b2bc9be09f689",
         "timestamp": "2026-10-19T21:18:33Z"
       },
@@ -324,7 +324,7 @@
         "version": "1.0.19.0",
         "changelog": "Security & data-safety hardening: plugin API now requires Jellyfin login (admin for management), safe .strm cleanup that never deletes outside category folders or when TorrServer is unreachable, alternate versions survive sync, indexer API keys no longer exposed to clients, settings save merges instead of resetting fields, Jellyfin 10.11 scheduled-task compatibility, BaseUrl-safe search integration.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.19.0/Torr2Jelly_1.0.19.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.19.0/Torr2Jelly_1.0.19.0.zip",
         "checksum": "a4b57bb427d0df01166acc609472444d",
         "timestamp": "2026-10-19T21:06:41Z"
       },
@@ -332,7 +332,7 @@
         "version": "1.0.18.0",
         "changelog": "Multi-version and alternate torrent stream support: add alternative torrent releases directly from item details page in Jellyfin Web, slide-out stream management drawer, native Jellyfin multi-version stream switching, replace obsolete streams, and deduplication protection.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.18.0/Torr2Jelly_1.0.18.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.18.0/Torr2Jelly_1.0.18.0.zip",
         "checksum": "c39f19bcf8bc0a611841e0bb0ec351a1",
         "timestamp": "2026-10-19T13:56:00Z"
       },
@@ -340,7 +340,7 @@
         "version": "1.0.17.1",
         "changelog": "Fix movie title localization and NFO locking: expanded NoiseTokensRegex to strip bdremux, uhdremux, and release noise, pre-extract year before noise truncation, and omit English <title> tags in NFO files so Jellyfin resolves localized Ukrainian titles from TMDB.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.17.1/Torr2Jelly_1.0.17.1.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.17.1/Torr2Jelly_1.0.17.1.zip",
         "checksum": "954691590f3914f72f7b5596b7638855",
         "timestamp": "2026-10-19T11:25:00Z"
       },
@@ -348,7 +348,7 @@
         "version": "1.0.17.0",
         "changelog": "Automatic library deduplication and obsolete file/folder purge: StrmEngine automatically detects and deletes duplicate legacy .strm files and .nfo sidecars when naming schemes/templates change, cleans up empty directories, purges deleted torrent orphans on library sync, and improves multi-season parsing in TitleCleaner.",
         "targetAbi": "10.9.0.0",
-        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.0.17.0/Torr2Jelly_1.0.17.0.zip",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.0.17.0/Torr2Jelly_1.0.17.0.zip",
         "checksum": "2f893200439bbe94d448ea463d4dde7c",
         "timestamp": "2026-10-19T10:45:00Z"
       }

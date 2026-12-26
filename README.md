@@ -87,7 +87,7 @@ One binary serves all of these versions. Every build is checked against the asse
    - Repository name: `Torr2Jelly Repository`
    - Repository URL:
      ```text
-     https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/manifest.json
+     https://raw.githubusercontent.com/D1st3f/jellyfin-plugin-torr2jelly/main/manifest.json
      ```
 2. Open the **Catalog** tab, find **Torr2Jelly** and install it.
 3. Restart Jellyfin.
@@ -365,7 +365,7 @@ Check the library removes the `.strm` files of torrents that are no longer in To
 You need the .NET 8 SDK.
 
 ```bash
-git clone https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly.git
+git clone https://github.com/D1st3f/jellyfin-plugin-torr2jelly.git
 cd jellyfin-plugin-torr2jelly
 dotnet build -c Release
 ```

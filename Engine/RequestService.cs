@@ -12,9 +12,10 @@ namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 /// <summary>The caller of a request action.</summary>
 public sealed record RequestUser(Guid Id, string Name, bool IsAdmin);
 
-/// <summary>Something an administrator may want to hear about (a channel such as Telegram subscribes to it).</summary>
-/// <param name="Kind">new_request (waits for approval) | approved | start_failed.</param>
-public sealed record RequestNotice(string Kind, string Title, int? Year, string UserName);
+/// <summary>Something an administrator may want to hear about (the notifier sends it to Telegram).</summary>
+/// <param name="Kind">new_request (waits for approval) | start_failed.</param>
+/// <param name="Code">For start_failed: why (category_unavailable, tmdb_failed, ...).</param>
+public sealed record RequestNotice(string Kind, string Title, int? Year, string UserName, string? Code = null);
 
 /// <summary>The outcome of <see cref="RequestService.CreateAsync"/>: an error code, or the request.</summary>
 public sealed record RequestCreateResult(string? Error, RequestViewDto? Request, Guid? ItemId = null);
@@ -62,9 +63,15 @@ public sealed class RequestService
         ILibraryManager library,
         ILogger<RequestService> logger,
         RunJournal? journal = null,
-        ItemVisibility? visibility = null)
+        ItemVisibility? visibility = null,
+        Notifications.Notifier? notifier = null)
     {
         _visibility = visibility;
+        if (notifier != null)
+        {
+            Notice += notice => Announce(notifier, notice);
+        }
+
         _store = store;
         _engine = engine;
         _tmdb = tmdb;
@@ -336,7 +343,7 @@ public sealed class RequestService
             var code = ex is TmdbException tmdb ? tmdb.Code : ex is DiscoveryException discovery ? discovery.Code : "start_failed";
             var failed = _store.Update(id, r => r.Problem = code) ?? request;
             run?.Fail(ex);
-            Raise(new RequestNotice("start_failed", failed.Title, failed.Year, failed.UserName));
+            Raise(new RequestNotice("start_failed", failed.Title, failed.Year, failed.UserName, code));
             return View(failed, admin);
         }
     }
@@ -765,6 +772,22 @@ public sealed class RequestService
         {
             _scanPending.TryRemove(requestId, out _);
             Invalidate();
+        }
+    }
+
+    // A new request (for the administrator to decide) and a request whose fulfilment could not start. That a requested
+    // title arrived is told by the notices of the jobs that bring it (placeholder filled, episodes added).
+    private static void Announce(Notifications.Notifier notifier, RequestNotice notice)
+    {
+        var what = notice.Title + (notice.Year is { } year ? $" ({year.ToString(CultureInfo.InvariantCulture)})" : string.Empty);
+        var who = string.IsNullOrEmpty(notice.UserName) ? string.Empty : $" від {notice.UserName}";
+        if (notice.Kind == "new_request")
+        {
+            notifier.Publish(Notifications.NotificationKind.NewRequest, $"🙋 Новий запит{who}: {what}. Чекає схвалення на вкладці «Запити».");
+        }
+        else if (notice.Kind == "start_failed")
+        {
+            notifier.Publish(Notifications.NotificationKind.Failure, $"⚠️ Запит{who} на «{what}» не вдалося почати виконувати{(notice.Code == null ? "." : ": " + notice.Code)}");
         }
     }
 

@@ -470,7 +470,7 @@ public partial class StrmEngine
             return;
         }
 
-        _notifier.Notify(new[] { folderPath });
+        _notifier.NotifyFolders(new[] { folderPath }, GetManagedRoots());
     }
 
     public void TriggerLibraryScan()

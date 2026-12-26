@@ -16,6 +16,8 @@ using Jellyfin.Plugin.Torr2Jelly.Configuration;
 using Jellyfin.Plugin.Torr2Jelly.Daemon;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.IO;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Engine;
@@ -377,7 +379,9 @@ public partial class StrmEngine
         TorrServerDaemonManager daemonManager,
         IHttpClientFactory httpClientFactory,
         MediaProbeCache? probeCache = null,
-        WatchedStateGuard? watchedGuard = null)
+        WatchedStateGuard? watchedGuard = null,
+        IProviderManager? providerManager = null,
+        IFileSystem? fileSystem = null)
     {
         _logger = logger;
         _probeCache = probeCache;
@@ -393,7 +397,7 @@ public partial class StrmEngine
         _roots.KnowsFilesBelow = _manifest.KnowsFilesBelow;
         _roots.HasContentHint = HasContentHint;
         _index = new LibraryIndex(logger);
-        _notifier = new LibraryChangeNotifier(libraryMonitor, libraryManager, logger);
+        _notifier = new LibraryChangeNotifier(libraryMonitor, libraryManager, logger, providerManager, fileSystem);
         _discoveryMarkers = new DiscoveryMarkerStore(appPaths.DataPath);
         _journalDir = Path.Combine(appPaths.DataPath, "torr2jelly", "journal");
 
@@ -672,7 +676,7 @@ public partial class StrmEngine
         FlushManifest();
         if (tx.HasChanges)
         {
-            _notifier.Notify(tx.ChangedDirectories, roots);
+            _notifier.NotifyChanges(tx.FinalState.Keys, tx.CreatedDirectories, tx.RemovedDirectories, tx.ChangedDirectories, roots);
             RaiseStrmFilesWritten(tx);
         }
     }

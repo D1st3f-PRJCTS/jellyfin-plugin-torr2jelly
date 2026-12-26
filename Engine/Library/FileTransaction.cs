@@ -79,6 +79,15 @@ internal sealed class FileTransaction : IDisposable
     /// </summary>
     public IReadOnlyDictionary<string, string?> FinalState => _finalState;
 
+    /// <summary>The folders this transaction made (from its journal; their parents are not listed).</summary>
+    public IReadOnlyCollection<string> CreatedDirectories => DirectoriesBy("mkdir");
+
+    /// <summary>The folders this transaction removed (from its journal; their parents are not listed).</summary>
+    public IReadOnlyCollection<string> RemovedDirectories => DirectoriesBy("rmdir");
+
+    private List<string> DirectoriesBy(string op)
+        => _ops.Where(o => o.Op == op).Select(o => o.Path).Distinct(RootPolicy.PathComparer).ToList();
+
     // ------------------------------------------------------------------------------------------------------------
     // Changes
     // ------------------------------------------------------------------------------------------------------------

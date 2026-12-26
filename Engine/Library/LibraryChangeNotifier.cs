@@ -4,34 +4,248 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.IO;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 
+/// <summary>A refresh Jellyfin is asked for: the folder item to refresh, its path, and the paths whose items get their metadata refreshed.</summary>
+internal sealed record RefreshTarget(Guid ItemId, string AnchorPath, IReadOnlyList<string> Paths);
+
 /// <summary>
-/// Tells Jellyfin which folders the plugin just changed, so that new items appear (and removed ones go) without a
-/// library scan. <see cref="ILibraryMonitor.ReportFileSystemChanged"/> refreshes the nearest known item of each folder
-/// after Jellyfin's own short "library monitor delay" (a few seconds), instead of the 45 seconds the
-/// begin/complete pair waits. Works the same in Jellyfin 10.9 to 12.x; if the call is ever missing it falls back to the
-/// begin/complete pair, and as a last resort to a library scan.
+/// Tells Jellyfin what the plugin just changed, so that new items appear (and removed ones go) without a library scan,
+/// and only the changed items are refreshed.
 /// </summary>
+/// <remarks>
+/// <para>
+/// Targeted refresh (<see cref="NotifyChanges"/>): for each change the nearest existing folder item is refreshed through
+/// <see cref="IProviderManager.QueueRefresh"/> with <see cref="MetadataRefreshOptions.RefreshPaths"/> set to the changed
+/// paths, as Jellyfin's own Live TV recordings do. Refreshing a folder item validates its children, so new files become
+/// items (ItemAdded fires) and vanished ones are removed (ItemRemoved fires), but only the items whose path is listed get
+/// their metadata refreshed. Without RefreshPaths Jellyfin would refresh every item below the folder; and the folder
+/// reported by <see cref="ILibraryMonitor.ReportFileSystemChanged"/> grows to the whole library whenever a new top-level
+/// folder appears or two sibling folders change within Jellyfin's library monitor delay (FileRefresher rebases to the
+/// parent). A new movie or series therefore refreshed the whole library before; now it refreshes the library folder
+/// with only the new paths listed (a series still refreshes its own metadata, see Folder.RefreshAllMetadataForContainer).
+/// </para>
+/// <para>
+/// When IProviderManager is not available (tests) or the call is missing, the changes fall back to
+/// <see cref="ILibraryMonitor.ReportFileSystemChanged"/> per folder; then to the begin/complete pair (45 seconds later);
+/// and as a last resort to a library scan. Works the same in Jellyfin 10.9 to 12.x.
+/// </para>
+/// </remarks>
 internal sealed class LibraryChangeNotifier
 {
+    private const int MaxFolderWalkDepth = 4;
+
     private readonly ILibraryMonitor _monitor;
     private readonly ILibraryManager _libraryManager;
     private readonly ILogger _logger;
+    private readonly IProviderManager? _providers;
+    private readonly IFileSystem? _fileSystem;
     private bool _directCallMissing;
+    private bool _queueMissing;
 
-    public LibraryChangeNotifier(ILibraryMonitor monitor, ILibraryManager libraryManager, ILogger logger)
+    public LibraryChangeNotifier(ILibraryMonitor monitor, ILibraryManager libraryManager, ILogger logger, IProviderManager? providers = null, IFileSystem? fileSystem = null)
     {
         _monitor = monitor;
         _libraryManager = libraryManager;
         _logger = logger;
+        _providers = providers;
+        _fileSystem = fileSystem;
+    }
+
+    /// <summary>
+    /// Reports the changes of a committed transaction: the files it wrote or deleted and the folders it made or removed.
+    /// <paramref name="changedDirectories"/> is what the folder-level fallback reports when no targeted refresh can be
+    /// queued. <paramref name="roots"/> stops the walk upward: nothing above a root is refreshed.
+    /// </summary>
+    public void NotifyChanges(
+        IEnumerable<string> changedFiles,
+        IEnumerable<string> createdDirectories,
+        IEnumerable<string> removedDirectories,
+        IEnumerable<string> changedDirectories,
+        IReadOnlyList<CategoryRoot>? roots = null)
+    {
+        if (_providers == null || _fileSystem == null || _queueMissing)
+        {
+            Notify(changedDirectories, roots);
+            return;
+        }
+
+        var files = changedFiles.ToList();
+        var dirs = createdDirectories.Concat(removedDirectories).ToList();
+
+        var (targets, unresolved) = Plan(files, dirs, roots, FindFolderItem, StrmFilesIn);
+        var fallback = new List<string>(unresolved);
+        foreach (var target in targets)
+        {
+            if (!Queue(target))
+            {
+                fallback.Add(target.AnchorPath);
+            }
+        }
+
+        if (fallback.Count > 0)
+        {
+            Notify(fallback, roots);
+        }
+    }
+
+    /// <summary>
+    /// Reports whole folders (an explicit "refresh this folder"): every file and folder below each one (a few levels
+    /// deep) is treated as changed, so the folder's items are refreshed without growing to the whole library.
+    /// </summary>
+    public void NotifyFolders(IEnumerable<string> folders, IReadOnlyList<CategoryRoot>? roots = null)
+    {
+        var list = folders.Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
+        if (_providers == null || _fileSystem == null || _queueMissing)
+        {
+            Notify(list, roots);
+            return;
+        }
+
+        var files = new List<string>();
+        var dirs = new List<string>();
+        foreach (var folder in list)
+        {
+            dirs.Add(folder);
+            if (!Directory.Exists(folder))
+            {
+                continue;
+            }
+
+            try
+            {
+                var options = new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = MaxFolderWalkDepth, IgnoreInaccessible = true };
+                dirs.AddRange(Directory.EnumerateDirectories(folder, "*", options));
+                files.AddRange(Directory.EnumerateFiles(folder, "*.strm", options));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogDebug(ex, "Could not list {Folder}", folder);
+            }
+        }
+
+        NotifyChanges(files, dirs, Array.Empty<string>(), list, roots);
+    }
+
+    /// <summary>
+    /// Which folder items to refresh with which paths. A changed .strm is listed itself. Any other changed file (an NFO,
+    /// an image) stands for the .strm it belongs to: the same-named one (a sidecar such as <c>name.nfo</c> or
+    /// <c>name-thumb.jpg</c>), else its folder and every .strm in it (<c>movie.nfo</c>, <c>tvshow.nfo</c>, a poster).
+    /// Folders made or removed are listed too, roots never. Each path goes to its nearest folder that exists and is a
+    /// Jellyfin item (<paramref name="findFolderItem"/>), never above a root, together with the folders between them, so
+    /// that the items Jellyfin creates there get their metadata as well. Paths without such a folder are returned apart.
+    /// </summary>
+    internal static (List<RefreshTarget> Targets, List<string> Unresolved) Plan(
+        IEnumerable<string> changedFiles,
+        IEnumerable<string> changedDirectories,
+        IReadOnlyList<CategoryRoot>? roots,
+        Func<string, Guid?> findFolderItem,
+        Func<string, IEnumerable<string>> strmFilesIn)
+    {
+        bool IsRoot(string path) => roots != null && roots.Any(r => RootPolicy.PathEquals(RootPolicy.Canonicalize(r.Dir) ?? r.Dir, path));
+
+        var paths = new HashSet<string>(RootPolicy.PathComparer);
+        foreach (var file in changedFiles)
+        {
+            var path = RootPolicy.Canonicalize(file);
+            if (path == null)
+            {
+                continue;
+            }
+
+            if (path.EndsWith(".strm", StringComparison.OrdinalIgnoreCase))
+            {
+                paths.Add(path);
+                continue;
+            }
+
+            var dir = Path.GetDirectoryName(path);
+            if (string.IsNullOrEmpty(dir))
+            {
+                continue;
+            }
+
+            var strms = strmFilesIn(dir).Select(RootPolicy.Canonicalize).OfType<string>().ToList();
+            var name = Path.GetFileNameWithoutExtension(path);
+            var owners = strms.Where(s => name.StartsWith(Path.GetFileNameWithoutExtension(s), StringComparison.OrdinalIgnoreCase)).ToList();
+            if (owners.Count > 0)
+            {
+                paths.UnionWith(owners);
+                continue;
+            }
+
+            if (!IsRoot(dir))
+            {
+                paths.Add(dir);
+            }
+
+            paths.UnionWith(strms);
+        }
+
+        foreach (var dir in changedDirectories)
+        {
+            var path = RootPolicy.Canonicalize(dir);
+            if (path != null && !IsRoot(path))
+            {
+                paths.Add(path);
+            }
+        }
+
+        var byItem = new Dictionary<Guid, (string Anchor, HashSet<string> Paths)>();
+        var unresolved = new List<string>();
+        foreach (var path in paths.OrderBy(p => p, StringComparer.Ordinal))
+        {
+            string? anchor = null;
+            Guid itemId = Guid.Empty;
+            for (var current = path; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+            {
+                if (findFolderItem(current) is { } id)
+                {
+                    anchor = current;
+                    itemId = id;
+                    break;
+                }
+
+                if (IsRoot(current))
+                {
+                    break;
+                }
+            }
+
+            if (anchor == null)
+            {
+                unresolved.Add(path);
+                continue;
+            }
+
+            if (!byItem.TryGetValue(itemId, out var entry))
+            {
+                entry = (anchor, new HashSet<string>(RootPolicy.PathComparer));
+                byItem[itemId] = entry;
+            }
+
+            // The path and every folder between it and the anchor: new items on the way need their metadata too.
+            entry.Paths.Add(path);
+            for (var between = Path.GetDirectoryName(path); !string.IsNullOrEmpty(between) && !RootPolicy.PathEquals(between, anchor) && RootPolicy.IsInsideOrEqual(anchor, between); between = Path.GetDirectoryName(between))
+            {
+                entry.Paths.Add(between);
+            }
+        }
+
+        var targets = byItem
+            .Select(kv => new RefreshTarget(kv.Key, kv.Value.Anchor, kv.Value.Paths.OrderBy(p => p, StringComparer.Ordinal).ToList()))
+            .OrderBy(t => t.AnchorPath, StringComparer.Ordinal)
+            .ToList();
+        return (targets, unresolved);
     }
 
     /// <summary>
     /// Reports the folders (deduplicated; a folder that no longer exists is reported through its nearest existing
-    /// parent). <paramref name="roots"/> stops the walk upward: nothing above a root is reported.
+    /// parent) through <see cref="ILibraryMonitor.ReportFileSystemChanged"/>. <paramref name="roots"/> stops the walk upward.
     /// </summary>
     public void Notify(IEnumerable<string> directories, IReadOnlyList<CategoryRoot>? roots = null)
     {
@@ -82,6 +296,68 @@ internal sealed class LibraryChangeNotifier
 
         return null;
     }
+
+    // A folder that exists and is a Jellyfin item. A folder that is gone may still have its item: skipping it lets the
+    // refresh go to the first parent that exists, which then drops the vanished children.
+    private Guid? FindFolderItem(string path)
+    {
+        if (!Directory.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            var item = _libraryManager.FindByPath(path, true);
+            return item == null || item.Id == Guid.Empty ? null : item.Id;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not look up the library item of {Path}", path);
+            return null;
+        }
+    }
+
+    private static IEnumerable<string> StrmFilesIn(string dir)
+    {
+        try
+        {
+            return Directory.Exists(dir) ? Directory.EnumerateFiles(dir, "*.strm").ToList() : Enumerable.Empty<string>();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Enumerable.Empty<string>();
+        }
+    }
+
+    private bool Queue(RefreshTarget target)
+    {
+        try
+        {
+            QueueRefresh(target);
+            _logger.LogInformation("Asked Jellyfin to refresh {Count} path(s) below {Path}", target.Paths.Count, target.AnchorPath);
+            return true;
+        }
+        catch (Exception ex) when (ex is MissingMethodException or MissingFieldException or TypeLoadException)
+        {
+            _queueMissing = true;
+            _logger.LogWarning("This Jellyfin version cannot queue a targeted refresh ({Type}); reporting changed folders instead", ex.GetType().Name);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Queueing the refresh of {Path} failed", target.AnchorPath);
+            return false;
+        }
+    }
+
+    // Kept apart (and never inlined) so that a Jellyfin version without these members fails inside Queue's try.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void QueueRefresh(RefreshTarget target)
+        => _providers!.QueueRefresh(
+            target.ItemId,
+            new MetadataRefreshOptions(new DirectoryService(_fileSystem!)) { RefreshPaths = target.Paths.ToArray() },
+            RefreshPriority.High);
 
     private void Report(string path)
     {

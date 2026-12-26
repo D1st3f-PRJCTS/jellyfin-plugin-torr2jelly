@@ -179,20 +179,28 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
     }
 
     // TorrServer's "/settings set" drops every torrent and restarts its client, which cuts off every running
-    // playback. So it is only sent when a managed value really differs. A set that did not reach TorrServer is tried
-    // again at most once per StuckRetryAfter. A value that TorrServer does not keep after a set reached it (one it
-    // normalises or moves, like a ".tsc" folder inside the cache path) is remembered per field and no longer counts
-    // as a difference until the plugin wants another value for that field (or Jellyfin restarts): every attempt
-    // would cut off all playback again for nothing, whatever else in the desired state changes meanwhile.
-    private string? _stuckFingerprint;
-    private DateTime _stuckUntilUtc;
+    // playback. So it is only sent when a managed value really differs, and never twice within StuckRetryAfter for
+    // the same values (a set that was not sent or not applied, a value changed by hand again): only a change of the
+    // plugin's own values goes through at once. A value TorrServer does not keep is remembered per field and no
+    // longer counts as a difference (see _notKept).
+    private Dictionary<string, object>? _lastSent;
+    private DateTime _lastSentUntilUtc;
 
-    // The values of the last set that reached TorrServer, until a cycle finds no difference. A field of it that
-    // TorrServer reports otherwise later (no read-back answer, or a change it made on its own) is not kept.
-    private Dictionary<string, object>? _lastDelivered;
+    // The last set that may have been applied, until a cycle finds no difference: the values sent, TorrServer's
+    // values of the differing fields before it, and whether the next cycle still has to tell whether it was applied
+    // at all (no read-back after a 2xx, a 5xx, a timeout after sending).
+    private sealed record PendingSet(Dictionary<string, object> Sent, Dictionary<string, string?> Before, bool NeedsCheck);
 
-    // Field -> the desired value TorrServer did not keep.
+    private PendingSet? _pending;
+
+    // Field -> the desired value TorrServer did not keep. It stays out of the comparison until the plugin wants
+    // another value there, or TorrServer itself shows that value (then a later change by hand is corrected again).
     private readonly Dictionary<string, object> _notKept = new(StringComparer.Ordinal);
+
+    // TorrServer moves TorrentsSavePath on its own after a set (its background ".tsc" search), possibly after the
+    // read-back: for this field a later difference to the sent value also means "not kept". For every other field
+    // only the read-back right after the set tells; a later difference is a change by hand.
+    private const string AsyncField = "TorrentsSavePath";
 
     // Fields the connected TorrServer has no setting for; each is logged once.
     private readonly HashSet<string> _unsupportedLogged = new(StringComparer.Ordinal);
@@ -266,9 +274,21 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         if (added.Count > 0)
         {
             _logger.LogWarning(
-                "TorrServer did not keep {Fields} after the settings were applied; the plugin will not apply these values again until its setting for them changes or Jellyfin restarts",
+                "TorrServer did not keep {Fields} after the settings were applied; the plugin will not apply these values again until its setting for them changes, TorrServer shows them itself, or Jellyfin restarts",
                 string.Join(", ", added));
         }
+    }
+
+    private static string? Raw(JsonObject settings, string field) => settings[field]?.ToJsonString();
+
+    // TorrServer still reports exactly its values from before the set for every field that differed.
+    private static bool Unchanged(JsonObject settings, Dictionary<string, string?> before)
+        => before.Count > 0 && before.All(p => string.Equals(Raw(settings, p.Key), p.Value, StringComparison.Ordinal));
+
+    private void LogNotApplied(string why)
+    {
+        _logger.LogWarning("TorrServer did not apply the settings ({Why})", why);
+        LogNoRetryBefore(_lastSentUntilUtc);
     }
 
     /// <summary>
@@ -280,13 +300,6 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         => ex is HttpRequestException http && http.HttpRequestError is
             HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError or
             HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError;
-
-    private void MarkDelivered(List<KeyValuePair<string, object>> effective)
-    {
-        // What TorrServer does not keep is found by the read-back, or by the next cycle when there is none.
-        _stuckFingerprint = null;
-        _lastDelivered = effective.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
-    }
 
     private void LogNoRetryBefore(DateTime untilUtc)
     {
@@ -325,47 +338,62 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
                 _logger.LogInformation("This TorrServer has no {Field} setting (an older version?); the plugin does not manage it", field);
             }
         }
-        // A value TorrServer did not keep stays out of the comparison until the plugin wants another value there, or
-        // TorrServer itself shows that value (then a later change by hand is corrected again). A field that is only
-        // missing from the desired state for a moment (an unreadable port file) stays.
         foreach (var (field, value) in _notKept.ToList())
         {
             var want = desired.FirstOrDefault(p => p.Key == field);
             if ((want.Key != null && !Equals(want.Value, value)) ||
                 TorrServerSettingsPlan.ValueEquals(rootObj[field], value))
             {
+                // The plugin wants another value there, or TorrServer shows the value itself. A field that is only
+                // missing from the desired state for a moment (an unreadable port file) stays.
                 _notKept.Remove(field);
             }
         }
 
         var raw = TorrServerSettingsPlan.Mismatched(rootObj, desired);
-        if (_lastDelivered != null)
+        if (_pending != null)
         {
-            // TorrServer reports a field of the last delivered set otherwise now: it did not keep that value.
-            MarkNotKept(raw.Where(k => _lastDelivered.TryGetValue(k, out var sent) &&
-                                       desired.Any(p => p.Key == k && Equals(p.Value, sent))).ToList(), desired);
+            bool SentSame(string k) => _pending.Sent.TryGetValue(k, out var sent) && desired.Any(p => p.Key == k && Equals(p.Value, sent));
+            if (_pending.NeedsCheck && Unchanged(rootObj, _pending.Before))
+            {
+                // Nothing of the set arrived: retried like a set that was not sent.
+                LogNotApplied("it still reports its previous values");
+                _pending = null;
+            }
+            else
+            {
+                if (raw.Contains(AsyncField) && SentSame(AsyncField))
+                {
+                    MarkNotKept(new[] { AsyncField }, desired);
+                }
+
+                _pending = _pending with { NeedsCheck = false };
+            }
         }
 
         var mismatched = raw.Where(k => !_notKept.ContainsKey(k)).ToList();
         if (mismatched.Count == 0)
         {
-            _stuckFingerprint = null;
-            _lastDelivered = null;
+            // _lastSent stays: the same values are not sent again within the hour even after this (a value changed
+            // by hand again and again is corrected at most once an hour).
+            _pending = null;
+            return;
+        }
+
+        // The same values were sent less than StuckRetryAfter ago: wait. A value the plugin now wants differently
+        // is not held back.
+        if (_lastSent != null && now < _lastSentUntilUtc &&
+            mismatched.All(k => _lastSent.TryGetValue(k, out var sent) && desired.Any(p => p.Key == k && Equals(p.Value, sent))))
+        {
             return;
         }
 
         // What is set: every managed value except those TorrServer does not keep (it keeps its own there).
         var effective = desired.Where(p => !_notKept.ContainsKey(p.Key)).ToList();
-        var fingerprint = TorrServerSettingsPlan.Fingerprint(effective);
-        if (string.Equals(fingerprint, _stuckFingerprint, StringComparison.Ordinal) && now < _stuckUntilUtc)
-        {
-            return;
-        }
-
-        // Recorded before sending: a set that does not reach TorrServer is not retried every cycle either. It is
-        // cleared when the set reaches TorrServer or a cycle finds no difference.
-        _stuckFingerprint = fingerprint;
-        _stuckUntilUtc = now + StuckRetryAfter;
+        var before = mismatched.ToDictionary(k => k, k => Raw(rootObj, k), StringComparer.Ordinal);
+        _lastSent = effective.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        _lastSentUntilUtc = now + StuckRetryAfter;
+        _pending = null;
 
         _logger.LogInformation(
             "TorrServer settings differ from the managed values ({Fields}); applying them (TorrServer restarts its torrents)",
@@ -382,7 +410,6 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
             sets = rootObj
         };
 
-        List<string>? still;
         var sent = false;
         try
         {
@@ -391,44 +418,54 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
                 payload,
                 cancellationToken);
             sent = true;
-            MarkDelivered(effective);
 
-            if (!setResponse.IsSuccessStatusCode)
+            var code = (int)setResponse.StatusCode;
+            if (code >= 400 && code < 500)
             {
-                // TorrServer received the set and may have applied it (dropping its torrents) before it failed.
-                _logger.LogWarning(
-                    "TorrServer answered {Code} to the settings; it may have applied them, so they are not sent again until a later check shows what it keeps",
-                    setResponse.StatusCode);
+                // TorrServer refused the request: nothing was applied.
+                LogNotApplied("it answered " + code);
+                return;
+            }
+
+            if (code >= 500)
+            {
+                // It may have applied the set (and dropped its torrents) before failing: the next cycle tells.
+                _pending = new PendingSet(_lastSent, before, NeedsCheck: true);
+                _logger.LogWarning("TorrServer answered {Code} to the settings; the next check shows whether it applied them", code);
                 return;
             }
 
             var after = await ReadServerSettingsAsync(effectiveUrl, cancellationToken);
-            still = after == null ? null : TorrServerSettingsPlan.Mismatched(after, effective);
+            if (after == null)
+            {
+                // No answer right after the set (TorrServer may be restarting its client): the next cycle tells.
+                _pending = new PendingSet(_lastSent, before, NeedsCheck: true);
+                return;
+            }
+
+            _pending = new PendingSet(_lastSent, before, NeedsCheck: false);
+            var still = TorrServerSettingsPlan.Mismatched(after, effective);
+            if (still.Count > 0)
+            {
+                MarkNotKept(still, effective);
+                return;
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             if (!sent && IsNotSent(ex))
             {
                 _logger.LogWarning(ex, "The TorrServer settings could not be sent");
-                LogNoRetryBefore(_stuckUntilUtc);
+                LogNoRetryBefore(_lastSentUntilUtc);
                 return;
             }
 
             // A timeout or a broken answer after the request went out: TorrServer may have applied the set.
-            MarkDelivered(effective);
-            _logger.LogWarning(ex, "Applying the TorrServer settings failed after the request was sent; it may have been applied, so it is not sent again until a later check shows what TorrServer keeps");
+            _pending ??= new PendingSet(_lastSent, before, NeedsCheck: true);
+            _logger.LogWarning(ex, "Applying the TorrServer settings failed after the request was sent; the next check shows whether TorrServer applied them");
             return;
         }
 
-        if (still is { Count: > 0 })
-        {
-            MarkNotKept(still, effective);
-            return;
-        }
-
-        // The state is not cleared here even when the read-back matches: TorrServer may still change a value
-        // asynchronously (its background ".tsc" search moves TorrentsSavePath). Only the next cycle that finds no
-        // mismatch clears it.
         _logger.LogInformation(
             "TorrServer settings applied: {Mb} MB per torrent (Disk: {UseDisk}, Path: '{Path}', Port: {Port}, Preload: {Preload}%, Reader: {Reader}%, DisconnectTimeout: {Timeout}s, DisableDHT: {Dht}, DisablePEX: {Pex}, UploadRateLimit: {Upload} KiB/s, RemoveCacheOnDrop: false)",
             config.CacheSizeMb, config.UseDiskCache, rootObj["TorrentsSavePath"]?.ToString(), rootObj["PeersListenPort"]?.ToString(),

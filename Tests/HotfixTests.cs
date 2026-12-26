@@ -317,6 +317,7 @@ public static partial class HotfixTests
         public JsonObject Current = new();
         public int Sets, Gets;
         public bool IgnoreSet, ThrowOnSet, ErrorOnSet, FailGetAfterSet, TimeoutOnSet;
+        public int StatusOnSet; // a non-2xx status answered to a set, nothing applied
         // Fields a set does not change (TorrServer does not keep them).
         public HashSet<string> IgnoreFields = new();
         public JsonObject? LastSet;
@@ -355,6 +356,7 @@ public static partial class HotfixTests
             LastSet = (JsonObject)doc["sets"]!.DeepClone();
             if (ThrowOnSet) throw new HttpRequestException(HttpRequestError.ConnectionError, "connection refused");
             if (ErrorOnSet) return new(HttpStatusCode.InternalServerError);
+            if (StatusOnSet != 0) return new((HttpStatusCode)StatusOnSet);
             failNextGet = FailGetAfterSet;
             if (TimeoutOnSet) { ApplySet(doc); throw new TaskCanceledException("timed out after the request was sent"); }
             ApplySet(doc);
@@ -469,7 +471,8 @@ public static partial class HotfixTests
             var cfg = plugin.Configuration!;
             cfg.ExternalTorrServerUrl = "http://torrserver.test"; cfg.ManageTorrServerSettings = true; cfg.CacheSizeMb = 2048; cfg.DiskCachePath = "";
             var server = new SettingsServer();
-            var mgr = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, server, paths);
+            var t0 = DateTime.UtcNow;
+            var mgr = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, server, paths) { Clock = () => t0 };
 
             server.Current = Obj(Full(cfg)); server.Current["TorrentsSavePath"] = "/server/own/path";
             await mgr.EnsureCacheSettingsSyncedAsync();
@@ -484,7 +487,9 @@ public static partial class HotfixTests
             await mgr.EnsureCacheSettingsSyncedAsync();
             check(server.Sets == 1, "F11: after a taken set nothing is sent again");
 
-            // TorrServer ignores the set: it is not repeated
+            // TorrServer ignores the set: it is not repeated (an hour later, so the change is not held back as a
+            // change by hand right after the last set)
+            t0 = t0.AddMinutes(61);
             server.IgnoreSet = true; server.Current["UploadRateLimit"] = 1L;
             await mgr.EnsureCacheSettingsSyncedAsync();
             check(server.Sets == 2, "F11: a changed value is set once more");
@@ -506,7 +511,10 @@ public static partial class HotfixTests
             await mgr.EnsureCacheSettingsSyncedAsync();
             server.Current["UploadRateLimit"] = 1L;
             await mgr.EnsureCacheSettingsSyncedAsync();
-            check(server.Sets == 5, "F11: once TorrServer reports the managed values, a later difference is applied again");
+            check(server.Sets == 4, "F11: a change by hand within the hour of the last attempt waits");
+            t0 = t0.AddMinutes(61);
+            await mgr.EnsureCacheSettingsSyncedAsync();
+            check(server.Sets == 5, "F11: once TorrServer reported the managed values, a later difference is applied again after the hour");
 
             // ---- 1.2.4.1: port-file skip only while TorrServer lacks the fresh port; a stuck state lasts an hour
             var portDir2 = Path.Combine(root, "port");
@@ -550,6 +558,8 @@ public static partial class HotfixTests
             check(server2.Sets == 4, "stuck: back to an unmanaged path: no set");
 
             // a set that reached TorrServer but whose values it does not keep: not retried, not even after an hour
+            // (the change below comes an hour after the last set, so it is no change by hand held back)
+            now2 = now2.AddMinutes(61);
             server2.IgnoreSet = true; server2.Current["UploadRateLimit"] = 1L;
             await mgr2.EnsureCacheSettingsSyncedAsync();
             check(server2.Sets == 5, "not kept: the set reaches TorrServer, which does not keep the value");
@@ -568,57 +578,82 @@ public static partial class HotfixTests
             await restarted.EnsureCacheSettingsSyncedAsync();
             check(server2.Sets == 7, "not kept: after a restart of Jellyfin it is tried once more");
 
-            // the set reached TorrServer but the read-back got no answer: the next cycle's mismatch counts as not kept
+            // a 2xx whose read-back gets no answer, and TorrServer still has all its previous values: not applied,
+            // retried once an hour
             cfg.UploadRateLimitKbps = 4050; server2.FailGetAfterSet = true;
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 8, "not kept: a set whose read-back gets no answer");
+            check(server2.Sets == 8, "not applied: a set whose read-back gets no answer");
             server2.FailGetAfterSet = false;
-            now2 = now2.AddHours(2);
-            await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 8, "not kept: a later mismatch after a delivered set is not retried");
-
-            // a set that could not be sent (connection refused, before the request went out): tried once per hour
-            server2.IgnoreSet = false; server2.ThrowOnSet = true; cfg.UploadRateLimitKbps = 4100;
-            await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 9, "not sent: the connection is refused");
             await mgr2.EnsureCacheSettingsSyncedAsync();
             now2 = now2.AddMinutes(30);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 9, "not sent: no retry within the hour");
+            check(server2.Sets == 8, "not applied: unchanged values after it are not retried within the hour");
+            server2.IgnoreSet = false;
             now2 = now2.AddMinutes(31);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 10, "not sent: one retry after an hour");
+            check(server2.Sets == 9 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4050L), "not applied: retried after an hour, and it gets through");
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 10, "not sent: and then again not before the next hour");
+            check(server2.Sets == 9, "not applied: nothing more after the value arrived");
+
+            // a set that could not be sent (connection refused, before the request went out): tried once per hour
+            server2.ThrowOnSet = true; cfg.UploadRateLimitKbps = 4100;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 10, "not sent: the connection is refused");
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            now2 = now2.AddMinutes(30);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 10, "not sent: no retry within the hour");
+            now2 = now2.AddMinutes(31);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 11, "not sent: one retry after an hour");
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 11, "not sent: and then again not before the next hour");
             server2.ThrowOnSet = false;
             now2 = now2.AddMinutes(61);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 11 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4100L), "not sent: the hourly retry gets through once TorrServer is reachable");
+            check(server2.Sets == 12 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4100L), "not sent: the hourly retry gets through once TorrServer is reachable");
 
-            // an HTTP error after the set went out: TorrServer may have applied it, so no hourly retry
-            server2.ErrorOnSet = true; cfg.UploadRateLimitKbps = 4200;
+            // 4xx: refused, nothing applied: retried once an hour, never marked "not kept"
+            server2.StatusOnSet = 400; cfg.UploadRateLimitKbps = 4150;
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 12, "sent: TorrServer answers 500");
-            server2.ErrorOnSet = false;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 13, "not applied: a 400 is not retried within the hour");
+            server2.StatusOnSet = 0;
             now2 = now2.AddMinutes(61);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            now2 = now2.AddHours(5);
+            check(server2.Sets == 14 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4150L), "not applied: after a 400 the value is retried after an hour and gets through");
+
+            // 5xx / 502 from a proxy, TorrServer did not apply anything: the next cycle sees the old values: not applied
+            server2.StatusOnSet = 502; cfg.UploadRateLimitKbps = 4200;
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 12, "sent: after a 500 the set is not repeated, not even hours later");
+            check(server2.Sets == 15, "not applied: a 502");
+            server2.StatusOnSet = 0;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 15, "not applied: no retry right after the 502");
+            now2 = now2.AddMinutes(61);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 16 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4200L), "not applied: a 502 that applied nothing is retried after an hour");
 
             // a timeout after the request went out
             server2.TimeoutOnSet = true; cfg.UploadRateLimitKbps = 4300;
             await mgr2.EnsureCacheSettingsSyncedAsync();
             server2.TimeoutOnSet = false;
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 13 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4300L), "sent: a timeout after TorrServer applied the set: nothing more is sent");
+            now2 = now2.AddHours(2);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 17 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4300L), "sent: a timeout after TorrServer applied the set: nothing more is sent");
             server2.IgnoreSet = true; server2.TimeoutOnSet = true; cfg.UploadRateLimitKbps = 4400;
             await mgr2.EnsureCacheSettingsSyncedAsync();
             server2.TimeoutOnSet = false;
-            now2 = now2.AddHours(2);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 14, "sent: a timeout is never retried hourly, even when TorrServer did not take the set");
+            check(server2.Sets == 18, "not applied: a timeout and TorrServer kept its old values: no retry within the hour");
+            now2 = now2.AddMinutes(61);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 19, "not applied: and one retry after an hour");
             server2.IgnoreSet = false;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            now2 = now2.AddMinutes(61);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
 
             check(TorrServerDaemonManager.IsNotSent(new HttpRequestException(HttpRequestError.ConnectionError, "refused")) &&
                   TorrServerDaemonManager.IsNotSent(new HttpRequestException(HttpRequestError.NameResolutionError, "no such host")),
@@ -679,6 +714,7 @@ public static partial class HotfixTests
             await mgr4.EnsureCacheSettingsSyncedAsync();
             check(server4.Sets == 3, "per field: TorrServer showing the wanted value is no difference");
             server4.IgnoreFields.Clear();
+            now4 = now4.AddMinutes(61); // past the hour of the last set
             server4.Current["DisableDHT"] = false;
             await mgr4.EnsureCacheSettingsSyncedAsync();
             check(server4.Sets == 4 && Equals((bool?)server4.Current["DisableDHT"], true), "per field: a later change by hand is corrected again");
@@ -704,6 +740,31 @@ public static partial class HotfixTests
             server4.Current["PeersListenPort"] = 51421L;
             await mgr4.EnsureCacheSettingsSyncedAsync();
             check(server4.Sets == 6, "per field: and nothing once TorrServer has it");
+
+            // only TorrentsSavePath changes on its own after a set: another field changed after a confirmed set is a
+            // change by hand, corrected at most once an hour
+            cfg.UploadRateLimitKbps = 6000;
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 7 && TorrServerSettingsPlan.ValueEquals(server4.Current["UploadRateLimit"], 6000L), "by hand: the upload limit is set and confirmed");
+            server4.Current["UploadRateLimit"] = 1L; // changed by hand before the next cycle
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 7, "by hand: a change right after the set is not corrected within the hour");
+            now4 = now4.AddMinutes(61);
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 8 && TorrServerSettingsPlan.ValueEquals(server4.Current["UploadRateLimit"], 6000L), "by hand: it is not taken for \"not kept\" and is corrected after an hour");
+            await mgr4.EnsureCacheSettingsSyncedAsync(); // a cycle without differences
+            server4.Current["UploadRateLimit"] = 2L;
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 8, "by hand: a later change within the hour of the last set waits");
+            now4 = now4.AddMinutes(61);
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 9 && TorrServerSettingsPlan.ValueEquals(server4.Current["UploadRateLimit"], 6000L), "by hand: and is corrected after the hour");
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            now4 = now4.AddMinutes(61);
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            server4.Current["UploadRateLimit"] = 3L;
+            await mgr4.EnsureCacheSettingsSyncedAsync();
+            check(server4.Sets == 10, "by hand: a change long after the last set is corrected at once");
             cfg.ForwardedPortFilePath = "";
 
             // an older TorrServer without DisableDHT / UploadRateLimit: those are not managed and cause no set

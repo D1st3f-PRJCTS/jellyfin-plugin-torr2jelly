@@ -87,8 +87,10 @@ public sealed class TorrentGrabMemory
 
     /// <summary>
     /// The key of a release: the indexer and its id for the release (as <c>TorrentSearchService.MergeDistinct</c>
-    /// tells releases apart), with the size the indexer reported. Only when the id was made up for one answer, the
-    /// download link stands in. Null when there is neither.
+    /// tells releases apart), with the size the indexer reported. When the id was made up for one answer, the
+    /// indexer, the release's name and its size stand in (the same indexer does not list two releases of the same
+    /// name and size); the download link is no key, it may change with every answer. Null for a nameless release
+    /// without an id.
     /// </summary>
     public static string? KeyOf(TorrentSearchResult release)
     {
@@ -98,7 +100,7 @@ public sealed class TorrentGrabMemory
             return "id:" + release.Indexer + "\u001f" + release.Id.Trim() + size;
         }
 
-        return string.IsNullOrWhiteSpace(release.DownloadUrl) ? null : "url:" + release.DownloadUrl.Trim() + size;
+        return string.IsNullOrWhiteSpace(release.Title) ? null : "name:" + release.Indexer + "\u001f" + release.Title.Trim() + size;
     }
 
     /// <summary>

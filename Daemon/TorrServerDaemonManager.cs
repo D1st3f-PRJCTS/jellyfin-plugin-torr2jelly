@@ -10,6 +10,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using Jellyfin.Plugin.Torr2Jelly.Daemon.Embedded;
 using Jellyfin.Plugin.Torr2Jelly.Web;
 using MediaBrowser.Common.Configuration;
 using Microsoft.Extensions.Hosting;
@@ -67,24 +68,20 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         }
     }
 
+    /// <summary>API base of the backend in use: the external TorrServer, or the embedded engine (see EngineEndpoints).</summary>
     public string GetEffectiveUrl()
     {
-        var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        return string.IsNullOrWhiteSpace(config.ExternalTorrServerUrl)
-            ? "http://torrserver:8090"
-            : config.ExternalTorrServerUrl.TrimEnd('/');
+        return EngineEndpoints.ApiBase(Plugin.Instance?.Configuration ?? new PluginConfiguration());
     }
 
+    /// <summary>Base URL written into .strm files for the backend in use.</summary>
     public string GetStreamBaseUrl()
     {
-        var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        if (!string.IsNullOrWhiteSpace(config.TorrServerStreamUrl))
-        {
-            return config.TorrServerStreamUrl.TrimEnd('/');
-        }
-
-        return GetEffectiveUrl();
+        return EngineEndpoints.StreamBase(Plugin.Instance?.Configuration ?? new PluginConfiguration());
     }
+
+    private static bool UsesEmbeddedEngine() =>
+        (Plugin.Instance?.Configuration?.Engine ?? new EngineConfiguration()).Normalized().IsEmbedded;
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -133,7 +130,9 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
     public async Task EnsureCacheSettingsSyncedAsync(CancellationToken cancellationToken = default)
     {
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        if (!config.ManageTorrServerSettings)
+
+        // The embedded engine takes its settings from the engine settings (EngineManager); one source of truth.
+        if (!config.ManageTorrServerSettings || UsesEmbeddedEngine())
         {
             return;
         }

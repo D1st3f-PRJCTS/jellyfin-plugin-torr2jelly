@@ -26,6 +26,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Web\**\*.html;Web\**\*.js;Web\**\*.css" />
+    <!-- Written by the release workflow: the engine binaries of this build and their SHA-256. -->
+    <EmbeddedResource Include="Daemon\Embedded\engine-assets.json" LogicalName="Jellyfin.Plugin.Torr2Jelly.Daemon.Embedded.engine-assets.json" />
   </ItemGroup>
 
   <ItemGroup>

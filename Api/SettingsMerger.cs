@@ -23,7 +23,10 @@ internal static class SettingsMerger
     // Properties the client may not change.
     private static readonly HashSet<string> ReadOnlyProperties = new(StringComparer.OrdinalIgnoreCase)
     {
-        nameof(PluginConfiguration.ConfigVersion)
+        nameof(PluginConfiguration.ConfigVersion),
+
+        // The engine and its mode change only through the Engine API: switching the mode rewrites the .strm files.
+        nameof(PluginConfiguration.Engine)
     };
 
     /// <summary>

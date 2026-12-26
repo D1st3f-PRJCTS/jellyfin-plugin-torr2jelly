@@ -1,0 +1,114 @@
+using System;
+
+namespace Jellyfin.Plugin.Torr2Jelly.Configuration;
+
+/// <summary>
+/// Settings of the embedded streaming engine (t2j-stream), a child process the plugin downloads, starts and supervises.
+/// Stored inside <see cref="PluginConfiguration.Engine"/>. Secrets never live here: the WireGuard configuration and the
+/// API token are files in the engine folder (see <c>EngineFiles</c>).
+/// </summary>
+public class EngineConfiguration
+{
+    /// <summary>The plugin talks to an external TorrServer (the default, and what every existing installation does).</summary>
+    public const string ModeExternal = "External";
+
+    /// <summary>The plugin talks to its own embedded engine on 127.0.0.1.</summary>
+    public const string ModeEmbedded = "Embedded";
+
+    public const int DefaultApiPort = 8091;
+
+    /// <summary>
+    /// Which backend the plugin uses for its API calls and the .strm files: <see cref="ModeExternal"/> or
+    /// <see cref="ModeEmbedded"/>. Only the explicit mode switch (Engine/Mode) changes it, never the settings form.
+    /// </summary>
+    public string Mode { get; set; } = ModeExternal;
+
+    /// <summary>
+    /// Run the embedded engine. It may run while <see cref="Mode"/> is still external (import, side-by-side run);
+    /// the embedded mode always runs it.
+    /// </summary>
+    public bool Enabled { get; set; } = false;
+
+    /// <summary>Port of the engine's HTTP API and streams. The engine only listens on 127.0.0.1.</summary>
+    public int ApiPort { get; set; } = DefaultApiPort;
+
+    /// <summary>Engine database and state. Empty: <c>{DataPath}/torr2jelly/engine/data</c>.</summary>
+    public string DataDirectory { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Torrent data cache. Empty: <c>{DataPath}/torr2jelly/engine/cache</c>. Never inside Jellyfin's cache folder:
+    /// Jellyfin's cache clean-up task deletes files older than 30 days there.
+    /// </summary>
+    public string CacheDirectory { get; set; } = string.Empty;
+
+    /// <summary>Total torrent data kept on disk across all torrents, GiB.</summary>
+    public int CacheBudgetGb { get; set; } = 300;
+
+    /// <summary>Free space kept on the cache disk, GiB (takes precedence over the budget).</summary>
+    public int MinFreeGb { get; set; } = 20;
+
+    /// <summary>Upload limit, KiB/s; 0 is unlimited. 5120 KiB/s = 5 MiB/s.</summary>
+    public int UploadLimitKbps { get; set; } = 5120;
+
+    /// <summary>Download limit, KiB/s; 0 is unlimited.</summary>
+    public int DownloadLimitKbps { get; set; } = 0;
+
+    /// <summary>Seeding after a viewing stops at this ratio (0 disables seeding after viewing)...</summary>
+    public double SeedRatio { get; set; } = 1.0;
+
+    /// <summary>...or after this many hours since the last viewer, whichever comes first.</summary>
+    public int SeedHours { get; set; } = 72;
+
+    /// <summary>Upload limit shared by torrents that only seed while a stream is playing, KiB/s; 0 is no extra limit.</summary>
+    public int SeedLimitWhileStreamingKbps { get; set; } = 1024;
+
+    /// <summary>Peer port; 0 lets the engine pick one (a VPN with NAT-PMP assigns its own).</summary>
+    public int PeerPort { get; set; } = 0;
+
+    /// <summary>
+    /// Leave the engine running when Jellyfin stops or restarts, and pick it up again on the next start. Off: the
+    /// engine stops with Jellyfin.
+    /// </summary>
+    public bool KeepRunningAcrossRestarts { get; set; } = false;
+
+    /// <summary>
+    /// Development: run this binary instead of the release asset. Its checksum is not checked, only its
+    /// <c>version</c> output.
+    /// </summary>
+    public string BinaryPath { get; set; } = string.Empty;
+
+    /// <summary>Route all swarm traffic through the stored WireGuard configuration (fail-closed).</summary>
+    public bool VpnEnabled { get; set; } = false;
+
+    /// <summary>Ask the VPN gateway for a forwarded port with NAT-PMP (ProtonVPN and others).</summary>
+    public bool NatPmp { get; set; } = true;
+
+    /// <summary>NAT-PMP gateway; empty: the first DNS server of the WireGuard configuration.</summary>
+    public string NatPmpGateway { get; set; } = string.Empty;
+
+    /// <summary>The settings with every value within its bounds (a hand-edited file must not break the engine).</summary>
+    public EngineConfiguration Normalized()
+    {
+        var copy = (EngineConfiguration)MemberwiseClone();
+        copy.Mode = string.Equals(Mode?.Trim(), ModeEmbedded, StringComparison.OrdinalIgnoreCase) ? ModeEmbedded : ModeExternal;
+        copy.ApiPort = ApiPort is >= 1024 and <= 65535 ? ApiPort : DefaultApiPort;
+        copy.DataDirectory = (DataDirectory ?? string.Empty).Trim();
+        copy.CacheDirectory = (CacheDirectory ?? string.Empty).Trim();
+        copy.CacheBudgetGb = Math.Clamp(CacheBudgetGb, 1, 1024 * 1024);
+        copy.MinFreeGb = Math.Clamp(MinFreeGb, 0, 1024 * 1024);
+        copy.UploadLimitKbps = Math.Max(0, UploadLimitKbps);
+        copy.DownloadLimitKbps = Math.Max(0, DownloadLimitKbps);
+        copy.SeedRatio = double.IsFinite(SeedRatio) ? Math.Clamp(SeedRatio, 0, 100) : 1.0;
+        copy.SeedHours = Math.Clamp(SeedHours, 0, 24 * 365);
+        copy.SeedLimitWhileStreamingKbps = Math.Max(0, SeedLimitWhileStreamingKbps);
+        copy.PeerPort = PeerPort is >= 0 and <= 65535 ? PeerPort : 0;
+        copy.BinaryPath = (BinaryPath ?? string.Empty).Trim();
+        copy.NatPmpGateway = (NatPmpGateway ?? string.Empty).Trim();
+        return copy;
+    }
+
+    public bool IsEmbedded => string.Equals(Mode, ModeEmbedded, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether the engine process should run: enabled, or needed by the embedded mode.</summary>
+    public bool ShouldRun => Enabled || IsEmbedded;
+}

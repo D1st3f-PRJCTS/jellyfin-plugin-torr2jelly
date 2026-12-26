@@ -3,12 +3,15 @@ using System.Net;
 using System.Net.Http;
 using System.Threading;
 using MediaBrowser.Common;
+using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Jellyfin.Plugin.Torr2Jelly.Api;
+using Microsoft.Extensions.Logging;
 using Jellyfin.Plugin.Torr2Jelly.Daemon;
+using Jellyfin.Plugin.Torr2Jelly.Daemon.Embedded;
 using Jellyfin.Plugin.Torr2Jelly.Engine;
 using Jellyfin.Plugin.Torr2Jelly.Search;
 using Jellyfin.Plugin.Torr2Jelly.Web;
@@ -31,6 +34,26 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
                 AutomaticDecompression = DecompressionMethods.All
             });
 
+        // The embedded engine (t2j-stream): files, binary, API, supervisor and the switch between the backends.
+        serviceCollection.AddSingleton(sp => new EnginePaths(sp.GetRequiredService<IApplicationPaths>().DataPath));
+        serviceCollection.AddSingleton(_ => EngineAssetManifest.LoadEmbedded());
+        serviceCollection.AddSingleton(sp => new EngineBinaryProvider(
+            sp.GetRequiredService<ILoggerFactory>().CreateLogger<EngineBinaryProvider>(),
+            sp.GetRequiredService<IHttpClientFactory>(),
+            sp.GetRequiredService<EnginePaths>(),
+            sp.GetRequiredService<EngineAssetManifest>()));
+        serviceCollection.AddTransient<EngineAuthHandler>();
+        serviceCollection.AddHttpClient(EngineBinaryProvider.HttpClientName, client => client.Timeout = TimeSpan.FromMinutes(10));
+        serviceCollection.AddHttpClient(EngineApiClient.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { UseProxy = false });
+
+        // The plugin's TorrServer-API clients carry the engine's token when they talk to the embedded engine.
+        serviceCollection.AddHttpClient("TorrClient").AddHttpMessageHandler<EngineAuthHandler>();
+        serviceCollection.AddHttpClient("TorrDaemonClient").AddHttpMessageHandler<EngineAuthHandler>();
+        serviceCollection.AddSingleton<EngineApiClient>();
+        serviceCollection.AddSingleton<EngineManager>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<EngineManager>());
+
         serviceCollection.AddSingleton<TorrServerDaemonManager>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<TorrServerDaemonManager>());
         serviceCollection.AddSingleton<TorrClientService>();
@@ -39,6 +62,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<StrmEngine>();
         serviceCollection.AddSingleton<MediaProbeService>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<MediaProbeService>());
+        serviceCollection.AddSingleton<EngineModeService>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<EngineModeService>());
         serviceCollection.AddSingleton<TmdbClient>();
         serviceCollection.AddSingleton<ImdbRatings>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<ImdbRatings>());

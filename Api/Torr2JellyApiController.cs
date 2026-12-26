@@ -42,7 +42,8 @@ public class Torr2JellyApiController : ControllerBase
     private const int UploadRequestLimit = TorrentFile.MaxBytes + 64 * 1024;
     private static readonly TimeSpan StreamsTorrServerTimeout = TimeSpan.FromSeconds(3);
 
-    private static readonly SemaphoreSlim SettingsLock = new(1, 1);
+    // Serialises every change of the stored settings (also the engine settings, see EngineController).
+    internal static readonly SemaphoreSlim SettingsLock = new(1, 1);
     private static string? _searchScript;
 
     private readonly ILogger<Torr2JellyApiController> _logger;

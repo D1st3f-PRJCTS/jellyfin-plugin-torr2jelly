@@ -76,6 +76,9 @@ public class PluginConfiguration : BasePluginConfiguration
     // only tit-for-tat while downloading. 5120 KiB/s = 5 MiB/s.
     public int UploadRateLimitKbps { get; set; } = 5120;
 
+    // The embedded streaming engine (t2j-stream). Changed only through the Engine API, never by the settings form.
+    public EngineConfiguration Engine { get; set; } = new();
+
     // Optional file holding the peer port forwarded by a VPN (e.g. Proton). Several candidate files may be given,
     // separated by ';': the first one that exists and holds a valid port is used. When set and managing TorrServer
     // settings, the port is pushed to TorrServer as PeersListenPort.

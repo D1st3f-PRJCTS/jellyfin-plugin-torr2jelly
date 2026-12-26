@@ -10,6 +10,9 @@ namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 
 public partial class StrmEngine
 {
+    // From this many rewritten .strm files on, the status page says that Jellyfin is busy reloading them.
+    private const int MassRewriteNoticeThreshold = 50;
+
     /// <summary>
     /// Rewrites the stream address of every .strm in the category folders, and of the files the manifest records in
     /// other Jellyfin libraries (see <see cref="StreamBaseScope"/>; a library file the manifest does not know, such as
@@ -77,6 +80,11 @@ public partial class StrmEngine
 
             Complete(tx, roots);
             _logger.LogInformation("Stream address changed to {Base}: {Count} .strm file(s) rewritten, {Skipped} skipped", Daemon.TorrServerDaemonManager.RedactUrl(target), rewritten, skipped);
+            if (rewritten >= MassRewriteNoticeThreshold)
+            {
+                // Every rewritten file counts as changed for Jellyfin, which then reloads each item's metadata.
+                Notice($"stream address changed: {rewritten} .strm file(s) rewritten; Jellyfin reloads the metadata of those items, which takes a few minutes");
+            }
             return rewritten;
         }
         finally

@@ -16,6 +16,8 @@ using Jellyfin.Plugin.Torr2Jelly.Configuration;
 using Jellyfin.Plugin.Torr2Jelly.Daemon;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.IO;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Engine;
@@ -189,7 +191,7 @@ public sealed class LibraryIdSnapshot
     }
 }
 
-public partial class StrmEngine
+public partial class StrmEngine : IDisposable
 {
     /// <summary><see cref="StrmSyncResult.ErrorMessage"/> used when a torrent's file list is not available yet.</summary>
     public const string MetadataNotReadyMessage = "metadata not ready";
@@ -377,7 +379,9 @@ public partial class StrmEngine
         TorrServerDaemonManager daemonManager,
         IHttpClientFactory httpClientFactory,
         MediaProbeCache? probeCache = null,
-        WatchedStateGuard? watchedGuard = null)
+        WatchedStateGuard? watchedGuard = null,
+        IProviderManager? providerManager = null,
+        IFileSystem? fileSystem = null)
     {
         _logger = logger;
         _probeCache = probeCache;
@@ -393,7 +397,7 @@ public partial class StrmEngine
         _roots.KnowsFilesBelow = _manifest.KnowsFilesBelow;
         _roots.HasContentHint = HasContentHint;
         _index = new LibraryIndex(logger);
-        _notifier = new LibraryChangeNotifier(libraryMonitor, libraryManager, logger);
+        _notifier = new LibraryChangeNotifier(libraryMonitor, libraryManager, logger, providerManager, fileSystem);
         _discoveryMarkers = new DiscoveryMarkerStore(appPaths.DataPath);
         _journalDir = Path.Combine(appPaths.DataPath, "torr2jelly", "journal");
 
@@ -541,7 +545,22 @@ public partial class StrmEngine
     /// <summary>A copy of every library manifest entry (hash → entry).</summary>
     public IReadOnlyDictionary<string, ManifestEntry> GetManifestEntries() => _manifest.Snapshot();
 
-    private FileTransaction BeginTransaction(string label) => new(_journalDir, _logger, label, IsPathAvailable);
+    /// <summary>Asks Jellyfin for the refreshes still waiting in the notifier (the plugin is stopping).</summary>
+    public void Dispose()
+    {
+        _notifier.Dispose();
+        GC.SuppressFinalize(this);
+    }
+
+    private FileTransaction BeginTransaction(string label) => new(_journalDir, _logger, label, IsPathAvailable)
+    {
+        // Jellyfin's library monitor looks away from the folders a transaction changes (as around Jellyfin's own NFO
+        // saves) and comes back 45 seconds after the transaction finished; the plugin reports the changes itself
+        // (LibraryChangeNotifier). Otherwise a library with real-time monitoring refreshes them again, and rebases to the
+        // library root when two sibling folders change within its delay.
+        BeforeChange = dir => _notifier.LookAway(dir),
+        Finished = dirs => _notifier.LookBack(dirs)
+    };
 
     // Notices for the status page (renumbered torrents, journals set aside), newest last, bounded.
     private readonly List<string> _notices = new();
@@ -672,7 +691,7 @@ public partial class StrmEngine
         FlushManifest();
         if (tx.HasChanges)
         {
-            _notifier.Notify(tx.ChangedDirectories, roots);
+            _notifier.NotifyChanges(tx.FinalState.Keys, tx.CreatedDirectories, tx.RemovedDirectories, tx.ChangedDirectories, roots);
             RaiseStrmFilesWritten(tx);
         }
     }

@@ -683,6 +683,43 @@ func TestProbeBusy(t *testing.T) {
 	}
 }
 
+// The probe's deadline cuts a tracker short and leaves another unasked: neither counts as a
+// failure of theirs. The one cut keeps its last state; the one never asked, having none, is left
+// out.
+func TestProbeDeadlineKeepsState(t *testing.T) {
+	ft := newFakeHTTPTracker(t)
+	e, st, _ := probeEngine(t, nil)
+	old := probeTotalTimeout
+	probeTotalTimeout = 1500 * time.Millisecond
+	t.Cleanup(func() { probeTotalTimeout = old })
+	s := mkSynth(t, "Deadline.mkv", 1, 16384, false)
+	r := s.rec([][]string{{ft.url("/block/announce"), ft.url("/ok/announce")}, {ft.localhostURL("/ok/announce")}}, false)
+	prior := store.TrackerState{Host: "127.0.0.1", Tier: 0, OK: true, At: 111, LastOK: 111, Seeders: 9}
+	r.TrackerState = []store.TrackerState{prior}
+	if err := st.Put(r, s.info); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.Probe(s.hash.HexString())
+	if err != nil || !res.Probed || len(res.Trackers) != 2 {
+		t.Fatalf("probe %+v %v", res, err)
+	}
+	if got := res.Trackers[0]; got.Host != "127.0.0.1" || !got.OK || got.At != 111 || got.Seeders != 9 || got.Fails != 0 {
+		t.Errorf("cut tracker %+v, want its last state unchanged", got)
+	}
+	if got := res.Trackers[1]; got.Host != "localhost" || !got.OK {
+		t.Errorf("tracker answering in time %+v", got)
+	}
+	if n := len(ft.requests("/ok/")); n != 2 {
+		t.Errorf("requests to /ok/: %d, want started and stopped from localhost only", n)
+	}
+	if got := probeMetric(t, e, "127.0.0.1", "error"); got != 0 {
+		t.Errorf("deadline counted as a tracker error: %v", got)
+	}
+	if ev := events(ft.requests("/block/")); strings.Join(ev, ",") != "started,stopped" {
+		t.Errorf("cut tracker got %v", ev)
+	}
+}
+
 // ---- UDP trackers (BEP 15) ----
 
 type udpAnnounce struct {

@@ -30,11 +30,11 @@ import (
 // A probe asks the trackers of a stored torrent, which the client does not hold, whether they
 // still know it: one "started" announce per tracker, then a "stopped" so no peer is left behind
 // (after every "started" the tracker may have taken, that is all but an explicit refusal).
-// Nothing is downloaded (downloaded=0, uploaded=0, left honest), so a
-// private tracker records no download, and the announce carries the client's own identity (peer
-// id, key, User-Agent, peer port) over the engine's network (the tunnel in tunnel mode). Should
-// the client pick the torrent up meanwhile (a stream starts), the probe sends no more "stopped"
-// and has the client announce again at the end, so the trackers hear the client last.
+// Nothing is downloaded (downloaded=0, uploaded=0, left honest), so a private tracker records no
+// download, and the announce carries the client's own identity (peer id, key, User-Agent, peer
+// port) over the engine's network (the tunnel in tunnel mode). Should the client pick the torrent
+// up meanwhile (a stream starts), the probe sends no more "stopped" and has the client announce
+// again at the end, so the trackers hear the client last.
 
 // Probe notes: why a probe did not run.
 const (
@@ -50,7 +50,6 @@ const ProbeBusyRetry = 10
 
 const (
 	probeStoppedTimeout = 5 * time.Second
-	probeTotalTimeout   = 90 * time.Second
 	probeParallelHosts  = 4
 	probeErrMax         = 200 // runes of an error text kept
 	probeTokenMin       = 8   // URL parts longer than this are cut out of tracker texts
@@ -60,8 +59,9 @@ const (
 var (
 	// Least time between two requests to one tracker host.
 	probeHostGap = 2 * time.Second
-	// One announce.
+	// One announce, and a whole probe.
 	probeAnnounceTimeout = 15 * time.Second
+	probeTotalTimeout    = 90 * time.Second
 	// reannounce has the client announce the torrent now (a variable for the tests).
 	reannounce = func(a *Active) { a.t.Reannounce() }
 
@@ -97,6 +97,9 @@ type probeTarget struct {
 }
 
 type probeOutcome struct {
+	// asked: the tracker answered, or failed to, on its own account. Not asked (left out by the
+	// deadline, cut by it or by the shutdown, or our network down) keeps its last state.
+	asked bool
 	// sent: a request went out to the tracker's host.
 	sent              bool
 	ok                bool
@@ -164,26 +167,40 @@ func (e *Engine) Probe(hashStr string) (*ProbeResult, error) {
 		return nil, errShuttingDown
 	}
 	var hosts []string
+	answered := false
 	for i, o := range outcomes {
 		if o.sent {
 			hosts = append(hosts, targets[i].host)
 		}
+		if o.asked || targets[i].skip != "" {
+			answered = true
+		}
 	}
 	e.clientLast(h, hosts)
+	if !answered {
+		// No tracker was reached, for reasons of ours (the network went down meanwhile).
+		res.Note = ProbeNetworkDown
+		return res, nil
+	}
 
 	at := now.Unix()
 	var newState []store.TrackerState
+	found := false
 	e.updateRecord(hash, func(r *store.Record) {
+		found = true
 		newState = mergeProbe(r.TrackerState, targets, outcomes, at)
 		r.TrackerState = newState
 		r.ProbedAt = at
 	})
-	if newState == nil {
+	if !found {
 		// Removed while probing.
 		return nil, ErrNotFound
 	}
 	res.Probed = true
 	res.Trackers = trackerStatus(newState)
+	if res.Trackers == nil {
+		res.Trackers = []compat.TrackerStatus{}
+	}
 	return res, nil
 }
 
@@ -264,6 +281,7 @@ func (e *Engine) probeTargets(rec *store.Record) []probeTarget {
 }
 
 // probeAll asks the targets: hosts in parallel, the trackers of one host one after another.
+// Targets left when ctx ends are not asked.
 func (e *Engine) probeAll(ctx context.Context, hash string, rec *store.Record, targets []probeTarget, out []probeOutcome) {
 	byHost := map[string][]int{}
 	var hosts []string
@@ -297,13 +315,13 @@ func (e *Engine) probeAll(ctx context.Context, hash string, rec *store.Record, t
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
-				for _, i := range byHost[host] {
-					out[i] = e.probeDone(hash, targets[i], probeOutcome{err: "timeout", result: "error"})
-				}
 				return
 			}
 			defer func() { <-sem }()
 			for _, i := range byHost[host] {
+				if ctx.Err() != nil {
+					return
+				}
 				out[i] = e.probeOne(ctx, hash, targets[i], req)
 			}
 		}()
@@ -339,7 +357,10 @@ func (e *Engine) probeOne(ctx context.Context, hash string, t probeTarget, req t
 	case "udp-name":
 		r, ok := e.cachedUDP(t.url)
 		if !ok {
-			return e.probeDone(hash, t, probeOutcome{err: "host not resolved", result: "error"})
+			if ctx.Err() != nil {
+				return probeOutcome{}
+			}
+			return e.probeDone(hash, t, probeOutcome{asked: true, err: "host not resolved", result: "error"})
 		}
 		target, network = r, "udp4"
 	case "udp":
@@ -354,17 +375,20 @@ func (e *Engine) probeOne(ctx context.Context, hash string, t probeTarget, req t
 		Slogger:      e.log.With("component", "probe"),
 	})
 	if err != nil {
-		return e.probeDone(hash, t, probeOutcome{err: probeErrText(err, t.url), result: "error"})
+		return e.probeDone(hash, t, probeOutcome{asked: true, err: probeErrText(err, t.url), result: "error"})
 	}
 	defer cl.Close()
 	opt := tracker.AnnounceOpt{UserAgent: e.HTTPUserAgent()}
 
 	e.waitHost(ctx, t.host)
+	if ctx.Err() != nil {
+		return probeOutcome{}
+	}
 	req.Event = tracker.Started
 	actx, cancel := context.WithTimeout(ctx, probeAnnounceTimeout)
 	resp, err := cl.Announce(actx, req, opt)
 	cancel()
-	o := probeOutcome{sent: true}
+	o := probeOutcome{asked: true, sent: true}
 	reason, refused := failureReason(err)
 	switch {
 	case err == nil:
@@ -373,10 +397,20 @@ func (e *Engine) probeOne(ctx context.Context, hash string, t probeTarget, req t
 		o.err, o.result = scrubTracker(reason, t.url), "failure"
 	default:
 		o.err, o.result = probeErrText(err, t.url), "error"
+		if ctx.Err() != nil || errors.Is(err, netswitch.ErrDown) {
+			// Cut by the probe's deadline or the shutdown, or our network went down: nothing
+			// learned about the tracker.
+			o.asked = false
+		}
 	}
 	if !refused {
 		// Accepted, or the tracker may have taken the "started" without our hearing back.
 		e.sendStopped(hash, t, cl, req, opt)
+	}
+	if !o.asked {
+		e.log.Info("tracker probe: no answer for a reason of ours, state kept", "hash", hash,
+			"tracker", trimSecret(t.url), "tier", t.tier, "err", o.err)
+		return o
 	}
 	return e.probeDone(hash, t, o)
 }
@@ -529,7 +563,8 @@ func urlTokens(raw string) []string {
 }
 
 // mergeProbe builds the new tracker state from the probe, carrying over from the old state of the
-// same tracker (tier, host, nth) the failure count and the last OK answer.
+// same tracker (tier, host, nth) the failure count and the last OK answer. A tracker not asked
+// this time keeps its old entry, or has none.
 func mergeProbe(old []store.TrackerState, targets []probeTarget, out []probeOutcome, at int64) []store.TrackerState {
 	key := func(tier int, host string, nth int) string { return fmt.Sprintf("%d|%s|%d", tier, host, nth) }
 	prev := map[string]store.TrackerState{}
@@ -538,10 +573,17 @@ func mergeProbe(old []store.TrackerState, targets []probeTarget, out []probeOutc
 	}
 	st := make([]store.TrackerState, 0, len(targets))
 	for i, t := range targets {
-		p := prev[key(t.tier, t.host, t.nth)]
+		p, had := prev[key(t.tier, t.host, t.nth)]
+		o := out[i]
+		if t.skip == "" && !o.asked {
+			if had {
+				st = append(st, p)
+			}
+			continue
+		}
 		s := store.TrackerState{Host: t.host, Tier: t.tier, Nth: t.nth, At: at,
 			Seeders: p.Seeders, Leechers: p.Leechers, LastOK: p.LastOK, Fails: p.Fails}
-		switch o := out[i]; {
+		switch {
 		case t.skip != "":
 			s.Error = t.skip
 		case o.ok:

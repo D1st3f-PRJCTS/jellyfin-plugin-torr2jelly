@@ -60,3 +60,26 @@ func TestRedactingHandler(t *testing.T) {
 		}
 	}
 }
+
+// Attributes that are neither strings nor errors (maps, structs: anacrolix logs some) are
+// flattened and redacted too.
+func TestRedactingHandlerAnyValues(t *testing.T) {
+	type tr struct {
+		URL  string
+		N    int
+		Tags []string
+	}
+	var buf bytes.Buffer
+	log := slog.New(NewRedacting(slog.NewTextHandler(&buf, nil)))
+	log.Info("x", "m", map[string]string{"u": "https://m.invalid/p?apikey=SECRET"}, "s", tr{"http://s.invalid/PASSKEY/announce", 3, []string{"udp://t.invalid:1/a?k=SECRET"}},
+		"p", &tr{URL: "https://p.invalid/x?k=SECRET"}, "i", 5, "b", true)
+	out := buf.String()
+	if strings.Contains(out, "SECRET") || strings.Contains(out, "PASSKEY") {
+		t.Errorf("secret in the log: %s", out)
+	}
+	for _, want := range []string{"https://m.invalid/…", "http://s.invalid/…", "i=5", "b=true"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
+	}
+}

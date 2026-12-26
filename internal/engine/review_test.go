@@ -142,37 +142,57 @@ func TestClientTrackers(t *testing.T) {
 	e := testEngine(t, func(c *config.Config) { c.PrivateTrackerHosts = []string{"private.invalid"} })
 	tiers := [][]string{
 		{"http://tracker.private.invalid/announce", "http://evil.invalid/announce", "wss://tracker.invalid"},
-		{"udp://localhost:6969/announce"},
+		{"udp://localhost:6969/announce", "udp://127.0.0.1:7000/announce"},
 	}
-	// magnet: no info, no trackers yet
-	if trs, un := e.clientTrackers(&store.Record{Hash: "x", Trackers: tiers}, false); trs != nil || un != 0 {
-		t.Errorf("without info: %v %d", trs, un)
+	// Info unknown, a magnet or a bare hash: privacy is unknown, so the trackers of the link
+	// minus those on private_tracker_hosts; wss never.
+	trs, _ := e.clientTrackers(&store.Record{Hash: "x", Trackers: tiers}, false, true)
+	if len(trs) != 2 || !reflect.DeepEqual(trs[0], []string{"http://evil.invalid/announce"}) ||
+		!reflect.DeepEqual(trs[1], []string{"udp://127.0.0.1:6969/announce", "udp://127.0.0.1:7000/announce"}) {
+		t.Errorf("magnet without info: %q", trs)
 	}
-	// private + allow list: only the listed hosts (suffix match)
-	trs, _ := e.clientTrackers(&store.Record{Hash: "x", Private: true, Trackers: tiers}, true)
+	// Info unknown, imported from TorrServer (likely private): only the listed hosts.
+	trs, _ = e.clientTrackers(&store.Record{Hash: "x", Source: "torrserver", Trackers: tiers}, false, true)
 	if want := [][]string{{"http://tracker.private.invalid/announce"}}; !reflect.DeepEqual(trs, want) {
-		t.Errorf("private: %v want %v", trs, want)
+		t.Errorf("torrserver record without info: %q", trs)
 	}
-	// public: everything, wss dropped, UDP name resolved to an IP literal,
-	trs, un := e.clientTrackers(&store.Record{Hash: "x", Trackers: tiers}, true)
+	// ... and none when no list is set
+	e2 := testEngine(t, nil)
+	if trs, _ = e2.clientTrackers(&store.Record{Hash: "x", Source: "torrserver", Trackers: tiers}, false, true); len(trs) != 0 {
+		t.Errorf("torrserver record without info and without a list: %q", trs)
+	}
+	// ... while a magnet keeps all of them without a list
+	if trs, _ = e2.clientTrackers(&store.Record{Hash: "x", Trackers: tiers}, false, true); len(trs) != 2 || len(trs[0]) != 2 {
+		t.Errorf("magnet, no list: %q", trs)
+	}
+	// private + list, info known: only the listed hosts (suffix match)
+	trs, _ = e.clientTrackers(&store.Record{Hash: "x", Private: true, Trackers: tiers}, true, true)
+	if want := [][]string{{"http://tracker.private.invalid/announce"}}; !reflect.DeepEqual(trs, want) {
+		t.Errorf("private: %q want %q", trs, want)
+	}
+	// public: everything, wss dropped, UDP names resolved to IP literals
+	trs, pending := e.clientTrackers(&store.Record{Hash: "x", Trackers: tiers}, true, true)
 	if len(trs) != 2 || len(trs[0]) != 2 || trs[0][1] != "http://evil.invalid/announce" {
-		t.Fatalf("public: %v", trs)
+		t.Fatalf("public: %q", trs)
 	}
-	if len(trs[1]) != 1 || trs[1][0] != "udp://127.0.0.1:6969/announce" {
-		t.Errorf("udp tracker not resolved: %v", trs[1])
+	if want := []string{"udp://127.0.0.1:6969/announce", "udp://127.0.0.1:7000/announce"}; !reflect.DeepEqual(trs[1], want) || pending != 0 {
+		t.Errorf("udp trackers %q pending %d", trs[1], pending)
 	}
-	if un != 0 {
-		t.Errorf("unresolved = %d, want 0", un)
+	// resolve=false: names are left out and counted, no lookup; literals stay
+	trs, pending = e.clientTrackers(&store.Record{Hash: "x", Trackers: tiers}, true, false)
+	if pending != 1 || len(trs) != 2 || !reflect.DeepEqual(trs[1], []string{"udp://127.0.0.1:7000/announce"}) {
+		t.Errorf("without resolving: %q pending %d", trs, pending)
 	}
 	// without an allow list a private torrent keeps its trackers
-	e2 := testEngine(t, nil)
-	trs, _ = e2.clientTrackers(&store.Record{Hash: "x", Private: true, Trackers: tiers[:1]}, true)
+	trs, _ = e2.clientTrackers(&store.Record{Hash: "x", Private: true, Trackers: tiers[:1]}, true, true)
 	if len(trs) != 1 || len(trs[0]) != 2 {
-		t.Errorf("no allow list: %v", trs)
+		t.Errorf("no allow list: %q", trs)
 	}
 }
 
-// What the client really holds: trackers appear in the announce list only for a torrent with info.
+func annList(a *Active) [][]string { return [][]string(a.t.Metainfo().AnnounceList) }
+
+// What the client really holds after load.
 func TestLoadGivesTrackersToClient(t *testing.T) {
 	dir := t.TempDir()
 	st, _ := store.Open(dir)
@@ -184,32 +204,42 @@ func TestLoadGivesTrackersToClient(t *testing.T) {
 	defer e.Close()
 
 	trs := [][]string{{"http://tracker.private.invalid/announce", "http://foreign.invalid/announce"}}
-	priv, pub, mag := mkSynth(t, "P.mkv", 1, 16384, true), mkSynth(t, "Q.mkv", 1, 16384, false), mkSynth(t, "M.mkv", 1, 16384, false)
+	priv, pub := mkSynth(t, "P.mkv", 1, 16384, true), mkSynth(t, "Q.mkv", 1, 16384, false)
+	mag, ts := mkSynth(t, "M.mkv", 1, 16384, false), mkSynth(t, "T.mkv", 1, 16384, false)
 	st.Put(priv.rec(trs, true), priv.info)
 	st.Put(pub.rec(trs, false), pub.info)
 	st.Put(mag.rec(trs, false), nil) // no info: a magnet
+	tsRec := ts.rec(trs, false)
+	tsRec.Source = "torrserver"
+	st.Put(tsRec, nil) // no info, from TorrServer
 
-	announce := func(s synth) [][]string {
+	load := func(s synth) [][]string {
 		a, err := e.load(s.hash, "test")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return a.t.Metainfo().AnnounceList
+		return annList(a)
 	}
-	if got := announce(priv); !reflect.DeepEqual(got, [][]string{{"http://tracker.private.invalid/announce"}}) {
-		t.Errorf("private announce list %v", got)
+	if got := load(priv); !reflect.DeepEqual(got, [][]string{{"http://tracker.private.invalid/announce"}}) {
+		t.Errorf("private announce list %q", got)
 	}
 	if !strings.Contains(logs.String(), "not in private_tracker_hosts") {
 		t.Error("no log about the skipped tracker")
 	}
-	if got := announce(pub); len(got) != 1 || len(got[0]) != 2 {
-		t.Errorf("public announce list %v", got)
+	if got := load(pub); len(got) != 1 || len(got[0]) != 2 {
+		t.Errorf("public announce list %q", got)
 	}
-	if got := announce(mag); len(got) != 0 {
-		t.Errorf("magnet without info got trackers: %v", got)
+	// a magnet announces to the link's trackers except the private hosts' ones
+	if got := load(mag); !reflect.DeepEqual(got, [][]string{{"http://foreign.invalid/announce"}}) {
+		t.Errorf("magnet announce list %q", got)
+	}
+	// a TorrServer record without info: only the private hosts' trackers
+	if got := load(ts); !reflect.DeepEqual(got, [][]string{{"http://tracker.private.invalid/announce"}}) {
+		t.Errorf("torrserver record announce list %q", got)
 	}
 }
 
+// load gives HTTP trackers and UDP literals at once, UDP names are resolved in the background.
 func TestUnresolvedTrackerCounted(t *testing.T) {
 	dir := t.TempDir()
 	st, _ := store.Open(dir)
@@ -217,16 +247,35 @@ func TestUnresolvedTrackerCounted(t *testing.T) {
 	e := newEngineOn(t, st, testCfg(t, dir), io.Discard)
 	defer e.Close()
 	s := mkSynth(t, "U.mkv", 1, 16384, false)
-	st.Put(s.rec([][]string{{"udp://no-such-host.invalid:6969/announce", "udp://localhost:7000/announce"}}, false), s.info)
+	st.Put(s.rec([][]string{{"udp://no-such-host.invalid:6969/announce", "udp://localhost:7000/announce", "udp://127.0.0.1:7001/announce"}}, false), s.info)
 	a, err := e.load(s.hash, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.unresolved != 1 {
-		t.Errorf("unresolved = %d", a.unresolved)
-	}
-	if got := [][]string(a.t.Metainfo().AnnounceList); !reflect.DeepEqual(got, [][]string{{"udp://127.0.0.1:7000/announce"}}) {
+	waitUntil(t, "resolved tracker", func() bool {
+		got := annList(a)
+		return len(got) == 1 && len(got[0]) == 2
+	})
+	got := annList(a)
+	if !reflect.DeepEqual(got, [][]string{{"udp://127.0.0.1:7000/announce", "udp://127.0.0.1:7001/announce"}}) &&
+		!reflect.DeepEqual(got, [][]string{{"udp://127.0.0.1:7001/announce", "udp://127.0.0.1:7000/announce"}}) {
 		t.Errorf("announce list %q", got)
+	}
+	waitUntil(t, "unresolved counted", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return a.unresolved == 1
+	})
+}
+
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	dl := time.Now().Add(20 * time.Second)
+	for !cond() {
+		if time.Now().After(dl) {
+			t.Fatalf("timeout waiting for %s", what)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -248,6 +297,13 @@ func TestSeedPolicy(t *testing.T) {
 	// "notutp.to" is not a subdomain of utp.to
 	if r, _ := e.seedPolicy(&store.Record{Trackers: [][]string{{"http://notutp.to/a"}}}); r != 2 {
 		t.Errorf("suffix without dot matched: %v", r)
+	}
+	// a rule with hours 0 turns seeding off for that host
+	zero := testEngine(t, func(c *config.Config) {
+		c.SeedEnabled, c.SeedRules = true, []config.SeedRule{{TrackerHost: "utp.to", Hours: 0}}
+	})
+	if _, d := zero.seedPolicy(utp); d != 0 {
+		t.Errorf("hours 0 rule: time %v", d)
 	}
 	off := testEngine(t, func(c *config.Config) { c.SeedEnabled = false })
 	if _, d := off.seedPolicy(utp); d != 0 {
@@ -389,4 +445,35 @@ func TestSeedMaxIncompleteDropsExtras(t *testing.T) {
 	if n := strings.Count(logs.String(), "reason=seed-limit-incomplete"); n != 2 {
 		t.Errorf("torrent unloaded with seed-limit-incomplete %d times\n%s", n, logs.String())
 	}
+}
+
+// A torrent owed seeding by a tracker rule (utp.to: seed 168 h whatever the ratio) is not counted
+// among the incomplete seeders: stopping it early is what the rule exists to prevent.
+func TestRuledSeedersExemptFromIncompleteLimit(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := store.Open(dir)
+	defer st.Close()
+	logs := &syncBuf{}
+	cfg := testCfg(t, dir)
+	cfg.SeedEnabled, cfg.SeedRatio, cfg.SeedTime, cfg.SeedMaxIncomplete, cfg.SeedMaxActive = true, 0, time.Hour, 1, 0
+	e := newEngineOn(t, st, cfg, logs)
+	defer e.Close()
+	e.linger = 0
+	ruled := [][]string{{"https://tracker.utp.to/announce"}}
+	var ss []synth
+	for i := 0; i < 3; i++ {
+		s := mkSynth(t, "Rule"+string(rune('a'+i))+".mkv", 2, 16384, false)
+		loadSynth(t, e, s, ruled, 0) // incomplete
+		until := time.Now().Add(time.Hour).Unix()
+		e.updateRecord(s.hash.HexString(), func(r *store.Record) { r.Downloaded, r.SeedUntil = 1, until })
+		ss = append(ss, s)
+	}
+	e.reap()
+	e.mu.Lock()
+	left := len(e.active)
+	e.mu.Unlock()
+	if left != 3 || strings.Contains(logs.String(), "seed-limit-incomplete") {
+		t.Errorf("%d loaded; ruled torrents were dropped by the incomplete limit:\n%s", left, logs.String())
+	}
+	_ = ss
 }

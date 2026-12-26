@@ -118,7 +118,7 @@ using (var f = new Fixture())
     Check(File.ReadAllText(strm).Contains("index=17&play"), "stream uses actual TorrServer file id, never a guessed index");
     var second = await f.Service.AddAsync(603, default);
     Check(second.Status == "exists" && f.Uploads == 1, "repeated add is idempotent before Jellyfin scan");
-    await f.Engine.FullSyncAsync(new[] { f.ActualTorrent() }, false);
+    await f.Engine.FullSyncAsync(new[] { f.ActualTorrent() });
     Check(Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories).Length == 1, "scheduled sync preserves discovery movie registration");
     var nfo = Directory.GetFiles(f.Root, "movie.nfo", SearchOption.AllDirectories).Single();
     Check(File.ReadAllText(nfo).Contains("tt0133093") && File.ReadAllText(nfo).Contains("603"), "canonical provider ids survive sync");
@@ -157,7 +157,7 @@ using (var f = new Fixture { WrongActualFile = true })
     var result = await f.Service.AddAsync(603, default);
     Check(result.Status == "placeholder" && f.Removals > 0, "TorrServer metadata mismatch is rolled back");
     Check(Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories).All(p => File.ReadAllText(p).Contains(StrmEngine.PlaceholderMarker)), "rollback leaves the placeholder intact");
-    await f.Engine.FullSyncAsync(new[] { f.ActualTorrent() }, false);
+    await f.Engine.FullSyncAsync(new[] { f.ActualTorrent() });
     Check(Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories).All(p => File.ReadAllText(p).Contains(StrmEngine.PlaceholderMarker)), "a stale pre-rollback list cannot resurrect a rejected torrent");
 }
 using (var f = new Fixture { WrongActualFile = true })
@@ -188,7 +188,7 @@ using (var f = new Fixture { Present = true, WrongActualFile = true })
     File.WriteAllText(f.MarkerPath, "legacy or interrupted marker");
     File.SetLastWriteTimeUtc(f.MarkerPath, DateTime.UtcNow.AddDays(-1));
     await f.RecoverAsync();
-    await f.Engine.FullSyncFromServerAsync(f.Client, false);
+    await f.Engine.FullSyncFromServerAsync(f.Client);
     Check(f.Present && f.Removals == 0 && File.Exists(f.MarkerPath) && Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories).Length == 0, "old malformed markers suppress unverified torrents without granting removal rights");
 }
 using (var f = new Fixture { Present = true })
@@ -209,7 +209,7 @@ using (var f = new Fixture { SearchFails = true })
 using (var f = new Fixture { WrongActualFile = true, RemoveFails = true })
 {
     await f.Service.AddAsync(603, default);
-    await f.Engine.FullSyncAsync(new[] { f.ActualTorrent() }, false);
+    await f.Engine.FullSyncAsync(new[] { f.ActualTorrent() });
     Check(Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories).All(p => File.ReadAllText(p).Contains(StrmEngine.PlaceholderMarker)), "failed rollback remains quarantined during scheduled sync");
     Check(Directory.GetFiles(f.Root, f.Metadata.Hash, SearchOption.AllDirectories).Length == 1, "quarantine persists to disk across server restarts");
 }
@@ -224,7 +224,7 @@ using (var f = new Fixture { IgnoreUploadCategory = true, IgnoreSetCategory = tr
     using var marker = JsonDocument.Parse(File.ReadAllText(f.MarkerPath));
     File.WriteAllText(f.MarkerPath, JsonSerializer.Serialize(new { State = "pending", Nonce = marker.RootElement.GetProperty("Nonce").GetGuid(), AtUtc = DateTime.UtcNow.AddMinutes(-20) }));
     await f.RecoverAsync();
-    await f.Engine.FullSyncFromServerAsync(f.Client, false);
+    await f.Engine.FullSyncFromServerAsync(f.Client);
     Check(result.Status == "placeholder" && f.Present && f.Removals == 0, "unprovable ownership never permits removal");
     Check(File.Exists(f.MarkerPath) && Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories).All(p => File.ReadAllText(p).Contains(StrmEngine.PlaceholderMarker)), "an unowned rejected candidate remains suppressed beyond the rejection TTL");
 }
@@ -364,7 +364,8 @@ using (var f = new Fixture())
     await (Task)typeof(MovieDiscoveryService).GetMethod("RecoverAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(f.Service, new object[] { CancellationToken.None })!;
     Check(!File.Exists(marker) && f.Removals == 0, "startup recovery recognizes a completed stream and never removes it");
     foreach (var file in Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories)) File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddHours(-1));
-    await f.Engine.FullSyncFromServerAsync(f.Client, true);
+    var (_, purgePlan) = await f.Engine.SyncAndPlanOrphansAsync(f.Client);
+    await f.Engine.PurgeConfirmedOrphansAsync(f.Client, purgePlan.Files.Select(o => o.Path).ToList(), true);
     Check(Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories).Length == 1, "explicit purge uses a fresh server list and preserves a verified stream");
 }
 using (var f = new Fixture())

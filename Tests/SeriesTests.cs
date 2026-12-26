@@ -75,7 +75,7 @@ public static class SeriesTests
             check(!Directory.GetFiles(f.SeriesDir, "*[*", SearchOption.AllDirectories).Any(), "no duplicate episode files are left");
 
             // a normal sync afterwards changes nothing
-            var sync = await f.Engine.FullSyncFromServerAsync(f.Client, purgeOrphans: true, default);
+            var sync = await f.Engine.FullSyncFromServerAsync(f.Client, default);
             check(sync.Failed == 0 && f.Strm().Count == 3 && f.Strm().Values.All(h => h == update), "a later sync keeps the replaced season as it is");
         }
 

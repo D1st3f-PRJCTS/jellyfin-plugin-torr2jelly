@@ -44,9 +44,6 @@ public class FullSyncReport
     /// <summary>Torrents skipped because TorrServer has not loaded their file list yet and they already have .strm files.</summary>
     public int SkippedNotReady { get; set; }
 
-    /// <summary>.strm files (with sidecar .nfo) of torrents that no longer exist in TorrServer.</summary>
-    public int OrphansDeleted { get; set; }
-
     public List<string> Errors { get; set; } = new();
 }
 
@@ -979,13 +976,12 @@ public class StrmEngine
     }
 
     /// <summary>
-    /// Syncs every torrent of a list that TorrServer returned successfully, using each torrent's stored category,
-    /// then (when <paramref name="purgeOrphans"/> is set and the list is not empty) removes the .strm files of
-    /// torrents that no longer exist. Holds the engine lock for the whole run.
+    /// Syncs every torrent of a list that TorrServer returned successfully, using each torrent's stored category.
+    /// Nothing is ever deleted here: orphans go only through <see cref="SyncAndPlanOrphansAsync"/> and a confirmed
+    /// <see cref="PurgeConfirmedOrphansAsync"/>. Holds the engine lock for the whole run.
     /// </summary>
     public async Task<FullSyncReport> FullSyncAsync(
         IReadOnlyList<TorrTorrent> torrents,
-        bool purgeOrphans,
         CancellationToken ct = default,
         IProgress<double>? progress = null)
     {
@@ -994,7 +990,7 @@ public class StrmEngine
         await _lock.WaitAsync(ct);
         try
         {
-            return await FullSyncCoreAsync(torrents, purgeOrphans, progress, ct);
+            return await FullSyncCoreAsync(torrents, progress, ct);
         }
         finally
         {
@@ -1003,7 +999,7 @@ public class StrmEngine
     }
 
     /// <summary>Fetch inside the engine gate: a caller's stale list must not create or purge files after an intake.</summary>
-    public async Task<FullSyncReport> FullSyncFromServerAsync(TorrClientService client, bool purgeOrphans,
+    public async Task<FullSyncReport> FullSyncFromServerAsync(TorrClientService client,
         CancellationToken ct = default, IProgress<double>? progress = null)
     {
         await _lock.WaitAsync(ct);
@@ -1011,7 +1007,7 @@ public class StrmEngine
         {
             var torrents = await client.ListTorrentsAsync(ct)
                 ?? throw new InvalidOperationException("TorrServer did not return its torrent list; nothing was changed.");
-            return await FullSyncCoreAsync(torrents, purgeOrphans, progress, ct);
+            return await FullSyncCoreAsync(torrents, progress, ct);
         }
         finally { _lock.Release(); }
     }
@@ -1029,7 +1025,7 @@ public class StrmEngine
         {
             var torrents = await client.ListTorrentsAsync(ct)
                 ?? throw new InvalidOperationException("TorrServer did not return its torrent list; nothing was changed.");
-            var report = await FullSyncCoreAsync(torrents, false, null, ct);
+            var report = await FullSyncCoreAsync(torrents, null, ct);
             var roots = GetCategoryRoots();
             var plan = PlanOrphansCore(BuildStrmIndexCore(roots), torrents, roots);
             return (report, plan);
@@ -1147,7 +1143,6 @@ public class StrmEngine
 
     private async Task<FullSyncReport> FullSyncCoreAsync(
         IReadOnlyList<TorrTorrent> torrents,
-        bool purgeOrphans,
         IProgress<double>? progress,
         CancellationToken ct)
     {
@@ -1155,7 +1150,7 @@ public class StrmEngine
 
         if (torrents.Count == 0)
         {
-            _logger.LogWarning("Full sync was given an empty torrent list; nothing to sync and no orphans will be purged");
+            _logger.LogWarning("Full sync was given an empty torrent list; nothing to sync");
             progress?.Report(100);
             return report;
         }
@@ -1223,25 +1218,9 @@ public class StrmEngine
             progress?.Report(done * 100.0 / torrents.Count);
         }
 
-        if (purgeOrphans)
-        {
-            // Unconfirmed clean-up: only within the threshold, and never on a suspicious list.
-            var plan = PlanOrphansCore(BuildStrmIndexCore(roots), torrents, roots);
-            if (plan.Refused != null || plan.OverThreshold)
-            {
-                _logger.LogWarning(
-                    "Not purging {Count} orphaned .strm file(s) of {Torrents} torrent(s) without confirmation ({Reason}; TorrServer lists {Server}, the library holds {Library})",
-                    plan.Files.Count, plan.OrphanTorrents, plan.Refused ?? "over the threshold", plan.ServerTorrents, plan.LibraryTorrents);
-            }
-            else
-            {
-                report.OrphansDeleted = DeleteOrphanFiles(plan.Files, roots, ct);
-            }
-        }
-
         _logger.LogInformation(
-            "Full sync finished: {Synced} synced, {Failed} failed, {NotReady} waiting for metadata, {Orphans} orphaned .strm files deleted",
-            report.Synced, report.Failed, report.SkippedNotReady, report.OrphansDeleted);
+            "Full sync finished: {Synced} synced, {Failed} failed, {NotReady} waiting for metadata",
+            report.Synced, report.Failed, report.SkippedNotReady);
 
         progress?.Report(100);
         return report;

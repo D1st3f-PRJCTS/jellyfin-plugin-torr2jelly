@@ -84,8 +84,8 @@ public static partial class HotfixTests
             check(plan.Refused == OrphanPlan.RefusedServerEmpty && plan.Files.Count == 0 && files.All(File.Exists), "F1: an empty TorrServer list is refused (dry run)");
             var (p2, d) = await f.Engine.PurgeConfirmedOrphansAsync(f.Client, files, true, default);
             check(p2.Refused == "server_empty" && d == 0 && files.All(File.Exists), "F1: an empty TorrServer list deletes nothing even with force");
-            var sync = await f.Engine.FullSyncFromServerAsync(f.Client, true, default);
-            check(sync.OrphansDeleted == 0 && files.All(File.Exists), "F1: FullSync with purge never purges on an empty list");
+            await f.Engine.FullSyncFromServerAsync(f.Client, default);
+            check(files.All(File.Exists), "F1: a plain sync never deletes on an empty list");
         }
 
         // ---- TorrServer is down
@@ -101,7 +101,7 @@ public static partial class HotfixTests
             try { await f.Engine.PurgeConfirmedOrphansAsync(f.Client, files, true, default); } catch (InvalidOperationException) { threw = true; }
             check(threw && files.All(File.Exists), "F1: an unreachable TorrServer fails the purge and deletes nothing");
             threw = false;
-            try { await f.Engine.FullSyncFromServerAsync(f.Client, true, default); } catch (InvalidOperationException) { threw = true; }
+            try { await f.Engine.FullSyncFromServerAsync(f.Client, default); } catch (InvalidOperationException) { threw = true; }
             check(threw && files.All(File.Exists), "F1: an unreachable TorrServer fails FullSyncFromServer and deletes nothing");
         }
 
@@ -115,8 +115,8 @@ public static partial class HotfixTests
             check(plan.Refused == OrphanPlan.RefusedServerMismatch && plan.Files.Count == 0, "F1: 6 of 10 torrents missing is refused as server_mismatch");
             var (p2, d) = await f.Engine.PurgeConfirmedOrphansAsync(f.Client, orphans, true, default);
             check(p2.Refused == "server_mismatch" && d == 0 && orphans.All(File.Exists), "F1: server_mismatch deletes nothing even with force");
-            var sync = await f.Engine.FullSyncFromServerAsync(f.Client, true, default);
-            check(sync.OrphansDeleted == 0 && orphans.All(File.Exists), "F1: FullSync with purge respects server_mismatch");
+            await f.Engine.FullSyncFromServerAsync(f.Client, default);
+            check(orphans.All(File.Exists), "F1: a plain sync deletes nothing on a mismatched list");
         }
         using (var f = new SeriesFixture())
         {
@@ -144,8 +144,8 @@ public static partial class HotfixTests
             check(plan.Refused == null && plan.OverThreshold && plan.Files.Count == 21, "F1: 21 files are over the threshold");
             var (p2, d) = await f.Engine.PurgeConfirmedOrphansAsync(f.Client, orphans, false, default);
             check(p2.Refused == OrphanPlan.RefusedNeedsForce && d == 0 && orphans.All(File.Exists), "F1: over the threshold without force: needs_force, nothing deleted");
-            var sync = await f.Engine.FullSyncFromServerAsync(f.Client, true, default);
-            check(sync.OrphansDeleted == 0 && orphans.All(File.Exists), "F1: FullSync with purge never deletes over the threshold");
+            await f.Engine.FullSyncFromServerAsync(f.Client, default);
+            check(orphans.All(File.Exists), "F1: a plain sync never deletes over the threshold");
             var (p3, d3) = await f.Engine.PurgeConfirmedOrphansAsync(f.Client, orphans, true, default);
             check(p3.Refused == null && d3 == 21 && orphans.All(p => !File.Exists(p)), "F1: over the threshold with force deletes the approved files");
         }
@@ -153,11 +153,13 @@ public static partial class HotfixTests
         using (var f = new SeriesFixture())
         {
             for (var i = 1; i <= 18; i++) Alive(f, i);
-            Orphan(f, 100, 2); // 2 of 20 = exactly 10 %
+            var within = Orphan(f, 100, 2); // 2 of 20 = exactly 10 %
             var (_, plan) = await f.Engine.SyncAndPlanOrphansAsync(f.Client, default);
             check(!plan.OverThreshold && plan.Files.Count == 2, "F1: exactly 10 % is within the threshold");
-            var sync = await f.Engine.FullSyncFromServerAsync(f.Client, true, default);
-            check(sync.OrphansDeleted == 2, "F1: FullSync with purge deletes within the threshold");
+            await f.Engine.FullSyncFromServerAsync(f.Client, default);
+            check(within.All(File.Exists), "F1: a plain sync never deletes, even within the threshold");
+            var (_, d2) = await f.Engine.PurgeConfirmedOrphansAsync(f.Client, within, false, default);
+            check(d2 == 2 && within.All(p => !File.Exists(p)), "F1: within the threshold a confirmed purge needs no force");
         }
         using (var f = new SeriesFixture())
         {
@@ -167,8 +169,8 @@ public static partial class HotfixTests
             check(plan.OverThreshold && plan.Files.Count == 3, "F1: more than 10 % is over the threshold");
             var (p2, d) = await f.Engine.PurgeConfirmedOrphansAsync(f.Client, orphans, false, default);
             check(p2.Refused == "needs_force" && d == 0, "F1: over 10 % needs force");
-            var sync = await f.Engine.FullSyncFromServerAsync(f.Client, true, default);
-            check(sync.OrphansDeleted == 0 && orphans.All(File.Exists), "F1: FullSync with purge keeps files over 10 %");
+            await f.Engine.FullSyncFromServerAsync(f.Client, default);
+            check(orphans.All(File.Exists), "F1: a plain sync keeps files over 10 %");
         }
         check(StrmEngine.IsOverThreshold(20, 1000) == false && StrmEngine.IsOverThreshold(21, 1000) && StrmEngine.IsOverThreshold(0, 0) == false, "F1: IsOverThreshold boundaries");
 

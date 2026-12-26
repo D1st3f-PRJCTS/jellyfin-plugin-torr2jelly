@@ -272,6 +272,7 @@ public class Torr2JellyUserApiController : ControllerBase
             req.TmdbId,
             req.ImdbId,
             req.SyncNow,
-            cancellationToken);
+            cancellationToken,
+            TorrentIntake.DescribeCaller(User, isAdmin));
     }
 }

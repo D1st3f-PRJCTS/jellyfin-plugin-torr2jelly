@@ -247,14 +247,16 @@ public class Torr2JellyApiController : ControllerBase
 
         torrent.Category = category.Name;
 
-        // The engine's per-torrent cleanup removes the files at the old location once the new ones are written.
+        // An explicit relayout: the files are laid out again for the new category (the only way an existing torrent
+        // moves), and the files at the old location are removed once the new ones are written.
         var syncResult = await _strmEngine.SyncTorrentAsync(
             torrent: torrent,
             category: category.Name,
             customTitle: req.CustomTitle,
             forceCategory: true,
             cancellationToken: cancellationToken,
-            manualIntake: true);
+            manualIntake: true,
+            relayout: true);
 
         // The category is saved, but the files were not moved: report it instead of a success. "Metadata not ready"
         // stays a 200: the stored category is honoured by the next sync, which moves the files.
@@ -1023,7 +1025,8 @@ public class Torr2JellyApiController : ControllerBase
             form.TmdbId,
             form.ImdbId,
             form.SyncNow,
-            cancellationToken);
+            cancellationToken,
+            TorrentIntake.DescribeCaller(User, isAdministrator: true));
     }
 
     [HttpPost("Items/{itemId}/AlternateStream")]

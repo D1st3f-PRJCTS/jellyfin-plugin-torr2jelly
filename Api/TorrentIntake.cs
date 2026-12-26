@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Security.Claims;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -42,7 +43,8 @@ internal static class TorrentIntake
         int? requestedTmdbId,
         string? requestedImdbId,
         bool syncNow,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? addedBy = null)
     {
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
 
@@ -83,7 +85,15 @@ internal static class TorrentIntake
                     imdbId: imdbId,
                     forceCategory: category != null,
                     cancellationToken: cancellationToken,
-                    manualIntake: true);
+                    manualIntake: true,
+                    addedBy: addedBy);
+
+                // A magnet link: TorrServer reads the file list in the next seconds. The item shows up at once as a
+                // stand-in; the real files follow as soon as the list is there, without waiting for the next sync.
+                if (syncResult.Success && torrent.GetEffectiveFiles().Count == 0)
+                {
+                    _ = WriteFilesWhenKnownAsync(torrClient, engine, logger, torrent.Hash, category, title, addedBy);
+                }
 
                 // The torrent is in TorrServer, but without .strm files it is not in the library: that is a failure.
                 // "Metadata not ready" is the exception: the files follow with the next sync, so it stays a 200.
@@ -114,6 +124,55 @@ internal static class TorrentIntake
             logger.LogError(ex, "Error adding torrent");
             return Error(StatusCodes.Status500InternalServerError, "Failed to add the torrent; see the Jellyfin log for details.");
         }
+    }
+
+    /// <summary>How long to wait for TorrServer to read the file list of a torrent just added from a magnet link.</summary>
+    internal static TimeSpan FileListWait { get; set; } = TimeSpan.FromMinutes(2);
+
+    internal static TimeSpan FileListPoll { get; set; } = TimeSpan.FromSeconds(3);
+
+    // Polls TorrServer (a torrent just added is active anyway, so "get" wakes nothing) until the file list is known,
+    // then writes the real files in place of the stand-in. Bounded; any failure leaves it to the next sync.
+    private static async Task WriteFilesWhenKnownAsync(TorrClientService torrClient, StrmEngine engine, ILogger logger, string hash, string? category, string? title, string? addedBy)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(FileListWait);
+            while (!timeout.IsCancellationRequested)
+            {
+                await Task.Delay(FileListPoll, timeout.Token);
+                var current = await torrClient.GetTorrentAsync(hash, timeout.Token);
+                if (current == null)
+                {
+                    return;
+                }
+
+                if (current.GetEffectiveFiles().Count == 0)
+                {
+                    continue;
+                }
+
+                var result = await engine.SyncTorrentAsync(current, category, customTitle: title, forceCategory: category != null, cancellationToken: CancellationToken.None, addedBy: addedBy);
+                logger.LogInformation("The file list of torrent {Hash} arrived; {Count} .strm file(s) written ({Outcome})", hash, result.CreatedStrmFiles.Count, result.Success ? "ok" : result.ErrorMessage);
+                return;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            logger.LogInformation("TorrServer has not read the file list of torrent {Hash} yet; the next sync writes the files", hash);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning("Writing the files of torrent {Hash} after its file list arrived failed ({Type}); the next sync retries", hash, ex.GetType().Name);
+        }
+    }
+
+    /// <summary>"admin:{id}" / "user:{id}" for the library manifest's record of who added a torrent.</summary>
+    public static string DescribeCaller(ClaimsPrincipal? user, bool isAdministrator)
+    {
+        var id = user?.FindFirst("Jellyfin-UserId")?.Value;
+        var who = isAdministrator ? "admin" : StrmEngine.AddedByUser;
+        return string.IsNullOrWhiteSpace(id) ? who : who + ":" + id.Trim();
     }
 
     // Ordinary users get the outcome, not the layout of the server's file system.

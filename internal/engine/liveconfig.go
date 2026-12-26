@@ -241,35 +241,18 @@ func (e *Engine) applyLive(old, run *config.Config, reread bool) {
 
 	switch {
 	case run.NetworkMode != old.NetworkMode:
-		e.switchNetwork(run)
+		if run.NetworkMode == "tunnel" {
+			// Fail-closed from this moment: host-network sockets and connections go now, the
+			// tunnel comes up in the background.
+			if err := e.socks.Rebind(netswitch.Down{}, e.socks.Port()); err != nil {
+				e.log.Error("leaving the host network", "err", err)
+			}
+		}
+		go e.reconcileNetwork("mode")
 	case run.NetworkMode == "tunnel" && (reread || !reflect.DeepEqual(run.Tunnel, old.Tunnel)):
-		go e.reconnectTunnel("config")
+		go e.reconcileNetwork("config")
 	}
 	if run.PeerPort != old.PeerPort && run.PeerPort > 0 && !(run.NetworkMode == "tunnel" && run.Tunnel.NATPMP) {
 		_ = e.SetPeerPort(run.PeerPort, "config")
 	}
-}
-
-// switchNetwork moves the sockets between the host network and the tunnel.
-func (e *Engine) switchNetwork(run *config.Config) {
-	port := e.socks.Port()
-	if run.NetworkMode == "tunnel" {
-		go e.reconnectTunnel("mode")
-		return
-	}
-	if err := e.socks.Rebind(netswitch.Host{}, port); err != nil {
-		e.log.Error("moving sockets to the host network", "err", err)
-		if err := e.socks.Rebind(netswitch.Host{}, 0); err != nil {
-			e.log.Error("moving sockets to the host network on a random port", "err", err)
-		}
-	}
-	e.ns.mu.Lock()
-	t := e.ns.tun
-	e.ns.tun, e.ns.err, e.ns.confText = nil, "", ""
-	e.ns.mu.Unlock()
-	if t != nil {
-		t.Close()
-	}
-	e.retrackAll()
-	e.log.Info("network mode changed", "mode", "direct", "peer_port", e.socks.Port())
 }

@@ -111,15 +111,49 @@ func (e *Engine) tunnelLoop() {
 	}
 }
 
-// reconnectTunnel rereads the configuration and brings the tunnel (back) up. An unchanged
-// configuration with a working tunnel is a no-op; new keys or peers are applied to the running
-// device; a new interface means a new tunnel, and the sockets move to it.
-func (e *Engine) reconnectTunnel(why string) {
+// reconcileNetwork puts the sockets where the mode says, under the reconnect lock: on the host
+// network in direct mode, in the (re)started tunnel in tunnel mode. Every network move goes
+// through here, so a late tunnel start cannot override a later switch back to direct.
+func (e *Engine) reconcileNetwork(why string) {
 	e.ns.reconn.Lock()
 	defer e.ns.reconn.Unlock()
-	if !e.tunnelMode() {
-		return
+	if e.tunnelMode() {
+		e.reconnectTunnelLocked(why)
+	} else {
+		e.toDirectLocked(why)
 	}
+}
+
+// reconnectTunnel (the retry loop, a changed WireGuard config) is reconcileNetwork.
+func (e *Engine) reconnectTunnel(why string) { e.reconcileNetwork(why) }
+
+// toDirectLocked moves the sockets to the host network and closes the tunnel. e.ns.reconn is held.
+func (e *Engine) toDirectLocked(why string) {
+	if e.socks.Network().Name() != "direct" {
+		port := e.socks.Port()
+		if err := e.socks.Rebind(netswitch.Host{}, port); err != nil {
+			e.log.Error("moving sockets to the host network", "err", err)
+			if err := e.socks.Rebind(netswitch.Host{}, 0); err != nil {
+				e.log.Error("moving sockets to the host network on a random port", "err", err)
+				return
+			}
+		}
+	}
+	e.ns.mu.Lock()
+	t := e.ns.tun
+	e.ns.tun, e.ns.err, e.ns.confText = nil, "", ""
+	e.ns.mu.Unlock()
+	if t != nil {
+		t.Close()
+	}
+	e.retrackAll()
+	e.log.Info("network: direct", "reason", why, "peer_port", e.socks.Port())
+}
+
+// reconnectTunnelLocked rereads the configuration and brings the tunnel (back) up. An unchanged
+// configuration with a working tunnel is a no-op; new keys or peers are applied to the running
+// device; a new interface means a new tunnel, and the sockets move to it. e.ns.reconn is held.
+func (e *Engine) reconnectTunnelLocked(why string) {
 	ctx, cancel := e.waitCtx(context.Background(), 30*time.Second)
 	defer cancel()
 	text, err := e.wireguardText()
@@ -127,10 +161,10 @@ func (e *Engine) reconnectTunnel(why string) {
 	old := e.ns.tun
 	same := old != nil && text == e.ns.confText
 	e.ns.mu.Unlock()
-	if err == nil && same {
+	if err == nil && same && e.socks.Network().Name() == "tunnel" {
 		return
 	}
-	if err == nil && old != nil {
+	if err == nil && old != nil && e.socks.Network().Name() == "tunnel" {
 		if cfg, perr := tunnel.ParseConfig(text); perr == nil {
 			if inPlace, rerr := old.Reconfigure(ctx, cfg); inPlace {
 				e.ns.mu.Lock()
@@ -145,8 +179,23 @@ func (e *Engine) reconnectTunnel(why string) {
 			}
 		}
 	}
-	nw := e.startTunnel(ctx)
+	// Nothing leaves outside the tunnel while it is being (re)built.
 	port := e.socks.Port()
+	if e.socks.Network().Name() == "direct" {
+		_ = e.socks.Rebind(netswitch.Down{}, port)
+	}
+	nw := e.startTunnel(ctx)
+	if !e.tunnelMode() {
+		// The mode changed while the tunnel came up (reading its config can block): undo.
+		e.ns.mu.Lock()
+		if t := e.ns.tun; t != nil && t != old {
+			e.ns.tun = old
+			t.Close()
+		}
+		e.ns.mu.Unlock()
+		e.toDirectLocked("mode changed during tunnel start")
+		return
+	}
 	if err := e.socks.Rebind(nw, port); err != nil {
 		e.log.Error("moving sockets to the new tunnel", "err", err)
 		_ = e.socks.Rebind(netswitch.Down{}, port)

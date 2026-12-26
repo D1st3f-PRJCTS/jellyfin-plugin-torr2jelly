@@ -10,8 +10,10 @@
 // of its first listener (Client.LocalPort, read on every announce), which these sockets report.
 //
 // What a move costs: uTP connections on the old socket die (the remote end now sees another source
-// port, or another network) and are redialled; TCP connections live on after a port change, and
-// die after a network change; streams only see the torrent with fewer peers for a moment.
+// port, or another network) and are redialled. TCP connections live on after a port change; after a
+// network change every TCP connection dialled or accepted on the old network is closed, so nothing
+// keeps flowing outside a tunnel that was just entered. Streams only see the torrent with fewer
+// peers for a moment.
 package netswitch
 
 import (
@@ -19,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,6 +36,65 @@ type Set struct {
 	udp  []*PacketConn
 	// Port-0 sockets of UDP trackers, moved along on Rebind.
 	ephemeral []*PacketConn
+
+	cmu   sync.Mutex
+	conns map[*trackedConn]struct{}
+}
+
+// ErrNetworkChanged: the network changed while a dial was in flight; the connection was closed.
+var ErrNetworkChanged = errors.New("network changed during the dial")
+
+// trackedConn is a TCP connection of the set, remembered with the network it belongs to.
+type trackedConn struct {
+	net.Conn
+	s    *Set
+	nw   Network
+	once sync.Once
+}
+
+func (c *trackedConn) Close() error {
+	c.once.Do(func() { c.s.untrack(c) })
+	return c.Conn.Close()
+}
+
+func (s *Set) track(c net.Conn, nw Network) net.Conn {
+	tc := &trackedConn{Conn: c, s: s, nw: nw}
+	s.cmu.Lock()
+	if s.conns == nil {
+		s.conns = map[*trackedConn]struct{}{}
+	}
+	s.conns[tc] = struct{}{}
+	s.cmu.Unlock()
+	return tc
+}
+
+func (s *Set) untrack(c *trackedConn) {
+	s.cmu.Lock()
+	delete(s.conns, c)
+	s.cmu.Unlock()
+}
+
+// closeConnsNotOn closes every tracked connection of another network than nw. Returns how many.
+func (s *Set) closeConnsNotOn(nw Network) int {
+	s.cmu.Lock()
+	var old []*trackedConn
+	for c := range s.conns {
+		if c.nw != nw {
+			old = append(old, c)
+		}
+	}
+	s.cmu.Unlock()
+	for _, c := range old {
+		c.Close()
+	}
+	return len(old)
+}
+
+// Conns is the number of tracked TCP connections (dialled and accepted).
+func (s *Set) Conns() int {
+	s.cmu.Lock()
+	defer s.cmu.Unlock()
+	return len(s.conns)
 }
 
 // NewSet binds sockets for the networks on nw: tcpNets like "tcp4", udpNets like "udp4". Port 0
@@ -45,7 +107,7 @@ func NewSet(nw Network, tcpNets, udpNets []string, port int) (*Set, error) {
 		if err == nil {
 			s.port = boundPort(tcp, udp, port)
 			for i, l := range tcp {
-				s.tcp = append(s.tcp, newListener(tcpNets[i], l))
+				s.tcp = append(s.tcp, newListener(s, nw, tcpNets[i], l))
 			}
 			for i, c := range udp {
 				s.udp = append(s.udp, &PacketConn{net: udpNets[i], cur: c})
@@ -110,9 +172,23 @@ func (s *Set) forget(pc *PacketConn) {
 	}
 }
 
-// DialContext dials on the current network. For trackers, webseeds and peers.
+// DialContext dials on the current network. For trackers, webseeds and peers. TCP connections are
+// tracked and closed when the network changes.
 func (s *Set) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	return s.Network().DialContext(ctx, network, addr)
+	nw := s.Network()
+	c, err := nw.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(network, "tcp") {
+		return c, nil
+	}
+	tc := s.track(c, nw)
+	if s.Network() != nw {
+		tc.Close()
+		return nil, ErrNetworkChanged
+	}
+	return tc, nil
 }
 
 // LookupHost resolves on the current network (the tunnel's DNS in tunnel mode).
@@ -176,8 +252,10 @@ func (s *Set) rebindLocked(nw Network, port int) error {
 			eph = append(eph, n)
 		}
 	}
+	changed := nw != s.nw
+	s.nw = nw
 	for i, l := range s.tcp {
-		l.swap(tcp[i])
+		l.swap(tcp[i], nw)
 	}
 	for i, c := range s.udp {
 		c.swap(udp[i])
@@ -185,8 +263,10 @@ func (s *Set) rebindLocked(nw Network, port int) error {
 	for i, c := range eph {
 		s.ephemeral[i].swap(c)
 	}
-	s.nw = nw
 	s.port = port
+	if changed {
+		s.closeConnsNotOn(nw)
+	}
 	return nil
 }
 
@@ -197,6 +277,7 @@ func (s *Set) Close() {
 	for _, c := range s.udp {
 		c.Close()
 	}
+	s.closeConnsNotOn(nil)
 }
 
 func bindAll(nw Network, tcpNets, udpNets []string, port int) (tcp []net.Listener, udp []net.PacketConn, err error) {
@@ -356,6 +437,7 @@ func (c *PacketConn) SetWriteDeadline(t time.Time) error {
 // had come out of Accept.
 type Listener struct {
 	network string
+	set     *Set
 	mu      sync.Mutex
 	cur     net.Listener
 	conns   chan net.Conn
@@ -363,16 +445,16 @@ type Listener struct {
 	once    sync.Once
 }
 
-func newListener(nw string, l net.Listener) *Listener {
-	ln := &Listener{network: nw, cur: l, conns: make(chan net.Conn), closed: make(chan struct{})}
-	go ln.acceptLoop(l)
+func newListener(s *Set, nw Network, network string, l net.Listener) *Listener {
+	ln := &Listener{network: network, set: s, cur: l, conns: make(chan net.Conn), closed: make(chan struct{})}
+	go ln.acceptLoop(l, nw)
 	return ln
 }
 
 // Network is the dial network matching the listener ("tcp4", "tcp6" or "tcp").
 func (l *Listener) Network() string { return l.network }
 
-func (l *Listener) acceptLoop(s net.Listener) {
+func (l *Listener) acceptLoop(s net.Listener, nw Network) {
 	var delay time.Duration
 	for {
 		c, err := s.Accept()
@@ -395,6 +477,12 @@ func (l *Listener) acceptLoop(s net.Listener) {
 			continue
 		}
 		delay = 0
+		if l.current() != s {
+			// Accepted just as the socket was replaced: it belongs to the old network.
+			c.Close()
+			return
+		}
+		c = l.set.track(c, nw)
 		select {
 		case l.conns <- c:
 		case <-l.closed:
@@ -410,12 +498,12 @@ func (l *Listener) current() net.Listener {
 	return l.cur
 }
 
-func (l *Listener) swap(n net.Listener) {
+func (l *Listener) swap(n net.Listener, nw Network) {
 	l.mu.Lock()
 	old := l.cur
 	l.cur = n
 	l.mu.Unlock()
-	go l.acceptLoop(n)
+	go l.acceptLoop(n, nw)
 	old.Close()
 }
 

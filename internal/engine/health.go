@@ -29,9 +29,11 @@ func (e *Engine) Health() Health {
 			"min_free":  e.cache.MinFree(),
 		},
 		Network: map[string]any{
-			"mode":        e.conf().NetworkMode,
-			"peer_port":   e.socks.Port(),
-			"port_source": e.portSource(),
+			"mode":           e.conf().NetworkMode,
+			"socket_network": e.socks.Network().Name(),
+			"peer_port":      e.socks.Port(),
+			"port_source":    e.portSource(),
+			"tcp_conns":      e.socks.Conns(),
 		},
 	}
 	if e.tunnelMode() {
@@ -43,6 +45,9 @@ func (e *Engine) Health() Health {
 				h.StatusReason += " (" + msg + ")"
 			}
 		}
+	}
+	if mode, sn := e.conf().NetworkMode, e.socks.Network().Name(); mode != sn && h.Status == "ok" {
+		h.Status, h.StatusReason = "degraded", "sockets are on the "+sn+" network, mode is "+mode
 	}
 	if e.cache.DiskFree() < e.cache.MinFree() {
 		h.Status, h.StatusReason = "degraded", "free disk space below the floor"

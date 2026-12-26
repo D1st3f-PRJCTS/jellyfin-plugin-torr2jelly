@@ -42,14 +42,16 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             sp.GetRequiredService<IHttpClientFactory>(),
             sp.GetRequiredService<EnginePaths>(),
             sp.GetRequiredService<EngineAssetManifest>()));
-        serviceCollection.AddTransient<EngineAuthHandler>();
+        serviceCollection.AddTransient<BackendAuthHandler>();
         serviceCollection.AddHttpClient(EngineBinaryProvider.HttpClientName, client => client.Timeout = TimeSpan.FromMinutes(10));
         serviceCollection.AddHttpClient(EngineApiClient.HttpClientName)
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { UseProxy = false });
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { UseProxy = false })
+            .AddHttpMessageHandler<BackendAuthHandler>();
 
-        // The plugin's TorrServer-API clients carry the engine's token when they talk to the embedded engine.
-        serviceCollection.AddHttpClient("TorrClient").AddHttpMessageHandler<EngineAuthHandler>();
-        serviceCollection.AddHttpClient("TorrDaemonClient").AddHttpMessageHandler<EngineAuthHandler>();
+        // The plugin's TorrServer-API clients carry the engine's token to the embedded engine, and the configured secret
+        // to the external backend.
+        serviceCollection.AddHttpClient("TorrClient").AddHttpMessageHandler<BackendAuthHandler>();
+        serviceCollection.AddHttpClient("TorrDaemonClient").AddHttpMessageHandler<BackendAuthHandler>();
         serviceCollection.AddSingleton<EngineApiClient>();
         serviceCollection.AddSingleton<EngineManager>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<EngineManager>());

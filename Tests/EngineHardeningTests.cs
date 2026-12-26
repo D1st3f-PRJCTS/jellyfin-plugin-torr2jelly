@@ -143,7 +143,7 @@ public static class EngineHardeningTests
             string A = new('a', 40), B = new('b', 48);
             EnginePaths.WritePrivateFile(paths.TokenFile, A + "\n");
             var capture = new Capture();
-            using var invoker = new HttpMessageInvoker(new EngineAuthHandler(paths) { InnerHandler = capture });
+            using var invoker = new HttpMessageInvoker(new BackendAuthHandler(paths) { InnerHandler = capture });
             async Task<string?> Call(string url)
             {
                 capture.Auth = null;

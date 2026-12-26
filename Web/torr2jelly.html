@@ -504,6 +504,11 @@
                     <div class="fieldDescription" id="descExternalUrl">Address Jellyfin uses to talk to TorrServer.</div>
                 </div>
                 <div class="inputContainer">
+                    <input is="emby-input" type="password" id="cfgExternalTokenInput" label="TorrServer token or user:password (optional)" autocomplete="off">
+                    <div class="fieldDescription" id="descExternalToken">A token is sent as Bearer (a t2j-stream engine run on its own); user:password as Basic (TorrServer accounts). Empty: no authorization, as before.</div>
+                    <label class="checkboxContainer hidden" id="cfgExternalTokenClearRow"><input is="emby-checkbox" type="checkbox" id="cfgExternalTokenClear"><span class="t2j-clearKeyText">Remove the saved key</span></label>
+                </div>
+                <div class="inputContainer">
                     <input is="emby-input" type="text" id="cfgStreamUrlInput" label="TorrServer Stream URL (for .strm files)" placeholder="http://torrserver:8090">
                     <div class="fieldDescription" id="descStreamUrl">Address written into the .strm files for playback.</div>
                 </div>
@@ -1052,6 +1057,8 @@
             lblCfgTorznabUrl: 'Torznab URL',
             lblCfgTorznabKey: 'Torznab API Key',
             descExternalUrl: 'Address Jellyfin uses to talk to TorrServer.',
+            lblCfgExternalToken: 'TorrServer token or user:password (optional)',
+            descExternalToken: 'A token is sent as Bearer (a t2j-stream engine run on its own); user:password as Basic (TorrServer accounts). Empty: no authorization, as before.',
             descStreamUrl: 'Address written into the .strm files for playback.',
             descProwlarrUrl: 'Base address of your Prowlarr instance.',
             descProwlarrKey: 'Found in Prowlarr under Settings, General.',
@@ -1320,6 +1327,8 @@
             lblCfgTorznabUrl: 'Адреса Torznab',
             lblCfgTorznabKey: 'API-ключ Torznab',
             descExternalUrl: 'Адреса, за якою Jellyfin звертається до TorrServer.',
+            lblCfgExternalToken: 'Токен або користувач:пароль TorrServer (необов\'язково)',
+            descExternalToken: 'Токен надсилається як Bearer (окремо запущений двигун t2j-stream), користувач:пароль — як Basic (облікові записи TorrServer). Порожньо — без авторизації, як раніше.',
             descStreamUrl: 'Адреса, яка записується у файли .strm для відтворення.',
             descProwlarrUrl: 'Базова адреса вашого Prowlarr.',
             descProwlarrKey: 'Знаходиться в Prowlarr: Settings, General.',
@@ -1651,6 +1660,7 @@
             saveSettingsBtnText: t.btnSaveSettings,
             cfgTorrServerTitle: t.cfgTorrServerTitle,
             descExternalUrl: t.descExternalUrl,
+            descExternalToken: t.descExternalToken,
             descStreamUrl: t.descStreamUrl,
             lblCfgManageTorrServer: t.lblCfgManageTorrServer,
             lblCfgManageTorrServerSub: t.lblCfgManageTorrServerSub,
@@ -1737,6 +1747,7 @@
             directTitleInput: t.lblDirectTitle,
             directCategorySelect: t.lblDirectCat,
             cfgExternalUrlInput: t.lblCfgExternalUrl,
+            cfgExternalTokenInput: t.lblCfgExternalToken,
             cfgStreamUrlInput: t.lblCfgStreamUrl,
             cfgDiskCachePathInput: t.lblCfgDiskCachePath,
             cfgCacheSizeInput: t.lblCfgCacheSize,
@@ -3940,6 +3951,7 @@
             if (cfgProwlarrUrlInput) cfgProwlarrUrlInput.value = cfg.ProwlarrUrl || '';
             // Secrets are write-only: the server never returns them, only Has{Name}. An empty field keeps the stored key.
             setSecretField(cfgProwlarrKeyInput, cfg.HasProwlarrApiKey);
+            setSecretField(page.querySelector('#cfgExternalTokenInput'), cfg.HasExternalTorrServerToken);
             if (cfgEnableTorznabCheck) cfgEnableTorznabCheck.checked = !!cfg.EnableTorznab;
             if (cfgTorznabUrlInput) cfgTorznabUrlInput.value = cfg.TorznabUrl || '';
             setSecretField(cfgTorznabKeyInput, cfg.HasTorznabApiKey);
@@ -4165,6 +4177,7 @@
 
         putStr('DefaultLanguage', cfgLanguageSelect);
         putStr('ExternalTorrServerUrl', cfgExternalUrlInput);
+        putSecret('ExternalTorrServerToken', page.querySelector('#cfgExternalTokenInput'));
         putBool('UseDiskCache', page.querySelector('#cfgUseDiskCacheCheck'));
         putStr('DiskCachePath', page.querySelector('#cfgDiskCachePathInput'));
         putInt('CacheSizeMb', cfgCacheSizeInput);
@@ -4249,8 +4262,8 @@
             if (res.ok) {
                 // Keep the cached copy of the stored configuration in sync with what was just saved.
                 var cachedCfg = window.t2jState.config || (window.t2jState.config = {});
+                var secretInputs = { ProwlarrApiKey: '#cfgProwlarrKeyInput', TorznabApiKey: '#cfgTorznabKeyInput', TmdbApiKey: '#cfgTmdbKeyInput', TelegramBotToken: '#cfgTelegramTokenInput', TelegramChatId: '#cfgTelegramChatInput', ExternalTorrServerToken: '#cfgExternalTokenInput' };
                 Object.keys(payload).forEach(function (k) {
-                    var secretInputs = { ProwlarrApiKey: '#cfgProwlarrKeyInput', TorznabApiKey: '#cfgTorznabKeyInput', TmdbApiKey: '#cfgTmdbKeyInput', TelegramBotToken: '#cfgTelegramTokenInput', TelegramChatId: '#cfgTelegramChatInput' };
                     if (k.indexOf('Clear') === 0 && secretInputs[k.substring(5)]) {
                         var name = k.substring(5);
                         cachedCfg['Has' + name] = false;

@@ -40,6 +40,11 @@ public class PluginConfiguration : BasePluginConfiguration
     public string ExternalTorrServerUrl { get; set; } = "http://torrserver:8090";
     public string TorrServerStreamUrl { get; set; } = "http://torrserver:8090"; // URL written into .strm files for playback
 
+    // A secret for the external backend's API: a token, sent as "Bearer" (a t2j-stream run on its own with a token),
+    // or "user:password", sent as "Basic" (TorrServer accounts). Empty: no Authorization header, as before (a user and
+    // password in ExternalTorrServerUrl are then sent as Basic). Never returned by GET Settings.
+    public string ExternalTorrServerToken { get; set; } = string.Empty;
+
     // Playback: answer PlaybackInfo for TorrServer .strm items so clients take a path that works at once instead of
     // first trying the internal TorrServer URL directly (Api/PlaybackRouting.cs).
     public bool RouteStreamsThroughJellyfin { get; set; } = true;

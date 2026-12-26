@@ -1,3 +1,4 @@
+using System;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Daemon.Embedded;
@@ -19,9 +20,7 @@ public static class EngineEndpoints
             return EngineApiClient.BaseUrl(engine);
         }
 
-        return string.IsNullOrWhiteSpace(config.ExternalTorrServerUrl)
-            ? DefaultTorrServerUrl
-            : config.ExternalTorrServerUrl.Trim().TrimEnd('/');
+        return ExternalApiBase(config);
     }
 
     /// <summary>
@@ -36,20 +35,49 @@ public static class EngineEndpoints
             return EngineApiClient.BaseUrl(engine);
         }
 
-        return !string.IsNullOrWhiteSpace(config.TorrServerStreamUrl)
-            ? config.TorrServerStreamUrl.Trim().TrimEnd('/')
-            : ApiBase(config);
+        return ExternalStreamBase(config);
     }
 
-    /// <summary>The external TorrServer's API, whatever the mode (import, switching back).</summary>
-    public static string ExternalApiBase(PluginConfiguration config) =>
+    /// <summary>
+    /// The external TorrServer's API, whatever the mode (import, switching back), without a user and password in it:
+    /// those are sent as an Authorization header (see BackendAuthHandler), never shown on the status page.
+    /// </summary>
+    public static string ExternalApiBase(PluginConfiguration config) => WithoutCredentials(RawExternalUrl(config));
+
+    /// <summary>
+    /// The .strm base of the external TorrServer, whatever the mode. It keeps a user and password written into the
+    /// URL: ffmpeg sends them when Jellyfin opens the stream.
+    /// </summary>
+    public static string ExternalStreamBase(PluginConfiguration config) =>
+        !string.IsNullOrWhiteSpace(config.TorrServerStreamUrl)
+            ? config.TorrServerStreamUrl.Trim().TrimEnd('/')
+            : RawExternalUrl(config);
+
+    /// <summary>The <c>user:password</c> written into the external TorrServer URL, decoded; null without one.</summary>
+    public static string? ExternalUrlCredentials(PluginConfiguration config)
+    {
+        if (!Uri.TryCreate(RawExternalUrl(config), UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.UserInfo))
+        {
+            return null;
+        }
+
+        var info = Uri.UnescapeDataString(uri.UserInfo);
+        return info.Contains(':') ? info : info + ":";
+    }
+
+    private static string RawExternalUrl(PluginConfiguration config) =>
         string.IsNullOrWhiteSpace(config.ExternalTorrServerUrl)
             ? DefaultTorrServerUrl
             : config.ExternalTorrServerUrl.Trim().TrimEnd('/');
 
-    /// <summary>The .strm base of the external TorrServer, whatever the mode.</summary>
-    public static string ExternalStreamBase(PluginConfiguration config) =>
-        !string.IsNullOrWhiteSpace(config.TorrServerStreamUrl)
-            ? config.TorrServerStreamUrl.Trim().TrimEnd('/')
-            : ExternalApiBase(config);
+    internal static string WithoutCredentials(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.UserInfo))
+        {
+            return url;
+        }
+
+        var builder = new UriBuilder(uri) { UserName = string.Empty, Password = string.Empty };
+        return builder.Uri.GetLeftPart(UriPartial.Path).TrimEnd('/');
+    }
 }

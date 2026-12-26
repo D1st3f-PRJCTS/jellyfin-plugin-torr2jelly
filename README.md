@@ -75,6 +75,8 @@ One binary serves all of these versions. Every build is checked against the asse
   | TorrServer URL (API & Streaming) | API calls from the Jellyfin server: adding, listing and removing torrents, health checks | `http://torrserver:8090` |
   | TorrServer Stream URL (for .strm files) | Base URL written into every `.strm` file and opened at playback time. If left empty, the TorrServer URL is used. | `http://torrserver:8090` |
 
+  An optional **TorrServer token or user:password** (write-only, never shown again) authorizes the API calls: a token is sent as `Bearer` (a t2j-stream engine run on its own with a token), `user:password` as `Basic` (TorrServer accounts). A user and password written into the TorrServer URL are sent as `Basic` too.
+
   The defaults only work where the host name `torrserver` resolves (for example one Docker network). If players sit outside that network, set the Stream URL to an address they can reach, such as `http://192.168.1.10:8090`. Files already written get the new URL on the next sync.
 - **An indexer:** Prowlarr, a Torznab endpoint, or both.
 - **Category folders** that are inside (or are) Jellyfin library folders, visible to the Jellyfin process or container, and writable by it.

@@ -360,7 +360,7 @@ public static class EngineTests
     private static void AuthHandler(Action<bool, string> check)
     {
         var on = new EngineConfiguration { Enabled = true, ApiPort = 9000 };
-        bool Is(string uri, EngineConfiguration? e) => EngineAuthHandler.IsEngineRequest(new Uri(uri, UriKind.RelativeOrAbsolute), e);
+        bool Is(string uri, EngineConfiguration? e) => BackendAuthHandler.IsEngineRequest(new Uri(uri, UriKind.RelativeOrAbsolute), e);
         check(Is("http://127.0.0.1:9000/torrents", on), "auth: the engine's own address gets the token");
         check(!Is("http://127.0.0.1:9001/torrents", on), "auth: another port does not");
         check(!Is("http://localhost:9000/x", on) && !Is("http://127.0.0.2:9000/x", on) && !Is("http://torrserver:9000/x", on), "auth: another host does not");
@@ -369,7 +369,7 @@ public static class EngineTests
         check(!Is("http://user@127.0.0.1:9000/x", new EngineConfiguration { Enabled = false }), "auth: nothing when the engine should not run");
         check(Is("http://127.0.0.1:9000/x", new EngineConfiguration { Mode = "Embedded", ApiPort = 9000 }), "auth: the embedded mode counts as running");
         check(Is("http://127.0.0.1:8091/x", new EngineConfiguration { Enabled = true, ApiPort = 80 }), "auth: an invalid port is compared as the default");
-        check(!Is("/relative", on) && !EngineAuthHandler.IsEngineRequest(null, on) && !EngineAuthHandler.IsEngineRequest(new Uri("http://127.0.0.1:9000/"), null), "auth: relative uri, null uri and null engine are refused");
+        check(!Is("/relative", on) && !BackendAuthHandler.IsEngineRequest(null, on) && !BackendAuthHandler.IsEngineRequest(new Uri("http://127.0.0.1:9000/"), null), "auth: relative uri, null uri and null engine are refused");
     }
 
     // ---------------------------------------------------------------------------------------- manifest, platform, version

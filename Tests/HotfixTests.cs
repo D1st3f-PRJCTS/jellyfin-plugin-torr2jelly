@@ -409,6 +409,13 @@ public static partial class HotfixTests
             check(!TorrServerDaemonManager.PortFileChangedWithin(portFile, TimeSpan.FromSeconds(30), nowUtc), "F11: a port file written 2 min ago does not");
             check(!TorrServerDaemonManager.PortFileChangedWithin("", TimeSpan.FromSeconds(30), nowUtc) && !TorrServerDaemonManager.PortFileChangedWithin("relative/port", TimeSpan.FromSeconds(30), nowUtc),
                 "F11: no or relative port files never skip a cycle");
+            File.SetLastWriteTimeUtc(portFile, nowUtc.AddMinutes(5));
+            check(!TorrServerDaemonManager.PortFileChangedWithin(portFile, TimeSpan.FromSeconds(30), nowUtc), "port file: a modification time in the future is not a fresh change");
+            var serverHasPort = Obj("{\"PeersListenPort\":51413}");
+            check(TorrServerDaemonManager.ShouldWaitForPortScript(true, 51414, serverHasPort), "port file: fresh and TorrServer lacks the port: wait for the VPN script");
+            check(!TorrServerDaemonManager.ShouldWaitForPortScript(true, 51413, serverHasPort), "port file: fresh but TorrServer already has the port: no wait");
+            check(!TorrServerDaemonManager.ShouldWaitForPortScript(false, 51414, serverHasPort), "port file: not fresh: no wait");
+            check(!TorrServerDaemonManager.ShouldWaitForPortScript(true, null, serverHasPort), "port file: no readable port: no wait");
         }
         finally { try { Directory.Delete(portDir, true); } catch (IOException) { } }
 
@@ -465,6 +472,34 @@ public static partial class HotfixTests
             server.Current["UploadRateLimit"] = 1L;
             await mgr.EnsureCacheSettingsSyncedAsync();
             check(server.Sets == 5, "F11: once TorrServer reports the managed values, a later difference is applied again");
+
+            // ---- 1.2.4.1: port-file skip only while TorrServer lacks the fresh port; a stuck state lasts an hour
+            var portDir2 = Path.Combine(root, "port");
+            Directory.CreateDirectory(portDir2);
+            var portFile2 = Path.Combine(portDir2, "forwarded_port");
+            var now2 = new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            var server2 = new SettingsServer();
+            var mgr2 = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, server2, paths) { Clock = () => now2 };
+            cfg.ForwardedPortFilePath = portFile2; cfg.UploadRateLimitKbps = 5120;
+            File.WriteAllText(portFile2, "51413");
+            File.SetLastWriteTimeUtc(portFile2, now2.AddSeconds(-5));
+            server2.Current = Obj(Full(cfg, 51413)); server2.Current["CacheSize"] = 5L;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 1, "port file: a fresh file whose port TorrServer already has does not hold back a needed set");
+            File.WriteAllText(portFile2, "51414");
+            File.SetLastWriteTimeUtc(portFile2, now2.AddSeconds(-5));
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 1, "port file: a fresh new port TorrServer lacks: the cycle waits for the VPN script");
+            File.SetLastWriteTimeUtc(portFile2, now2.AddSeconds(-40));
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 2 && TorrServerSettingsPlan.ValueEquals(server2.Current["PeersListenPort"], 51414L), "port file: once the file has settled, the plugin sets the port itself");
+            File.SetLastWriteTimeUtc(portFile2, now2.AddMinutes(10));
+            File.WriteAllText(portFile2, "51415");
+            File.SetLastWriteTimeUtc(portFile2, now2.AddMinutes(10));
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 3, "port file: a modification time in the future does not block the cycle");
+
+            cfg.ForwardedPortFilePath = "";
 
             cfg.ManageTorrServerSettings = false; cfg.CacheSizeMb = 1;
             var before = server.Gets;

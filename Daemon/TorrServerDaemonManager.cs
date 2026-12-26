@@ -182,10 +182,16 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
     // plugin's desired values change.
     private string? _stuckFingerprint;
 
+    internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
+
     /// <summary>A port file written this recently means the VPN's own script is setting TorrServer's port right now.</summary>
     internal static readonly TimeSpan PortFileSettleTime = TimeSpan.FromSeconds(30);
 
-    /// <summary>True when one of the configured port files was written within <paramref name="window"/> of <paramref name="nowUtc"/>.</summary>
+    /// <summary>
+    /// True when one of the configured port files was written within <paramref name="window"/> before
+    /// <paramref name="nowUtc"/>. A modification time in the future (a clock skew between hosts or containers) is not
+    /// a recent change.
+    /// </summary>
     internal static bool PortFileChangedWithin(string? paths, TimeSpan window, DateTime nowUtc)
     {
         if (string.IsNullOrWhiteSpace(paths))
@@ -203,7 +209,8 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
                 }
 
                 var info = new FileInfo(candidate);
-                if (info.Exists && nowUtc - info.LastWriteTimeUtc < window)
+                var age = nowUtc - info.LastWriteTimeUtc;
+                if (info.Exists && age >= TimeSpan.Zero && age < window)
                 {
                     return true;
                 }
@@ -217,16 +224,16 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         return false;
     }
 
+    /// <summary>
+    /// Whether to leave this cycle to the VPN container's port-forwarding script: its port file was just written and
+    /// TorrServer does not have that port yet, so the script's own "/settings set" is probably on its way.
+    /// </summary>
+    internal static bool ShouldWaitForPortScript(bool portFileFresh, int? targetPort, JsonObject current)
+        => portFileFresh && targetPort.HasValue &&
+           !TorrServerSettingsPlan.ValueEquals(current["PeersListenPort"], (long)targetPort.Value);
+
     private async Task PushSettingsAsync(PluginConfiguration config, CancellationToken cancellationToken)
     {
-        // A VPN container's port-forwarding script may send its own "/settings set" when the port changes. Stay out of
-        // its way for a moment instead of racing it with a second set; the next cycle picks the new port up.
-        if (PortFileChangedWithin(config.ForwardedPortFilePath, PortFileSettleTime, DateTime.UtcNow))
-        {
-            _logger.LogDebug("The forwarded port file changed less than {Seconds} s ago; checking TorrServer settings next cycle", PortFileSettleTime.TotalSeconds);
-            return;
-        }
-
         var effectiveUrl = GetEffectiveUrl();
 
         var rootObj = await ReadServerSettingsAsync(effectiveUrl, cancellationToken);
@@ -237,6 +244,15 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
 
         // Optional VPN port-forwarding file (only when the user configured one).
         var targetPort = await ReadForwardedPortAsync(config.ForwardedPortFilePath, cancellationToken);
+
+        // A VPN container's port-forwarding script may send its own "/settings set" when the port changes. Stay out of
+        // its way while it has not done so yet instead of racing it with a second set; the next cycle checks again.
+        var now = Clock();
+        if (ShouldWaitForPortScript(PortFileChangedWithin(config.ForwardedPortFilePath, PortFileSettleTime, now), targetPort, rootObj))
+        {
+            _logger.LogDebug("The forwarded port file changed less than {Seconds} s ago and TorrServer does not have the port yet; checking TorrServer settings next cycle", PortFileSettleTime.TotalSeconds);
+            return;
+        }
 
         var desired = TorrServerSettingsPlan.Desired(config, targetPort, rootObj);
         var mismatched = TorrServerSettingsPlan.Mismatched(rootObj, desired);

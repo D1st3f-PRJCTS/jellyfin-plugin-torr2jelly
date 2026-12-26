@@ -222,13 +222,22 @@ func (e *Engine) Close() {
 		drop = append(drop, a)
 	}
 	e.mu.Unlock()
-	// Drop first, so the client queues "stopped" for every tracker, and give the announces a few
-	// seconds: Client.Close closes the tracker clients right away and would lose them.
+	// Drop first, so the client queues "stopped" for every tracker, and give the announces a moment:
+	// Client.Close closes the tracker clients right away and would lose them. anacrolix has no way to
+	// ask whether they went out (its status dump races with the announcer), so wait a fixed time,
+	// and only when there was a tracker to tell.
+	withTrackers := false
 	for _, a := range drop {
+		if r := e.meta(a.hashStr); r != nil && len(r.Trackers) > 0 {
+			withTrackers = true
+		}
 		e.dropActive(a, "shutdown")
 	}
-	if len(drop) > 0 {
-		e.awaitStoppedAnnounces(5 * time.Second)
+	if withTrackers {
+		select {
+		case <-time.After(2 * time.Second):
+		case <-e.cl.Closed():
+		}
 	}
 	done := make(chan struct{})
 	go func() {
@@ -250,22 +259,6 @@ func (e *Engine) Close() {
 		e.ns.tun.Close()
 	}
 	e.ns.mu.Unlock()
-}
-
-// awaitStoppedAnnounces waits until the client has no "stopped" announce queued, or d passes.
-// anacrolix exposes the queue only in its status dump, hence the text match.
-func (e *Engine) awaitStoppedAnnounces(d time.Duration) {
-	deadline := time.Now().Add(d)
-	time.Sleep(200 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		var b strings.Builder
-		e.cl.WriteStatus(&b)
-		if !strings.Contains(b.String(), " stopped ") {
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	e.log.Warn("some trackers did not get \"stopped\" before shutdown")
 }
 
 func (e *Engine) Cache() *cache.Manager { return e.cache }

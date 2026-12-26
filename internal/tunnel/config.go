@@ -57,7 +57,7 @@ func ParseConfig(text string) (*Config, error) {
 				c.Peers = append(c.Peers, Peer{})
 				peer = &c.Peers[len(c.Peers)-1]
 			default:
-				return nil, fmt.Errorf("line %d: unknown section [%s]", line, section)
+				return nil, fmt.Errorf("line %d: unknown section %s", line, safeName(section))
 			}
 			continue
 		}
@@ -103,7 +103,7 @@ func ParseConfig(text string) (*Config, error) {
 			case "listenport", "fwmark", "table", "preup", "postup", "predown", "postdown", "saveconfig":
 				// Host-side wg-quick settings: nothing to do in userspace.
 			default:
-				return nil, fmt.Errorf("line %d: unknown key %s in [Interface]", line, k)
+				return nil, fmt.Errorf("line %d: unknown key %s in [Interface]", line, safeName(k))
 			}
 		case "peer":
 			switch key {
@@ -143,7 +143,7 @@ func ParseConfig(text string) (*Config, error) {
 				}
 				peer.Keepalive = n
 			default:
-				return nil, fmt.Errorf("line %d: unknown key %s in [Peer]", line, k)
+				return nil, fmt.Errorf("line %d: unknown key %s in [Peer]", line, safeName(k))
 			}
 		default:
 			return nil, fmt.Errorf("line %d: key outside a section", line)
@@ -175,6 +175,21 @@ func ParseConfig(text string) (*Config, error) {
 		c.MTU = 1420
 	}
 	return c, nil
+}
+
+// safeName quotes a key or section name for an error only if it looks like one (a short word):
+// a stray line holding a base64 key must not end up in logs.
+func safeName(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) == 0 || len(s) > 24 {
+		return "(unrecognised)"
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '_' || r == '-') {
+			return "(unrecognised)"
+		}
+	}
+	return strconv.Quote(s)
 }
 
 func parseKey(s string) ([32]byte, error) {

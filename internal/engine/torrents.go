@@ -345,6 +345,9 @@ func (e *Engine) saveRecord(rec *store.Record, info []byte, persist bool) error 
 		}
 		return e.store.Put(rec, ib)
 	}
+	if len(info) > 0 {
+		rec.HasInfo = true
+	}
 	e.mu.Lock()
 	e.ephemeral[rec.Hash] = &ephemeralTorrent{rec: *rec, info: info}
 	e.mu.Unlock()

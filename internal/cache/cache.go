@@ -78,9 +78,10 @@ type Manager struct {
 	hmu     sync.Mutex
 	handles map[*piece]struct{}
 
-	kick chan struct{}
-	stop chan struct{}
-	done chan struct{}
+	kick    chan struct{}
+	stop    chan struct{}
+	done    chan struct{}
+	started atomic.Bool
 }
 
 func New(o Options) (*Manager, error) {
@@ -166,11 +167,16 @@ func (m *Manager) Scan(known func(metainfo.Hash) bool) error {
 	return nil
 }
 
-func (m *Manager) Start() { go m.run() }
+func (m *Manager) Start() {
+	m.started.Store(true)
+	go m.run()
+}
 
 func (m *Manager) Close() {
 	close(m.stop)
-	<-m.done
+	if m.started.Load() {
+		<-m.done
+	}
 	m.mu.Lock()
 	ts := make([]*Torrent, 0, len(m.torrents))
 	for _, t := range m.torrents {
@@ -317,11 +323,15 @@ func (m *Manager) statDisk() {
 	m.writtenSinceStat.Store(0)
 }
 
-// critical: writing now would take the file system below a quarter of the floor (or 256 MiB).
+// critical: writing now would take the file system below a quarter of the free-space floor, far
+// below where eviction keeps it, so eviction cannot keep up (everything left is protected, or
+// something else fills the disk). A zero floor never refuses.
 func (m *Manager) critical() bool {
-	free := m.diskFree.Load() - m.writtenSinceStat.Load()
-	floor := max(m.MinFree()/4, 256<<20)
-	return free < floor
+	floor := m.MinFree() / 4
+	if floor <= 0 {
+		return false
+	}
+	return m.diskFree.Load()-m.writtenSinceStat.Load() < floor
 }
 
 func (m *Manager) afterWrite(n int64) {

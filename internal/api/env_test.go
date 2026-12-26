@@ -169,7 +169,9 @@ type env struct {
 	shutdn chan struct{}
 }
 
-func newEnv(t testing.TB, mod func(*config.Config)) *env {
+func newEnv(t testing.TB, mod func(*config.Config)) *env { return newEnvTok(t, mod, "") }
+
+func newEnvTok(t testing.TB, mod func(*config.Config), token string) *env {
 	t.Helper()
 	cfg, err := config.Load()
 	if err != nil {
@@ -205,7 +207,7 @@ func newEnv(t testing.TB, mod func(*config.Config)) *env {
 	e.Start()
 	srv := api.New(e, cfg, log)
 	v := &env{t: t, cfg: cfg, e: e, api: srv, st: st, shutdn: make(chan struct{}, 4)}
-	srv.RegisterManage(&api.Manage{InstanceID: "test", StartedAt: time.Now(), Shutdown: func() { v.shutdn <- struct{}{} }})
+	srv.RegisterManage(&api.Manage{InstanceID: "test", Token: token, StartedAt: time.Now(), Shutdown: func() { v.shutdn <- struct{}{} }})
 	v.ts = httptest.NewServer(srv)
 	t.Cleanup(func() {
 		v.ts.Close()

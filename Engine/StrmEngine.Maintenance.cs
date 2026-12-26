@@ -102,4 +102,54 @@ public partial class StrmEngine
 
         return null;
     }
+
+    /// <summary>
+    /// Changes one .nfo of the library under the engine lock, through a transaction (atomic, taken back on failure,
+    /// index and Jellyfin notified): <paramref name="transform"/> gets the current text (null when the file does not
+    /// exist) and returns the new text, or null to leave it as it is. The file must be an .nfo inside a category folder
+    /// or a Jellyfin library. For writers of metadata such as runtime and stream details (ffprobe). Returns true when
+    /// the file was written.
+    /// </summary>
+    public async Task<bool> UpdateNfoAsync(string nfoPath, Func<string?, string?> transform, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(transform);
+        var path = Canonicalize(nfoPath);
+        if (path == null || !string.Equals(Path.GetExtension(path), ".nfo", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        await _lock.WaitAsync(ct);
+        try
+        {
+            var roots = GetManagedRoots();
+            var root = FindContainingRoot(roots, path);
+            if (root == null)
+            {
+                _logger.LogWarning("Not writing {File}: it is outside the category folders and Jellyfin libraries", path);
+                return false;
+            }
+
+            if (!_roots.IsAvailable(root.Dir, out _))
+            {
+                return false;
+            }
+
+            var current = File.Exists(path) ? LibraryIndex.ReadText(path, FileTransaction.MaxJournaledFileBytes) : null;
+            var next = transform(current);
+            if (next == null || string.Equals(next, current, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            using var tx = BeginTransaction("update nfo");
+            var written = await tx.WriteTextIfChangedAsync(path, next, ct);
+            Complete(tx, roots);
+            return written;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
 }

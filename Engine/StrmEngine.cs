@@ -209,6 +209,59 @@ public partial class StrmEngine
     public const string AddedByAutoEpisodes = "auto-episodes";
     public const string AddedByDiscovery = "discovery";
     public const string AddedByUkrUpgrade = "auto-ukrainian";
+    public const string AddedByStaleReplace = "auto-stale";
+
+    /// <summary><see cref="StrmSyncResult.ErrorMessage"/> for a torrent a service is placing itself right now (see <see cref="ReservePlacement"/>).</summary>
+    public const string PlacementReservedMessage = "placement reserved; automatic sync suppressed";
+
+    /// <summary><see cref="AlternateStreamResultDto.ErrorMessage"/> of <see cref="ReplaceMovieStreamAsync"/> for an old torrent that plays several files (a collection).</summary>
+    public const string MovieSwapSeveralFilesMessage = "The old torrent plays more than one file.";
+
+    // Torrents a service has added to TorrServer and is about to place itself (hash → holders): the automatic sync leaves
+    // them alone, or it could lay one out as an item of its own in the meantime.
+    private readonly ConcurrentDictionary<string, int> _placementReserved = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Keeps the automatic sync away from torrent <paramref name="hash"/> until the returned handle is disposed: for a
+    /// service that adds a torrent to TorrServer and then places it itself (a replacement in place). Reserve before the
+    /// add; dispose after the placement, or after giving up. In memory only: after a restart a torrent that never got
+    /// placed is synced as usual.
+    /// </summary>
+    public IDisposable ReservePlacement(string hash)
+    {
+        var key = TorrentHash.Normalize(hash ?? string.Empty);
+        _placementReserved.AddOrUpdate(key, 1, (_, holders) => holders + 1);
+        return new PlacementReservation(this, key);
+    }
+
+    internal bool IsPlacementReserved(string hash) => _placementReserved.ContainsKey(TorrentHash.Normalize(hash ?? string.Empty));
+
+    private void ReleasePlacement(string key)
+    {
+        while (_placementReserved.TryGetValue(key, out var holders))
+        {
+            if (holders <= 1
+                ? _placementReserved.TryRemove(new KeyValuePair<string, int>(key, holders))
+                : _placementReserved.TryUpdate(key, holders - 1, holders))
+            {
+                return;
+            }
+        }
+    }
+
+    private sealed class PlacementReservation : IDisposable
+    {
+        private StrmEngine? _engine;
+        private readonly string _key;
+
+        public PlacementReservation(StrmEngine engine, string key)
+        {
+            _engine = engine;
+            _key = key;
+        }
+
+        public void Dispose() => Interlocked.Exchange(ref _engine, null)?.ReleasePlacement(_key);
+    }
 
     private const int MaxPlaceholderTitleLength = 512;
     private const int MinPlaceholderYear = 1870;

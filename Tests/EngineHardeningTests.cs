@@ -248,7 +248,8 @@ public static class EngineHardeningTests
             check(!instance.StartedWith(other, paths), "instance: other data folder in the settings than the engine reports means a restart");
             other = new EngineConfiguration { ApiPort = engine.ApiPort, KeepRunningAcrossRestarts = true, CacheDirectory = Path.Combine(root, "elsewhere-cache") };
             check(!instance.StartedWith(other, paths), "instance: other cache folder means a restart");
-            engine.ApiPort = EngineTests.FreePort();
+            // Another port for certain: a fresh free port may well be the one just released.
+            engine.ApiPort = engine.ApiPort >= 65535 ? engine.ApiPort - 1 : engine.ApiPort + 1;
             check(!instance.StartedWith(engine, paths), "instance: another port means a restart");
             engine.ApiPort = int.Parse(instance.BaseUrl[(instance.BaseUrl.LastIndexOf(':') + 1)..]);
             health.DataDir = health.DataDir + Path.DirectorySeparatorChar;

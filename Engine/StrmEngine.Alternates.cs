@@ -592,6 +592,136 @@ public partial class StrmEngine
         }
     }
 
+    /// <summary>
+    /// Puts torrent <paramref name="torrent"/> in the place of the movie stream of torrent <paramref name="oldHash"/>: the
+    /// old .strm is overwritten in place with the new stream (the same file, so the same Jellyfin item with its watched
+    /// state and metadata), the new torrent takes over the old one's placement with its kind (a movie folder of its own
+    /// stays one: the sync keeps writing its NFO, "change category" still lays it out; a version stays a version) and the
+    /// old one's placement is forgotten. All of it is one transaction. The old torrent stays in TorrServer: the caller
+    /// removes it once nothing uses it. Refused unless the old torrent plays exactly one .strm, inside the managed roots
+    /// (<see cref="MovieSwapSeveralFilesMessage"/> when it plays several), and the new torrent is not placed anywhere yet
+    /// (neither in the manifest nor by its .strm files); <paramref name="mainFileId"/> is the new torrent's movie file.
+    /// </summary>
+    public async Task<AlternateStreamResultDto> ReplaceMovieStreamAsync(
+        string oldHash, TorrTorrent torrent, int mainFileId, string? torrentTitle, CancellationToken cancellationToken = default, string? addedBy = null)
+    {
+        ArgumentNullException.ThrowIfNull(torrent);
+        var hash = TorrentHash.Normalize(torrent.Hash ?? string.Empty);
+        var old = TorrentHash.Normalize(oldHash ?? string.Empty);
+        var result = new AlternateStreamResultDto { TorrentHash = hash };
+        if (!TorrentHash.IsValid(hash) || !TorrentHash.IsValid(old) || TorrentHash.Equal(hash, old))
+        {
+            result.ErrorMessage = "invalid torrent hash";
+            return result;
+        }
+
+        var main = torrent.GetEffectiveFiles().FirstOrDefault(f => f.Id == mainFileId && f.Id > 0);
+        if (main == null)
+        {
+            result.ErrorMessage = "The new torrent's movie file is not in its file list.";
+            return result;
+        }
+
+        await _lock.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureRecovered();
+            if (!RecoverDiscoveryJournal(hash))
+            {
+                result.ErrorMessage = "discovery recovery pending";
+                return result;
+            }
+
+            if (!_manifest.TryGet(old, out var oldEntry) || oldEntry.IsSeries || oldEntry.Kind == ManifestEntry.KindShow)
+            {
+                result.ErrorMessage = "The old torrent is not placed as a movie.";
+                return result;
+            }
+
+            var files = oldEntry.AllFiles().Select(f => Canonicalize(f) ?? f).Distinct(PathComparer).ToList();
+            if (files.Count != 1)
+            {
+                result.ErrorMessage = files.Count > 1 ? MovieSwapSeveralFilesMessage : "The old torrent plays no file.";
+                return result;
+            }
+
+            var strmPath = files[0];
+            var managedRoots = GetManagedRoots();
+            if (!File.Exists(strmPath) || !FileOwnedBy(strmPath, old) || FindContainingRoot(managedRoots, strmPath) == null)
+            {
+                result.ErrorMessage = "The old torrent's stream file is not where the manifest says, or not in a managed folder.";
+                return result;
+            }
+
+            var before = _manifest.TryGet(hash, out var existing) ? existing : null;
+            if ((before != null && (before.IsSeries || before.AllFiles().Any(File.Exists))) || Index(managedRoots).FilesOf(hash).Any(s => File.Exists(s.Path)))
+            {
+                result.ErrorMessage = "The new torrent is already placed in the library.";
+                return result;
+            }
+
+            if (!RecoverDiscoveryFolder(Path.GetDirectoryName(strmPath)!))
+            {
+                result.ErrorMessage = "discovery recovery pending";
+                return result;
+            }
+
+            _discoveryMarkers.ClearForManual(hash);
+            using var tx = BeginTransaction("replace movie " + hash);
+            try
+            {
+                await tx.WriteTextIfChangedAsync(strmPath, LayoutPlanner.StreamUrl(_daemonManager.GetStreamBaseUrl(), hash, main.Id), cancellationToken);
+
+                // The old placement, kind and all, now of the new torrent: only its files and name change.
+                var entry = oldEntry.Clone();
+                entry.Dir = Canonicalize(oldEntry.Dir) ?? oldEntry.Dir;
+                entry.Category ??= GetCategoryNameForPath(entry.Dir, GetCategoryRoots());
+                entry.Files.Clear();
+                entry.Sources.Clear();
+                var id = main.Id.ToString(CultureInfo.InvariantCulture);
+                entry.Files[id] = entry.Record(strmPath);
+                entry.Sources[id] = main.Path;
+                entry.StrmPath = oldEntry.StrmPath != null || oldEntry.IsAlternate ? strmPath : null;
+                entry.Title = !string.IsNullOrWhiteSpace(torrentTitle) ? torrentTitle : torrent.Title;
+                entry.Stub = false;
+                entry.SeasonMap = null;
+                entry.PurgedUtc = null;
+                entry.FolderGoneUtc = null;
+                entry.GoneSinceUtc = null;
+                entry.AddedBy = addedBy ?? oldEntry.AddedBy ?? AddedByUser;
+                entry.AddedUtc = DateTime.UtcNow;
+                _manifest.Set(hash, entry);
+                _manifest.Remove(old);
+                Complete(tx, managedRoots);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                tx.Rollback();
+                RestoreEntry(hash, before);
+                RestoreEntry(old, oldEntry);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                tx.Rollback();
+                RestoreEntry(hash, before);
+                RestoreEntry(old, oldEntry);
+                _logger.LogError(ex, "Failed to put torrent {Hash} in the place of the movie stream of {Old}", hash, old);
+                result.ErrorMessage = "Failed to write the stream file; see the Jellyfin log for details.";
+                return result;
+            }
+
+            result.Success = true;
+            result.StrmFilePath = strmPath;
+            _logger.LogInformation("Torrent {Hash} now plays the movie stream {Path} in the place of {Old}", hash, strmPath, old);
+            return result;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     // The transaction took the files back; the manifest must say the same again.
     private void RestoreAfterFailedVersion(string hash, ManifestEntry? before, string? oldHash, ManifestEntry? oldBefore)
     {

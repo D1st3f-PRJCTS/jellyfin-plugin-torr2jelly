@@ -416,6 +416,7 @@ public class ProwlarrSearchProvider : ITorrentSearchProvider
             Id = guid ?? (infoHash.Length > 0 ? infoHash : Guid.NewGuid().ToString("N")),
             IdIsGenerated = guid == null ? infoHash.Length == 0 : TorrentSearchResult.IsProxiedLink(guid),
             Title = title,
+            DetailsUrl = Engine.ReleaseOrigins.CleanDetailsUrl(item.InfoUrl),
             Size = size,
             SizeFormatted = TorrentSearchResult.FormatBytes(size),
             Seeders = Math.Max(0, item.Seeders ?? 0),

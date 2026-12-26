@@ -24,6 +24,67 @@ public class TorrTorrentFile
     public long Length { get; set; }
 }
 
+/// <summary>
+/// One tracker's answer to the last announce probe of a torrent (t2j-stream). <see cref="Host"/> is the bare host name
+/// (never the path, which carries the passkey); <see cref="Error"/> is the tracker's own failure reason, verbatim.
+/// </summary>
+public sealed class TorrTrackerStatus
+{
+    [JsonPropertyName("host")]
+    public string Host { get; set; } = string.Empty;
+
+    [JsonPropertyName("tier")]
+    public int Tier { get; set; }
+
+    [JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; set; }
+
+    /// <summary>When the last announce was made (unix seconds).</summary>
+    [JsonPropertyName("at")]
+    public long At { get; set; }
+
+    /// <summary>Failed announces in a row (0 after a success).</summary>
+    [JsonPropertyName("fails")]
+    public int Fails { get; set; }
+
+    [JsonPropertyName("seeders")]
+    public int Seeders { get; set; }
+
+    [JsonPropertyName("leechers")]
+    public int Leechers { get; set; }
+
+    /// <summary>When the tracker last answered without an error (unix seconds; 0: never).</summary>
+    [JsonPropertyName("lastOk")]
+    public long LastOk { get; set; }
+}
+
+/// <summary>The answer to <see cref="TorrClientService.ProbeTrackersAsync"/>.</summary>
+public sealed class TrackerProbeResult
+{
+    /// <summary>False when the engine does not know the probe (TorrServer, an older t2j-stream).</summary>
+    public bool Supported { get; set; } = true;
+
+    /// <summary>The engine does not have the torrent.</summary>
+    public bool NotFound { get; set; }
+
+    /// <summary>Whether an announce was made now; false with <see cref="Note"/> "active", "too soon" or "no info".</summary>
+    [JsonPropertyName("probed")]
+    public bool Probed { get; set; }
+
+    [JsonPropertyName("trackers")]
+    public List<TorrTrackerStatus>? Trackers { get; set; }
+
+    /// <summary>Seconds until the engine allows the next probe of this torrent ("too soon").</summary>
+    [JsonPropertyName("retry_after")]
+    public int RetryAfter { get; set; }
+
+    [JsonPropertyName("note")]
+    public string? Note { get; set; }
+}
+
 public class TorrTorrent
 {
     [JsonPropertyName("hash")]
@@ -76,6 +137,13 @@ public class TorrTorrent
     [JsonPropertyName("file_stats")]
     public List<TorrTorrentFile>? FileStats { get; set; }
 
+    /// <summary>
+    /// What each tracker answered to the last announce probe (t2j-stream only; absent until the first probe, and in
+    /// TorrServer). See <see cref="TorrClientService.ProbeTrackersAsync"/>.
+    /// </summary>
+    [JsonPropertyName("trackers")]
+    public List<TorrTrackerStatus>? Trackers { get; set; }
+
     public List<TorrTorrentFile> GetEffectiveFiles()
     {
         if (FileStats != null && FileStats.Count > 0)
@@ -118,6 +186,9 @@ public class TorrClientService
     // "add" may have to fetch a .torrent file or resolve a magnet; everything else is a quick local lookup.
     private static readonly TimeSpan AddTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(15);
+
+    // A probe announces to every tracker of the torrent in turn (the engine answers within about 30 seconds).
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(60);
 
     // Hard ceiling of the underlying client. The per-call timeouts above are enforced with a linked
     // CancellationTokenSource, so this only has to be larger than the longest of them.
@@ -424,6 +495,49 @@ public class TorrClientService
         {
             _logger.LogError(ex, "Failed to set category '{Category}' on torrent {Hash}", category, hash);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Asks t2j-stream to announce torrent <paramref name="hash"/> once to each of its trackers (started, then stopped;
+    /// nothing transferred) and return what they answered: the only way to learn that a tracker no longer knows a torrent
+    /// that is not being played. The engine refuses a torrent that is active and probes one torrent at most every few
+    /// minutes. <see cref="TrackerProbeResult.Supported"/> is false for an engine without the probe; null when the
+    /// engine could not be asked.
+    /// </summary>
+    public async Task<TrackerProbeResult?> ProbeTrackersAsync(string hash, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            using var response = await PostAsync("/torrents", new { action = "probe", hash }, ProbeTimeout, cancellationToken);
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                return new TrackerProbeResult { NotFound = true };
+            }
+
+            var body = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (response.StatusCode == System.Net.HttpStatusCode.BadRequest && body.Contains("unknown action", StringComparison.OrdinalIgnoreCase))
+            {
+                return new TrackerProbeResult { Supported = false };
+            }
+
+            if (!response.IsSuccessStatusCode || string.IsNullOrWhiteSpace(body))
+            {
+                _logger.LogDebug("The engine answered the tracker probe with HTTP {Status}", (int)response.StatusCode);
+                return null;
+            }
+
+            return JsonSerializer.Deserialize<TrackerProbeResult>(body, ListJsonOptions);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Type only: the answer may quote a tracker URL.
+            _logger.LogDebug("The tracker probe failed ({Type})", ex.GetType().Name);
+            return null;
         }
     }
 

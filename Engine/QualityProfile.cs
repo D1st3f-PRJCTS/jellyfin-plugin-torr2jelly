@@ -46,6 +46,18 @@ public sealed class QualityProfile
 
     public static QualityProfile Current => FromConfig(Plugin.Instance?.Configuration);
 
+    /// <summary>The same profile with the audio language left out: neither required nor ranked (the picture rules stay).</summary>
+    public QualityProfile WithoutLanguage() => new()
+    {
+        UkrainianAudio = "any",
+        MaxResolution = MaxResolution,
+        Hdr = Hdr,
+        RejectDolbyVisionWithoutHdr = RejectDolbyVisionWithoutHdr,
+        MinMovieBytes = MinMovieBytes,
+        MaxMovieBytes = MaxMovieBytes,
+        MaxEpisodeBytes = MaxEpisodeBytes
+    };
+
     /// <summary>The verdict on one release: a rejection code (with a short explanation), or null and a score.</summary>
     public readonly record struct Verdict(string? Rejection, string? Detail, double Score)
     {

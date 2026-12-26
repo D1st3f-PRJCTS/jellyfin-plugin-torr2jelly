@@ -506,6 +506,7 @@ await HotfixTests.RunAsync(Check);
 await PlaybackProbeTests.RunAsync(Check);
 await Phase3Tests.RunAsync(Check);
 Phase3SecretTests.Run(Check);
+await StaleReleaseTests.RunAsync(Check);
 await UiTests.RunAsync(Check);
 OverviewSpeedTests.Run(Check);
 await ReviewTests.RunAsync(Check);

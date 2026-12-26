@@ -24,6 +24,7 @@ public static class SeasonTitleStatusTests
         await RealItemsAreNotWritten(check);
         await NumberedAsTheSeries(check);
         await RefresherKeepsRealItems(check);
+        await ExistsState(check);
     }
 
     private static TorrentSearchResult R(string title, int? tmdb = null, int? tvdb = null, string? imdb = null)
@@ -745,5 +746,49 @@ public static class SeasonTitleStatusTests
         var lineOnly = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Path = "/m/r.strm", Overview = Marker + " x.\r\n\r\nОпис", Tags = new[] { "Мій" } };
         items["/m/r.strm"] = lineOnly;
         check(await refresher.ApplyStatusAsync("/m/r.strm", false, null, null, default) && saved.Count == 2 && lineOnly.Overview == "Опис", "refresher: only our line on it (CRLF): taken off, the description stays");
+    }
+
+    // ---------------------------------------------------------------- the movie exists elsewhere: the placeholder's line goes
+    private static async Task ExistsState(Action<bool, string> check)
+    {
+        using var f = new Fixture();
+        var created = await f.Engine.CreateMoviePlaceholderAsync("Movies", "The Quiver", 1999, "tt0700603", null);
+        var root = Path.GetDirectoryName(created.Folder!)!;
+        var nfo = Path.Combine(created.Folder!, "movie.nfo");
+        var strm = Directory.GetFiles(created.Folder!, "*.strm").Single();
+        var own = "Опис користувача.";
+
+        // the placeholder waits first: the line, the tag and the item carry its state
+        var item = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Path = strm, Overview = Marker + " шукаємо роздачу.\n\n" + own, Tags = new[] { PlaceholderStatusNfo.Tag, "Мій" } };
+        var items = new Dictionary<string, MediaBrowser.Controller.Entities.BaseItem> { [strm] = item };
+        var finds = new List<string>(); var saved = new List<MediaBrowser.Controller.Entities.BaseItem>();
+        await f.Engine.UpdateNfoAsync(nfo, c => PlaceholderStatusNfo.Apply(c ?? "<movie/>", "шукаємо роздачу.", own), default);
+        check(PlaceholderStatusNfo.Read(File.ReadAllText(nfo)) == "шукаємо роздачу.", "exists: staged: the placeholder's .nfo carries the line");
+
+        // the same movie, a real stream, in another folder
+        var other = Path.Combine(root, "The Quiver (1999) 2160p");
+        Put(Path.Combine(other, "The Quiver (1999) 2160p.strm"), "http://torrserver.test:8090/stream/x.mkv?link=" + new string('c', 40) + "&index=1&play");
+        Put(Path.Combine(other, "movie.nfo"), "<movie><title>The Quiver</title><uniqueid type=\"imdb\" default=\"true\">tt0700603</uniqueid><uniqueid type=\"tmdb\">603</uniqueid></movie>");
+
+        // files written outside the engine: its snapshot of the library is read again
+        var index = typeof(StrmEngine).GetField("_index", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(f.Engine)!;
+        index.GetType().GetMethod("Invalidate")!.Invoke(index, null);
+        check(f.Engine.BuildLibraryIdSnapshot().Lookup("movie", 603, "tt0700603") == LibraryIdSnapshot.AsStream, "exists: staged: the library knows the movie as a stream");
+        var tmdb = new TmdbClient(NullLogger<TmdbClient>.Instance, f);
+        var now = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
+        var service = new PlaceholderMoviesService(tmdb, f.Engine, f.Service, f.Paths, NullLogger<PlaceholderMoviesService>.Instance, refresher: Refresher(items, finds, saved)) { SearchDelay = TimeSpan.Zero, Clock = () => now };
+        f.FindReturnsQuiver = true;
+        await service.RunAsync(true, default);
+        check(service.Status().Single().State == "exists" && f.Downloads == 0, "exists: the movie is in the library elsewhere: the state is exists, nothing is downloaded");
+        var text = File.ReadAllText(nfo);
+        check(!text.Contains(Marker) && !text.Contains(PlaceholderStatusNfo.Tag) && XDocument.Parse(text).Root!.Element("plot")!.Value.Contains(own), "exists: the placeholder's .nfo has no line and no tag, the description stays");
+        check(finds.Contains(strm) && saved.Count == 1 && !item.Overview!.Contains(Marker) && item.Overview == own && item.Tags.SequenceEqual(new[] { "Мій" }), "exists: the item of the placeholder .strm lost the line and the tag; its description and other tags stay");
+
+        // control: an item that carries neither is not saved
+        var clean = new MediaBrowser.Controller.Entities.Movies.Movie { Id = Guid.NewGuid(), Path = strm, Overview = own, Tags = new[] { "Мій" } };
+        items[strm] = clean;
+        now = now.AddDays(10);
+        await service.RunAsync(true, default);
+        check(service.Status().Single().State == "exists" && saved.Count == 1 && clean.Overview == own, "exists: an item with no line and no tag is not saved");
     }
 }

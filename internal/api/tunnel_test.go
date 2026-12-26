@@ -215,6 +215,9 @@ func tunnelEnv(t testing.TB, conf string, mod func(*config.Config)) *env {
 		c.NetworkMode = "tunnel"
 		c.Tunnel.WireguardConf = conf
 		c.Tunnel.NATPMP = true
+		// As under the plugin: uTP on (a UDP socket in the tunnel) and no fixed peer port.
+		c.EnableUTP = true
+		c.PeerPort = 0
 		if mod != nil {
 			mod(c)
 		}

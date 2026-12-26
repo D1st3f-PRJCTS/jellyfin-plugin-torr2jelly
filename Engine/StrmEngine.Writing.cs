@@ -200,7 +200,9 @@ public partial class StrmEngine
             changed |= await WriteNfoAsync(tx, movieNfoPath, nfoContent, preserveExisting, ct);
 
             var namedNfoPath = Path.Combine(movieDir, $"{folderName}.nfo");
-            if (!PathEquals(namedNfoPath, movieNfoPath))
+            // Without ids nothing is replaced, and a folder that already has its movie.nfo (a folder renamed by hand,
+            // one adopted from disk) does not get a second one under its new name.
+            if (!PathEquals(namedNfoPath, movieNfoPath) && !(preserveExisting && File.Exists(movieNfoPath) && !changed))
             {
                 changed |= await WriteNfoAsync(tx, namedNfoPath, nfoContent, preserveExisting, ct);
             }

@@ -69,6 +69,7 @@ public partial class StrmEngine
         await _lock.WaitAsync(ct);
         try
         {
+            EnsureRecovered();
             var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
             var categories = GetEffectiveCategories(config);
             var roots = GetCategoryRoots();
@@ -406,6 +407,7 @@ public partial class StrmEngine
         await _lock.WaitAsync(ct);
         try
         {
+            EnsureRecovered();
             var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
             var categories = GetEffectiveCategories(config);
             var roots = GetCategoryRoots();

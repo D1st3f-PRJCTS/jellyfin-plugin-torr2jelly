@@ -144,12 +144,12 @@ public static class LibraryCoreTests
             var journalFile = Journals(jd).Single();
             File.AppendAllText(journalFile, "{\"op\":\"create\",\"pa"); // the line the crash cut short
             var recovered = FileTransaction.RecoverAll(jd, Log);
-            check(recovered == 1, "tx recovery: one interrupted journal is taken back");
+            check(recovered.TakenBack == 1, "tx recovery: one interrupted journal is taken back");
             check(Text(crashOver) == "before" && Text(crashDel) == "before-del" && !File.Exists(crashNew) && !Directory.Exists(Path.GetDirectoryName(crashNew)!),
                 "tx recovery: the unsealed changes are undone, a half-written journal line is ignored");
             check(Text(crashEdited) == "edited after the crash", "tx recovery: a file changed since is left alone");
             check(Journals(jd).Length == 0, "tx recovery: the journal is deleted afterwards");
-            check(FileTransaction.RecoverAll(jd, Log) == 0, "tx recovery: nothing to do the second time");
+            check(FileTransaction.RecoverAll(jd, Log).TakenBack == 0, "tx recovery: nothing to do the second time");
             GC.KeepAlive(crashed);
 
             // A sealed journal that was not deleted yet (crash between the commit line and the delete) only disappears.
@@ -160,7 +160,7 @@ public static class LibraryCoreTests
             File.Copy(Journals(jd).Single(f => !f.Contains("copy-")), copy);
             live.Commit();
             File.AppendAllText(copy, "{\"op\":\"commit\"}\n");
-            check(FileTransaction.RecoverAll(jd, Log) == 0 && File.Exists(sealedFile) && !File.Exists(copy), "tx recovery: a sealed journal is only deleted, its changes stay");
+            check(FileTransaction.RecoverAll(jd, Log).TakenBack == 0 && File.Exists(sealedFile) && !File.Exists(copy), "tx recovery: a sealed journal is only deleted, its changes stay");
 
             // Too big to keep for taking back: not deleted at all.
             var big = Path.Combine(root, "big", "big.bin");
@@ -294,8 +294,10 @@ public static class LibraryCoreTests
             k.Set(h1, Entry(Path.Combine(shows, "Show"), "show", ("1", "Season 01/e.strm")));
             k.Set(h2, Entry(Path.Combine(data, "mnt", "empty", "Nothing"), "movie"));
             check(k.KnowsFilesBelow(shows) && k.KnowsFilesBelow(Path.Combine(data, "mnt")), "manifest: KnowsFilesBelow is true above a recorded item folder");
-            check(!k.KnowsFilesBelow(Path.Combine(shows, "Show")) && !k.KnowsFilesBelow(Path.Combine(data, "mnt", "empty")) && !k.KnowsFilesBelow(Path.Combine(data, "mnt", "movies")),
-                "manifest: KnowsFilesBelow is false for the item folder itself, for entries without files and for other folders");
+            check(!k.KnowsFilesBelow(Path.Combine(shows, "Show")) && !k.KnowsFilesBelow(Path.Combine(data, "mnt", "movies")),
+                "manifest: KnowsFilesBelow is false for the item folder itself and for other folders");
+            check(k.KnowsFilesBelow(Path.Combine(data, "mnt", "empty")),
+                "manifest: KnowsFilesBelow counts an entry without files too (a registration still says something belongs there)");
 
             // Record / ResolveFile
             var item = new ManifestEntry { Dir = Path.Combine(data, "x", "Item") };
@@ -358,14 +360,14 @@ public static class LibraryCoreTests
             var shows = Path.Combine(f.Media, "shows");
             check(policy.IsAvailable(shows, out _), "roots: a fresh install may create its category folder");
             check(policy.EnsureWritable(new CategoryRoot("Shows", shows), out _) && Directory.Exists(shows), "roots: ...and does");
+            check(RootPolicy.HasMarker(shows), "roots: a folder created on a fresh install is marked as real");
             var knows = true;
-            var folders = 2;
+            var hint = false;
             policy.KnowsFilesBelow = _ => knows;
-            policy.ItemFoldersBelow = _ => knows ? folders : 0;
-            check(!policy.IsAvailable(shows, out var emptyReason) && emptyReason != null && emptyReason.Contains("empty"), "roots: an empty root the manifest has files below is an unmounted disk");
-            folders = 1;
-            check(policy.IsAvailable(shows, out _), "roots: an empty root with one known item folder (deleted by hand) stays usable");
-            folders = 2;
+            policy.HasContentHint = _ => hint;
+            check(policy.IsAvailable(shows, out _), "roots: an empty marked folder (every item deleted by hand) stays usable");
+            File.Delete(Path.Combine(shows, RootPolicy.MarkerName));
+            check(!policy.IsAvailable(shows, out var emptyReason) && emptyReason != null && emptyReason.Contains("empty"), "roots: an empty unmarked root the manifest has files below is an unmounted disk");
             File.WriteAllText(Path.Combine(shows, "x"), "x");
             check(policy.IsAvailable(shows, out _), "roots: ...and available once it holds something");
             Directory.Delete(shows, true);
@@ -373,6 +375,11 @@ public static class LibraryCoreTests
             check(!policy.EnsureWritable(new CategoryRoot("Shows", shows), out _) && !Directory.Exists(shows), "roots: it is not recreated");
             knows = false;
             check(policy.IsAvailable(shows, out _), "roots: with nothing known below it, it is simply new");
+            Directory.CreateDirectory(shows);
+            hint = true;
+            check(!policy.IsAvailable(shows, out _), "roots: an empty unmarked root Jellyfin or TorrServer know items in is not mounted");
+            hint = false;
+            Directory.Delete(shows);
             check(!policy.IsAvailable(Path.Combine(f.Root, "nowhere", "deeper", "shows"), out _), "roots: neither the folder nor its parent: unavailable");
         }
 
@@ -763,11 +770,16 @@ public static class LibraryCoreTests
         File.Delete(original);
         var restored = await f.Engine.SyncTorrentAsync(Grid(h));
         check(restored.Success && File.Exists(original) && File.ReadAllBytes(original).SequenceEqual(content) && f.Diff(before).Count == 0, "engine: a .strm deleted by hand is put back where it was, byte for byte " + string.Join("|", f.Diff(before)));
-        // (the category folder must not end up empty: an empty root the library has files in is taken for an unmounted disk)
-        File.WriteAllText(Path.Combine(f.Media, "movies", "keep.txt"), "x");
+        // The whole item folder deleted by hand (its files nowhere else): nothing is put back and nothing is placed
+        // anew; the torrent is reported as having its folder gone (the marked category folder stays usable).
         Directory.Delete(Path.GetDirectoryName(original)!, true);
         restored = await f.Engine.SyncTorrentAsync(Grid(h));
-        check(restored.Success && File.ReadAllBytes(original).SequenceEqual(content) && f.StrmsOf(h).Count == 1, "engine: ...even when its whole folder was removed");
+        check(!restored.Success && restored.ErrorMessage == StrmEngine.FolderGoneMessage && !Directory.Exists(Path.GetDirectoryName(original)!) && f.StrmsOf(h).Count == 0,
+            "engine: a whole item folder deleted by hand is not written again (folder gone)");
+        var goneReport = await f.Engine.FullSyncAsync(new[] { Grid(h) });
+        check(goneReport.Gone == 1 && goneReport.Failed == 0 && !Directory.Exists(Path.GetDirectoryName(original)!), "engine: the full sync counts it as gone, not as failed");
+        restored = await f.Engine.SyncTorrentAsync(Grid(h), relayout: true, category: "Movies", forceCategory: true);
+        check(restored.Success && File.ReadAllBytes(original).SequenceEqual(content) && f.StrmsOf(h).Count == 1, "engine: an explicit relayout places it again");
 
         // Moved by hand within the roots: the sync follows, no copy at the old place.
         var moved = Path.Combine(f.Media, "movies", "My Own Folder", "Grid renamed.strm");

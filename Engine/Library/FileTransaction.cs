@@ -12,21 +12,32 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 
+/// <summary>What <see cref="FileTransaction.RecoverAll"/> did with the journals it found.</summary>
+internal sealed record RecoveryReport(int TakenBack, int Stale, int Failed);
+
 /// <summary>
 /// Every change the engine makes to the library (a .strm, an .nfo, a poster, a folder) goes through one of these.
-/// Before a change is made it is written to a journal on disk: the path, what is there now (the old bytes of a file that
-/// is overwritten or deleted) and the fingerprint of what will be there. <see cref="Commit"/> seals the journal;
-/// anything else (an exception, a cancellation, a crash of Jellyfin) takes the changes back in reverse order, and a
-/// journal left behind by a crash is taken back at the next start (<see cref="RecoverAll"/>).
+/// Before a change is made it is written (and flushed to disk) to a journal: the path, the time, what is there now (the
+/// old bytes of a file that is overwritten or deleted) and the fingerprint of what will be there. <see cref="Commit"/>
+/// seals the journal; anything else (an exception, a cancellation) takes the changes back at once, newest first.
 ///
-/// Taking back is careful: a file is only removed or restored when it still holds exactly what this transaction wrote,
-/// so a later change by someone else is never undone. Nothing is journaled until the first change: a run that changes
-/// nothing costs nothing.
+/// Taking back is careful (audit F5, review): a change is only undone while the file still holds exactly what this
+/// transaction wrote and has not been touched since; a folder is never created to put a file back; nothing below a
+/// root that is not available (an unmounted disk) is touched. What cannot be taken back keeps its journal: the engine
+/// retries it under its lock before its next operation, and after a second failure sets it aside as ".failed" for the
+/// status page. A journal a crash left behind is taken back at the next start only while it is recent; an older one is
+/// set aside as ".stale" and never replayed blindly.
 /// </summary>
 internal sealed class FileTransaction : IDisposable
 {
     /// <summary>Largest file whose old bytes are kept for taking back an overwrite or a delete.</summary>
     public const int MaxJournaledFileBytes = 16 * 1024 * 1024;
+
+    /// <summary>How long after a crash its journal may still be replayed at the next start.</summary>
+    public static readonly TimeSpan ReplayWindow = TimeSpan.FromMinutes(30);
+
+    // A file written by the transaction carries a modification time a little after the moment its change was journaled.
+    private static readonly TimeSpan WriteSkew = TimeSpan.FromSeconds(10);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -35,6 +46,7 @@ internal sealed class FileTransaction : IDisposable
 
     private readonly string _journalDir;
     private readonly ILogger _logger;
+    private readonly Func<string, bool> _isAvailable;
     private readonly List<JournalOp> _ops = new();
     private readonly HashSet<string> _changedDirs = new(RootPolicy.PathComparer);
     private readonly Dictionary<string, string?> _finalState = new(RootPolicy.PathComparer);
@@ -42,10 +54,11 @@ internal sealed class FileTransaction : IDisposable
     private FileStream? _journal;
     private bool _done;
 
-    public FileTransaction(string journalDir, ILogger logger, string label)
+    public FileTransaction(string journalDir, ILogger logger, string label, Func<string, bool>? isAvailable = null)
     {
         _journalDir = journalDir;
         _logger = logger;
+        _isAvailable = isAvailable ?? (_ => true);
         Label = label;
     }
 
@@ -72,35 +85,33 @@ internal sealed class FileTransaction : IDisposable
 
     /// <summary>
     /// Writes <paramref name="content"/> (UTF-8 with BOM, as the plugin always has) unless the file already holds exactly
-    /// that text. Returns true when written.
+    /// that text. Returns true when written. A file that exists but cannot be read (so its old content could not be put
+    /// back) is not overwritten: an <see cref="IOException"/> says why.
     /// </summary>
     public async Task<bool> WriteTextIfChangedAsync(string path, string content, CancellationToken ct)
     {
         byte[]? old = null;
-        if (File.Exists(path))
+        var existed = File.Exists(path);
+        if (existed)
         {
-            try
+            old = ReadForJournal(path);
+            if (old == null)
             {
-                var existing = await File.ReadAllTextAsync(path, ct);
-                if (string.Equals(existing, content, StringComparison.Ordinal))
-                {
-                    return false;
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // unreadable: fall through and try to write
+                throw new IOException("The file cannot be read (or is too large) to keep its old content: " + path);
             }
 
-            old = ReadForJournal(path);
+            if (string.Equals(Decode(old), content, StringComparison.Ordinal))
+            {
+                return false;
+            }
         }
 
         ct.ThrowIfCancellationRequested();
         var bytes = Encode(content);
         EnsureDirectory(Path.GetDirectoryName(path)!);
-        Record(old == null && !File.Exists(path)
-            ? new JournalOp { Op = "create", Path = path, New = Fingerprint(bytes) }
-            : new JournalOp { Op = "overwrite", Path = path, New = Fingerprint(bytes), Old = old == null ? null : Convert.ToBase64String(old) });
+        Record(existed
+            ? new JournalOp { Op = "overwrite", Path = path, New = Fingerprint(bytes), Old = Convert.ToBase64String(old!) }
+            : new JournalOp { Op = "create", Path = path, New = Fingerprint(bytes) });
 
         // Through a temporary file in the same folder: the file is always either the old or the new one, never half.
         var temporary = Path.Combine(Path.GetDirectoryName(path)!, "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N") + ".tmp");
@@ -268,34 +279,37 @@ internal sealed class FileTransaction : IDisposable
         CloseAndDeleteJournal();
     }
 
-    /// <summary>Takes back every change, newest first. Safe to call more than once.</summary>
-    public void Rollback()
+    /// <summary>
+    /// Takes back every change, newest first. Safe to call more than once. Returns false when something could not be
+    /// taken back: the journal is then kept as ".pending" for the engine to retry before its next operation.
+    /// </summary>
+    public bool Rollback()
     {
         if (_done)
         {
-            return;
+            return true;
         }
 
         _done = true;
         if (_ops.Count == 0)
         {
             CloseAndDeleteJournal();
-            return;
+            return true;
         }
 
-        var complete = Undo(_ops, _logger);
-        _logger.LogInformation("Took back {Count} change(s) of '{Label}'{Partial}", _ops.Count, Label, complete ? string.Empty : " (some could not be taken back, see above)");
+        var complete = Undo(_ops, _logger, _isAvailable);
+        _logger.LogInformation("Took back {Count} change(s) of '{Label}'{Partial}", _ops.Count, Label, complete ? string.Empty : " (some could not be taken back yet, see above)");
         _finalState.Clear();
         if (complete)
         {
             CloseAndDeleteJournal();
+            return true;
         }
-        else
-        {
-            // Keep the journal: the next start tries again (only what still matches is touched).
-            _journal?.Dispose();
-            _journal = null;
-        }
+
+        _journal?.Dispose();
+        _journal = null;
+        SetAside(_journalPath, ".pending", _logger);
+        return false;
     }
 
     public void Dispose()
@@ -314,71 +328,63 @@ internal sealed class FileTransaction : IDisposable
     // ------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// Takes back the changes of every journal a crashed run left behind (journals that were sealed are only removed).
-    /// Returns the number of journals taken back.
+    /// Deals with the journals left in <paramref name="journalDir"/>: a sealed one is removed; an unsealed one (a crash)
+    /// is taken back when it is younger than <see cref="ReplayWindow"/> and set aside as ".stale" otherwise; a ".pending"
+    /// one (a rollback that could not finish) is retried. Whatever still cannot be taken back is set aside as ".failed".
+    /// Nothing below a root <paramref name="isAvailable"/> refuses is touched (such a journal stays for later).
     /// </summary>
-    public static int RecoverAll(string journalDir, ILogger logger)
+    public static RecoveryReport RecoverAll(string journalDir, ILogger logger, Func<string, bool>? isAvailable = null, DateTime? now = null)
     {
         if (!Directory.Exists(journalDir))
         {
-            return 0;
+            return new RecoveryReport(0, 0, 0);
         }
 
-        var recovered = 0;
-        foreach (var file in Directory.EnumerateFiles(journalDir, "*.jsonl").OrderBy(f => f, StringComparer.Ordinal).ToList())
+        var available = isAvailable ?? (_ => true);
+        var clock = now ?? DateTime.UtcNow;
+        int takenBack = 0, stale = 0, failed = 0;
+        var files = Directory.EnumerateFiles(journalDir, "*.jsonl").Concat(Directory.EnumerateFiles(journalDir, "*.pending"))
+            .OrderBy(f => f, StringComparer.Ordinal).ToList();
+        foreach (var file in files)
         {
             try
             {
-                var ops = new List<JournalOp>();
-                var committed = false;
-                foreach (var line in File.ReadLines(file))
+                var (ops, committed) = ReadJournal(file);
+                if (committed || ops.Count == 0)
                 {
-                    if (string.IsNullOrWhiteSpace(line))
-                    {
-                        continue;
-                    }
-
-                    JournalOp? op;
-                    try
-                    {
-                        op = JsonSerializer.Deserialize<JournalOp>(line, JsonOptions);
-                    }
-                    catch (JsonException)
-                    {
-                        // A line cut short by the crash: the change it announced was never started.
-                        break;
-                    }
-
-                    if (op == null)
-                    {
-                        continue;
-                    }
-
-                    if (op.Op == "commit")
-                    {
-                        committed = true;
-                        break;
-                    }
-
-                    if (op.Op != "begin")
-                    {
-                        ops.Add(op);
-                    }
+                    File.Delete(file);
+                    continue;
                 }
 
-                if (!committed && ops.Count > 0)
+                var pending = file.EndsWith(".pending", StringComparison.Ordinal);
+                var age = clock - File.GetLastWriteTimeUtc(file);
+                if (!pending && age > ReplayWindow)
                 {
-                    logger.LogWarning("Taking back {Count} change(s) of an interrupted library update ({File})", ops.Count, Path.GetFileName(file));
-                    if (!Undo(ops, logger))
-                    {
-                        logger.LogWarning("Some changes of {File} could not be taken back; the journal is kept", Path.GetFileName(file));
-                        continue;
-                    }
-
-                    recovered++;
+                    logger.LogWarning("An interrupted library update ({File}, {Count} change(s)) is {Minutes} minutes old; it is set aside, not replayed", Path.GetFileName(file), ops.Count, (int)age.TotalMinutes);
+                    SetAside(file, ".stale", logger);
+                    stale++;
+                    continue;
                 }
 
-                File.Delete(file);
+                if (ops.Any(op => !available(op.Path)))
+                {
+                    // A disk that is not there: try again later, touch nothing now.
+                    logger.LogWarning("An interrupted library update ({File}) names a folder that is unavailable right now; it waits", Path.GetFileName(file));
+                    continue;
+                }
+
+                logger.LogWarning("Taking back {Count} change(s) of an interrupted library update ({File})", ops.Count, Path.GetFileName(file));
+                if (Undo(ops, logger, available))
+                {
+                    File.Delete(file);
+                    takenBack++;
+                }
+                else
+                {
+                    logger.LogWarning("Some changes of {File} could not be taken back; it is set aside as failed", Path.GetFileName(file));
+                    SetAside(file, ".failed", logger);
+                    failed++;
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -386,14 +392,65 @@ internal sealed class FileTransaction : IDisposable
             }
         }
 
-        return recovered;
+        return new RecoveryReport(takenBack, stale, failed);
+    }
+
+    /// <summary>True when the folder holds journals that still have to be retried (".pending" or an unsealed ".jsonl").</summary>
+    public static bool HasWork(string journalDir) =>
+        Directory.Exists(journalDir) &&
+        (Directory.EnumerateFiles(journalDir, "*.pending").Any() || Directory.EnumerateFiles(journalDir, "*.jsonl").Any());
+
+    /// <summary>The journals set aside for a person to look at (".failed" and ".stale").</summary>
+    public static IReadOnlyList<string> SetAsideJournals(string journalDir) =>
+        Directory.Exists(journalDir)
+            ? Directory.EnumerateFiles(journalDir, "*.failed").Concat(Directory.EnumerateFiles(journalDir, "*.stale")).Select(Path.GetFileName).OfType<string>().OrderBy(n => n, StringComparer.Ordinal).ToList()
+            : Array.Empty<string>();
+
+    private static (List<JournalOp> Ops, bool Committed) ReadJournal(string file)
+    {
+        var ops = new List<JournalOp>();
+        foreach (var line in File.ReadLines(file))
+        {
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            JournalOp? op;
+            try
+            {
+                op = JsonSerializer.Deserialize<JournalOp>(line, JsonOptions);
+            }
+            catch (JsonException)
+            {
+                // A line cut short by the crash: the change it announced was never started.
+                break;
+            }
+
+            if (op == null)
+            {
+                continue;
+            }
+
+            if (op.Op == "commit")
+            {
+                return (ops, true);
+            }
+
+            if (op.Op != "begin")
+            {
+                ops.Add(op);
+            }
+        }
+
+        return (ops, false);
     }
 
     // ------------------------------------------------------------------------------------------------------------
     // Internals
     // ------------------------------------------------------------------------------------------------------------
 
-    private static bool Undo(IReadOnlyList<JournalOp> ops, ILogger logger)
+    private static bool Undo(IReadOnlyList<JournalOp> ops, ILogger logger, Func<string, bool> available)
     {
         var complete = true;
         for (var i = ops.Count - 1; i >= 0; i--)
@@ -401,22 +458,27 @@ internal sealed class FileTransaction : IDisposable
             var op = ops[i];
             try
             {
+                RemoveTemporaries(op.Path);
+                if (!available(op.Path))
+                {
+                    complete = false;
+                    logger.LogWarning("Not taking back the change to {Path} ({Op}): its folder is unavailable right now", op.Path, op.Op);
+                    continue;
+                }
+
+                var parent = Path.GetDirectoryName(op.Path);
                 switch (op.Op)
                 {
                     case "create":
-                        if (File.Exists(op.Path) && Matches(op.Path, op.New))
+                        // Only what this transaction wrote and nobody touched since.
+                        if (File.Exists(op.Path) && Matches(op.Path, op.New) && WrittenBy(op))
                         {
                             File.Delete(op.Path);
                         }
 
                         break;
                     case "overwrite":
-                        if (op.Old == null)
-                        {
-                            break;
-                        }
-
-                        if (!File.Exists(op.Path) || Matches(op.Path, op.New))
+                        if (op.Old != null && File.Exists(op.Path) && Matches(op.Path, op.New) && WrittenBy(op))
                         {
                             File.WriteAllBytes(op.Path, Convert.FromBase64String(op.Old));
                         }
@@ -425,10 +487,12 @@ internal sealed class FileTransaction : IDisposable
                     case "delete":
                         if (op.Old != null && !File.Exists(op.Path))
                         {
-                            var dir = Path.GetDirectoryName(op.Path);
-                            if (!string.IsNullOrEmpty(dir))
+                            if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent))
                             {
-                                Directory.CreateDirectory(dir);
+                                // Never a folder to put a file back.
+                                complete = false;
+                                logger.LogWarning("Cannot put back {Path}: its folder is gone", op.Path);
+                                break;
                             }
 
                             File.WriteAllBytes(op.Path, Convert.FromBase64String(op.Old));
@@ -443,7 +507,18 @@ internal sealed class FileTransaction : IDisposable
 
                         break;
                     case "rmdir":
-                        Directory.CreateDirectory(op.Path);
+                        if (!Directory.Exists(op.Path))
+                        {
+                            if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent))
+                            {
+                                complete = false;
+                                logger.LogWarning("Cannot put back the folder {Path}: its parent is gone", op.Path);
+                                break;
+                            }
+
+                            Directory.CreateDirectory(op.Path);
+                        }
+
                         break;
                 }
             }
@@ -455,6 +530,72 @@ internal sealed class FileTransaction : IDisposable
         }
 
         return complete;
+    }
+
+    // The file was last written around the time the change was journaled, not later by someone else.
+    private static bool WrittenBy(JournalOp op)
+    {
+        if (op.T == null)
+        {
+            return true;
+        }
+
+        try
+        {
+            return File.GetLastWriteTimeUtc(op.Path) <= new DateTime(op.T.Value, DateTimeKind.Utc) + WriteSkew;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    // A crash between writing the temporary file and moving it into place leaves ".{name}.{guid}.tmp" behind.
+    private static void RemoveTemporaries(string path)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(path);
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+            {
+                return;
+            }
+
+            foreach (var temporary in Directory.EnumerateFiles(dir, "." + Path.GetFileName(path) + ".*.tmp"))
+            {
+                File.Delete(temporary);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // best effort
+        }
+    }
+
+    private static void SetAside(string? path, string suffix, ILogger logger)
+    {
+        if (path == null || !File.Exists(path))
+        {
+            return;
+        }
+
+        try
+        {
+            var stem = path;
+            foreach (var known in new[] { ".jsonl", ".pending" })
+            {
+                if (stem.EndsWith(known, StringComparison.Ordinal))
+                {
+                    stem = stem[..^known.Length];
+                }
+            }
+
+            File.Move(path, stem + suffix, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Could not set the change journal {File} aside", path);
+        }
     }
 
     private static bool Matches(string path, string? fingerprint)
@@ -502,6 +643,14 @@ internal sealed class FileTransaction : IDisposable
         return bytes;
     }
 
+    // The text of a file as File.ReadAllText reads it (a UTF-8 BOM is not part of the text).
+    private static string Decode(byte[] bytes)
+    {
+        var preamble = Encoding.UTF8.GetPreamble();
+        var start = bytes.Length >= preamble.Length && bytes.AsSpan(0, preamble.Length).SequenceEqual(preamble) ? preamble.Length : 0;
+        return Encoding.UTF8.GetString(bytes, start, bytes.Length - start);
+    }
+
     private static string Fingerprint(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
     private void NoteFile(string path, string? content, bool written = true)
@@ -529,6 +678,7 @@ internal sealed class FileTransaction : IDisposable
             WriteLine(new JournalOp { Op = "begin", Path = Label });
         }
 
+        op.T = DateTime.UtcNow.Ticks;
         WriteLine(op);
         _ops.Add(op);
     }
@@ -537,7 +687,9 @@ internal sealed class FileTransaction : IDisposable
     {
         var line = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(op, JsonOptions) + "\n");
         _journal!.Write(line, 0, line.Length);
-        _journal.Flush(flushToDisk: false);
+
+        // On disk before the change it announces is made: a power cut must not leave a change without its journal.
+        _journal.Flush(flushToDisk: true);
     }
 
     private void CloseAndDeleteJournal()
@@ -564,6 +716,10 @@ internal sealed class FileTransaction : IDisposable
 
         [JsonPropertyName("path")]
         public string Path { get; set; } = string.Empty;
+
+        /// <summary>When the change was journaled (UTC ticks), just before it was made.</summary>
+        [JsonPropertyName("t")]
+        public long? T { get; set; }
 
         /// <summary>SHA-256 of the bytes written.</summary>
         [JsonPropertyName("new")]

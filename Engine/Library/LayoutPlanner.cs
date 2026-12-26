@@ -9,7 +9,7 @@ using Jellyfin.Plugin.Torr2Jelly.Configuration;
 namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 
 /// <summary>One .strm a plan puts on disk: the torrent's file id, the path, and the line it holds.</summary>
-internal sealed record PlannedStrm(int FileId, string Path, string StreamUrl, string? ItemNfoTitleSource = null);
+internal sealed record PlannedStrm(int FileId, string Path, string StreamUrl, string? ItemNfoTitleSource = null, int Season = -1, int Episode = -1);
 
 /// <summary>
 /// Where the files of a NEW torrent go: folder names, season folders and .strm names from the naming templates, the
@@ -344,7 +344,7 @@ internal static class LayoutPlanner
 
             var strmFileName = StrmFileName(stemRaw, epTag, hash, wholeNameSanitized: true);
             var strmPath = ResolveStrmPath(seasonDir, strmFileName, videoFile.Id, hash, usedPaths, isTaken, warnings);
-            plan.Add(new PlannedStrm(videoFile.Id, strmPath, StreamUrl(streamBase, hash, videoFile.Id)));
+            plan.Add(new PlannedStrm(videoFile.Id, strmPath, StreamUrl(streamBase, hash, videoFile.Id), null, epInfo.SeasonNumber, epInfo.EpisodeNumber));
         }
 
         return plan;

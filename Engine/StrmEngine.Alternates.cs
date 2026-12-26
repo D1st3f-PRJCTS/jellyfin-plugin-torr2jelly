@@ -128,6 +128,7 @@ public partial class StrmEngine
         await _lock.WaitAsync(cancellationToken);
         try
         {
+            EnsureRecovered();
             var roots = GetManagedRoots();
             using var tx = BeginTransaction("delete stream " + normalized);
             var deleted = DeleteStreamByHashCore(targetDir, normalized, roots, tx, cancellationToken);
@@ -215,7 +216,7 @@ public partial class StrmEngine
     internal async Task<T> WithDiscoveryCommitLockAsync<T>(Func<Task<T>> commit, CancellationToken ct)
     {
         await _lock.WaitAsync(ct);
-        try { return await commit(); }
+        try { EnsureRecovered(); return await commit(); }
         finally { _lock.Release(); }
     }
 
@@ -397,6 +398,7 @@ public partial class StrmEngine
         }
 
         if (!lockAlreadyHeld) await _lock.WaitAsync(cancellationToken);
+        if (!lockAlreadyHeld) EnsureRecovered();
         var entryBefore = _manifest.TryGet(hash, out var savedEntry) ? savedEntry : null;
         var oldHashForRestore = request.ReplaceExisting && TorrentHash.IsValid(TorrentHash.Normalize(request.OldTorrentHash ?? string.Empty))
             ? TorrentHash.Normalize(request.OldTorrentHash!) : null;

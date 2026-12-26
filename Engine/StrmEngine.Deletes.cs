@@ -43,6 +43,7 @@ public partial class StrmEngine
         await _lock.WaitAsync(cancellationToken);
         try
         {
+            EnsureRecovered();
             if (_manifest.TryGet(hash, out var entry) && (entry.IsAlternate || entry.IsSeries) && Directory.Exists(entry.Dir))
             {
                 return;
@@ -223,6 +224,7 @@ public partial class StrmEngine
         await _lock.WaitAsync(ct);
         try
         {
+            EnsureRecovered();
             var roots = GetManagedRoots();
             var candidates = new HashSet<string>(PathComparer);
             foreach (var strm in Index(roots).FilesOf(normalized))

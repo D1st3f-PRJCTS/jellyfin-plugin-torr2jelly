@@ -43,6 +43,14 @@ public sealed class ManifestEntry
     [JsonPropertyName("files")]
     public Dictionary<string, string> Files { get; set; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Torrent file id → the file's path inside the torrent, as it was when the .strm was placed. When the torrent's
+    /// numbering changes (another TorrServer version, another engine), the .strm follows the file by this path instead of
+    /// silently playing whatever file now has the old id.
+    /// </summary>
+    [JsonPropertyName("sources")]
+    public Dictionary<string, string> Sources { get; set; } = new(StringComparer.Ordinal);
+
     /// <summary>The files are a stand-in written before TorrServer had the torrent's file list.</summary>
     [JsonPropertyName("stub")]
     public bool Stub { get; set; }
@@ -108,6 +116,7 @@ public sealed class ManifestEntry
     {
         var copy = (ManifestEntry)MemberwiseClone();
         copy.Files = new Dictionary<string, string>(Files, StringComparer.Ordinal);
+        copy.Sources = new Dictionary<string, string>(Sources ?? new Dictionary<string, string>(), StringComparer.Ordinal);
         return copy;
     }
 
@@ -167,6 +176,9 @@ internal sealed class LibraryManifest
     private HashSet<string> _persisted = new(StringComparer.OrdinalIgnoreCase);
     private DateTime? _adoptedUtc;
     private bool _dirty;
+
+    // True once the main file was read or written successfully by this process: only such a file may become the backup.
+    private bool _mainVerified;
 
     public LibraryManifest(string dataPath, ILogger logger)
     {
@@ -353,11 +365,8 @@ internal sealed class LibraryManifest
         {
             foreach (var entry in Load().Values)
             {
-                if (entry.Files.Count == 0)
-                {
-                    continue;
-                }
-
+                // Every entry counts, also one TorrServer no longer lists and a registration without files yet: each
+                // says something is supposed to be in that folder.
                 var entryDir = RootPolicy.Canonicalize(entry.Dir);
                 if (entryDir != null && RootPolicy.IsInsideOrEqual(canonical, entryDir) && !RootPolicy.PathEquals(canonical, entryDir))
                 {
@@ -367,29 +376,6 @@ internal sealed class LibraryManifest
         }
 
         return false;
-    }
-
-    /// <summary>
-    /// How many distinct item folders strictly below <paramref name="dir"/> hold recorded files of torrents TorrServer
-    /// still lists.
-    /// </summary>
-    public int ItemFoldersBelow(string dir)
-    {
-        var canonical = RootPolicy.Canonicalize(dir);
-        if (canonical == null)
-        {
-            return 0;
-        }
-
-        lock (_gate)
-        {
-            return Load().Values
-                .Where(e => e.Files.Count > 0 && e.GoneSinceUtc == null)
-                .Select(e => RootPolicy.Canonicalize(e.Dir))
-                .Where(d => d != null && RootPolicy.IsInsideOrEqual(canonical, d) && !RootPolicy.PathEquals(canonical, d))
-                .Distinct(RootPolicy.PathComparer)
-                .Count();
-        }
     }
 
     /// <summary>True when the entry was in the manifest the last time it was saved successfully.</summary>
@@ -428,14 +414,16 @@ internal sealed class LibraryManifest
                 tmp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 File.WriteAllText(tmp, json, new UTF8Encoding(false));
 
-                // The previous version stays as the backup: a damaged write never leaves no readable copy.
-                if (File.Exists(_path))
+                // The previous version stays as the backup: a damaged write never leaves no readable copy. Only a main file
+                // this process read or wrote successfully becomes the backup; a damaged one never replaces a good backup.
+                if (_mainVerified && File.Exists(_path))
                 {
                     File.Copy(_path, _path + ".bak", overwrite: true);
                 }
 
                 File.Move(tmp, _path, overwrite: true);
                 tmp = null;
+                _mainVerified = true;
                 if (!File.Exists(_path + ".bak"))
                 {
                     // The very first save has no previous version: its own copy is the backup.
@@ -485,26 +473,36 @@ internal sealed class LibraryManifest
             return _entries;
         }
 
+        Dictionary<string, ManifestEntry> entries;
+        DateTime? adopted;
+        string? error;
         if (!File.Exists(_path))
         {
-            Origin = ManifestOrigin.New;
-            _entries = ReadLegacy();
-            _adoptedUtc = null;
-            _dirty = _entries.Count > 0;
-            return _entries;
-        }
+            if (!File.Exists(_path + ".bak"))
+            {
+                Origin = ManifestOrigin.New;
+                _entries = ReadLegacy();
+                _adoptedUtc = null;
+                _dirty = _entries.Count > 0;
+                return _entries;
+            }
 
-        if (TryRead(_path, out var entries, out var adopted, out var error))
+            _logger.LogWarning("The library manifest {File} is missing; reading its backup", _path);
+        }
+        else if (TryRead(_path, out entries, out adopted, out error))
         {
             Origin = ManifestOrigin.Loaded;
             _entries = entries;
             _adoptedUtc = adopted;
             _persisted = new HashSet<string>(entries.Keys, StringComparer.OrdinalIgnoreCase);
+            _mainVerified = true;
             return _entries;
         }
-
-        _logger.LogWarning("The library manifest {File} could not be read ({Error}); reading its backup", _path, error);
-        PreserveCorrupt(_path);
+        else
+        {
+            _logger.LogWarning("The library manifest {File} could not be read ({Error}); reading its backup", _path, error);
+            PreserveCorrupt(_path);
+        }
 
         if (TryRead(_path + ".bak", out entries, out adopted, out error))
         {
@@ -561,6 +559,7 @@ internal sealed class LibraryManifest
 
                 entry.Kind = NormalizeKind(entry.Kind);
                 entry.Files = new Dictionary<string, string>(entry.Files ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+                entry.Sources = new Dictionary<string, string>(entry.Sources ?? new Dictionary<string, string>(), StringComparer.Ordinal);
                 entries[key] = entry;
             }
 

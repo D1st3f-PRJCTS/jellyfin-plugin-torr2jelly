@@ -120,6 +120,7 @@ public partial class StrmEngine
         await _lock.WaitAsync(ct);
         try
         {
+            EnsureRecovered();
             if (!RecoverDiscoveryJournal(hash))
             {
                 result.Message = "discovery recovery pending";
@@ -178,6 +179,7 @@ public partial class StrmEngine
         await _lock.WaitAsync(ct);
         try
         {
+            EnsureRecovered();
             if (!RecoverDiscoveryJournal(hash))
             {
                 result.Message = "discovery recovery pending";
@@ -427,10 +429,12 @@ public partial class StrmEngine
         var managedRoots = GetManagedRoots(categoryRoots);
         if (!TryValidateSeriesDirectory(entry.Dir, managedRoots, out var dir, out var reason))
         {
+            // Never placed anew as an item of its own: the release belongs to that series.
             WarnRootOnce(
                 $"series|{hash}|{entry.Dir}",
-                "The series folder '{Dir}' of torrent {Hash} can no longer be used ({Reason}); it is synced like an unregistered torrent",
+                "The series folder '{Dir}' of torrent {Hash} can no longer be used ({Reason}); nothing is written for it",
                 entry.Dir, hash, reason ?? string.Empty);
+            result.ErrorMessage = reason ?? "The series folder can no longer be used.";
             return false;
         }
 
@@ -493,7 +497,7 @@ public partial class StrmEngine
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         var streamBase = _daemonManager.GetStreamBaseUrl();
         var hadChanges = tx.HasChanges;
-        var written = await KeepFilesInPlaceAsync(entry, hash, videoFiles, Index(managedRoots), streamBase, tx, ct, () =>
+        var written = await KeepFilesInPlaceAsync(entry, hash, videoFiles, Index(managedRoots), streamBase, tx, ct, allFiles: files, plan: () =>
         {
             var warnings = new List<string>();
             var plan = LayoutPlanner.PlanShowEpisodes(config, seriesDir, LayoutPlanner.SeriesFolderTokens(seriesDir), videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash), warnings);
@@ -502,7 +506,7 @@ public partial class StrmEngine
                 _logger.LogWarning("{Warning}", warning);
             }
 
-            return plan;
+            return FitIntoSeriesFolder(seriesDir, hash, plan);
         });
 
         outcome.Written.AddRange(written);
@@ -520,6 +524,47 @@ public partial class StrmEngine
         }
 
         return outcome;
+    }
+
+    /// <summary>
+    /// Fits planned episodes into what the series folder already has (review): an episode of a torrent this one
+    /// replaces takes over that episode's file (same item, same watched state), and a new episode of a season that
+    /// already has a folder goes into that folder ("Season 2"), not into a second one named by the template ("Season 02").
+    /// </summary>
+    private List<PlannedStrm> FitIntoSeriesFolder(string seriesDir, string hash, List<PlannedStrm> plan)
+    {
+        var existing = ListSeriesEpisodes(seriesDir).Where(f => f.Hash != null && !TorrentHash.Equal(f.Hash, hash)).ToList();
+        var superseded = _superseded ?? Array.Empty<string>();
+        var replaced = existing
+            .Where(f => superseded.Any(old => TorrentHash.Equal(old, f.Hash)))
+            .GroupBy(f => (f.Season, f.Episode))
+            .ToDictionary(g => g.Key, g => g.OrderBy(f => f.Path, StringComparer.Ordinal).First().Path);
+        var seasonFolders = existing
+            .Select(f => (f.Season, Dir: Path.GetDirectoryName(f.Path)!))
+            .Where(x => !PathEquals(x.Dir, seriesDir))
+            .GroupBy(x => x.Season)
+            .ToDictionary(g => g.Key, g => g.GroupBy(x => x.Dir, PathComparer).OrderByDescending(d => d.Count()).First().Key);
+
+        var fitted = new List<PlannedStrm>(plan.Count);
+        var taken = new HashSet<string>(PathComparer);
+        foreach (var p in plan)
+        {
+            var path = p.Path;
+            if (p.Season >= 0 && replaced.TryGetValue((p.Season, p.Episode), out var old) && taken.Add(old))
+            {
+                path = old;
+            }
+            else if (p.Season >= 0 && seasonFolders.TryGetValue(p.Season, out var folder) &&
+                     !PathEquals(Path.GetDirectoryName(p.Path)!, folder) && PathEquals(Path.GetDirectoryName(Path.GetDirectoryName(p.Path)!)!, seriesDir))
+            {
+                var candidate = Path.Combine(folder, Path.GetFileName(p.Path));
+                path = taken.Add(candidate) && !IsTakenByAnotherTorrent(candidate, hash) ? candidate : p.Path;
+            }
+
+            fitted.Add(p with { Path = path });
+        }
+
+        return fitted;
     }
 
     // Deletes the .strm files (with sidecar .nfo) of <hash> below <dir> that are not in <activePaths>. Files of other

@@ -44,6 +44,12 @@ public class FullSyncReport
     /// <summary>Torrents skipped because TorrServer has not loaded their file list yet and they already have .strm files.</summary>
     public int SkippedNotReady { get; set; }
 
+    /// <summary>
+    /// Torrents whose folder is gone and whose files are nowhere in the library (deleted by hand): nothing is written for
+    /// them; delete them through the plugin to remove them from TorrServer too.
+    /// </summary>
+    public int Gone { get; set; }
+
     public List<string> Errors { get; set; } = new();
 }
 
@@ -188,6 +194,9 @@ public partial class StrmEngine
     /// <summary><see cref="StrmSyncResult.ErrorMessage"/> used when a torrent's file list is not available yet.</summary>
     public const string MetadataNotReadyMessage = "metadata not ready";
 
+    /// <summary><see cref="StrmSyncResult.ErrorMessage"/> used when a torrent's folder is gone and its files are nowhere.</summary>
+    public const string FolderGoneMessage = "folder gone";
+
     /// <summary>
     /// Marks the .strm of a movie placeholder: its single line is <c>{streamBase}/t2j-placeholder?imdb={ttid}</c>.
     /// Such a file carries no <c>link=</c> hash, so every hash-based routine ignores it.
@@ -325,21 +334,14 @@ public partial class StrmEngine
         _roots = new RootPolicy(libraryManager, appPaths, logger);
         _manifest = new LibraryManifest(appPaths.DataPath, logger);
         _roots.KnowsFilesBelow = _manifest.KnowsFilesBelow;
-        _roots.ItemFoldersBelow = _manifest.ItemFoldersBelow;
+        _roots.HasContentHint = HasContentHint;
         _index = new LibraryIndex(logger);
         _notifier = new LibraryChangeNotifier(libraryMonitor, libraryManager, logger);
         _discoveryMarkers = new DiscoveryMarkerStore(appPaths.DataPath);
         _journalDir = Path.Combine(appPaths.DataPath, "torr2jelly", "journal");
 
-        // A library update that Jellyfin's last stop (or crash) interrupted is taken back before anything else runs.
-        try
-        {
-            FileTransaction.RecoverAll(_journalDir, logger);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not recover interrupted library updates");
-        }
+        // An interrupted library update is taken back under the engine lock before the first operation (see
+        // EnsureRecovered), when the folders it names can be checked: never blindly at construction.
     }
 
     public static string FormatFileSize(long bytes)
@@ -482,7 +484,122 @@ public partial class StrmEngine
     /// <summary>A copy of every library manifest entry (hash → entry).</summary>
     public IReadOnlyDictionary<string, ManifestEntry> GetManifestEntries() => _manifest.Snapshot();
 
-    private FileTransaction BeginTransaction(string label) => new(_journalDir, _logger, label);
+    private FileTransaction BeginTransaction(string label) => new(_journalDir, _logger, label, IsPathAvailable);
+
+    // Notices for the status page (renumbered torrents, journals set aside), newest last, bounded.
+    private readonly List<string> _notices = new();
+    private bool _recoveryChecked;
+
+    private (DateTime At, List<string> Paths)? _jellyfinItemPaths;
+
+    private void Notice(string message)
+    {
+        lock (_notices)
+        {
+            _notices.Add($"{DateTime.UtcNow:yyyy-MM-dd HH:mm} {message}");
+            if (_notices.Count > 50)
+            {
+                _notices.RemoveAt(0);
+            }
+        }
+    }
+
+    /// <summary>What the library engine wants an administrator to know: renumbered torrents, journals set aside, folders gone.</summary>
+    public IReadOnlyList<string> GetLibraryNotices()
+    {
+        var list = new List<string>();
+        lock (_notices)
+        {
+            list.AddRange(_notices);
+        }
+
+        foreach (var journal in FileTransaction.SetAsideJournals(_journalDir))
+        {
+            list.Add("journal set aside: " + journal + " (an interrupted change that was not taken back automatically)");
+        }
+
+        return list;
+    }
+
+    /// <summary>True when the root holding <paramref name="path"/> can be used now (a journal never touches an unmounted disk).</summary>
+    private bool IsPathAvailable(string path)
+    {
+        var canonical = Canonicalize(path);
+        if (canonical == null)
+        {
+            return false;
+        }
+
+        var root = FindContainingRoot(GetManagedRoots(), canonical);
+        return root != null && _roots.IsAvailable(root.Dir, out _);
+    }
+
+    /// <summary>
+    /// True when Jellyfin knows movies or series in <paramref name="root"/>: such a folder must not be empty or missing
+    /// (it is then a disk that is not mounted). TorrServer's categories are no such sign: a fresh install often finds
+    /// torrents in TorrServer before anything is in the library.
+    /// </summary>
+    private bool HasContentHint(string root)
+    {
+        try
+        {
+            var cached = _jellyfinItemPaths;
+            if (cached == null || DateTime.UtcNow - cached.Value.At > TimeSpan.FromMinutes(10))
+            {
+                cached = (DateTime.UtcNow, JellyfinItemPaths());
+                _jellyfinItemPaths = cached;
+            }
+
+            return cached.Value.Paths.Any(p => IsInsideOrEqual(root, p) && !PathEquals(root, p));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not ask Jellyfin which items it knows");
+            return false;
+        }
+    }
+
+    // Kept apart (and never inlined) so that a Jellyfin version without these members only fails inside the caller's try.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private List<string> JellyfinItemPaths()
+    {
+        var items = LibraryItems.Query(_libraryManager, new MediaBrowser.Controller.Entities.InternalItemsQuery
+        {
+            IncludeItemTypes = new[] { Jellyfin.Data.Enums.BaseItemKind.Movie, Jellyfin.Data.Enums.BaseItemKind.Series },
+            Recursive = true
+        });
+        return (items ?? new List<MediaBrowser.Controller.Entities.BaseItem>())
+            .Select(i => Canonicalize(i.Path))
+            .OfType<string>()
+            .ToList();
+    }
+
+    /// <summary>
+    /// Under the engine lock, before an operation: takes back what an interrupted update left (the first time, or when a
+    /// rollback could not finish), checking that the folders it names are there. See <see cref="FileTransaction.RecoverAll"/>.
+    /// </summary>
+    private void EnsureRecovered()
+    {
+        if (_recoveryChecked && !FileTransaction.HasWork(_journalDir))
+        {
+            return;
+        }
+
+        _recoveryChecked = true;
+        try
+        {
+            var report = FileTransaction.RecoverAll(_journalDir, _logger, IsPathAvailable);
+            if (report.TakenBack + report.Stale + report.Failed > 0)
+            {
+                _index.Invalidate();
+                Notice($"interrupted updates: {report.TakenBack} taken back, {report.Stale} set aside as too old, {report.Failed} failed");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not recover interrupted library updates");
+        }
+    }
 
     /// <summary>
     /// Seals a transaction: keeps its changes, brings the index up to date, saves the manifest and tells Jellyfin
@@ -561,6 +678,7 @@ public partial class StrmEngine
     /// </summary>
     private void EnsureAdopted()
     {
+        EnsureRecovered();
         if (!_manifest.NeedsAdoption)
         {
             return;
@@ -570,6 +688,43 @@ public partial class StrmEngine
         var managedRoots = GetManagedRoots(categoryRoots);
         var snapshot = RebuildIndex(managedRoots);
         var (adopted, files) = AdoptFromDisk(snapshot, categoryRoots, managedRoots);
+
+        // The adoption is only complete when every category folder could be read in full: a folder that is not there,
+        // an empty mount point or a folder without permission would make files "unknown" that are only unseen.
+        var incomplete = new List<string>();
+        foreach (var root in categoryRoots)
+        {
+            if (!_roots.IsAvailable(root.Dir, out var reason))
+            {
+                if (Directory.Exists(root.Dir) || _manifest.KnowsFilesBelow(root.Dir) || HasContentHint(root.Dir))
+                {
+                    incomplete.Add($"{root.Name}: {reason}");
+                }
+            }
+            else if (snapshot.HasReadErrorsUnder(root.Dir) && Directory.Exists(root.Dir))
+            {
+                incomplete.Add($"{root.Name}: part of the folder could not be read");
+            }
+        }
+
+        if (incomplete.Count > 0)
+        {
+            FlushManifest();
+            _logger.LogWarning(
+                "Library manifest: {Torrents} torrent(s) recorded from disk, but the adoption is not complete ({Reasons}); it is finished once every category folder can be read",
+                adopted, string.Join("; ", incomplete));
+            return;
+        }
+
+        // Every category folder that holds the library's files is real: mark it, so an empty mount point is told apart later.
+        foreach (var root in categoryRoots)
+        {
+            if (Directory.Exists(root.Dir) && Directory.EnumerateFileSystemEntries(root.Dir).Any() && _manifest.KnowsFilesBelow(root.Dir))
+            {
+                _roots.WriteMarker(root.Dir);
+            }
+        }
+
         _manifest.MarkAdopted(DateTime.UtcNow);
         if (FlushManifest())
         {

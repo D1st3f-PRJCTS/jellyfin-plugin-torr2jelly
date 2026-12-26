@@ -46,11 +46,19 @@ internal sealed class RootPolicy
     private readonly ConcurrentDictionary<string, byte> _warned = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _problems = new(StringComparer.Ordinal);
 
-    /// <summary>Answers whether the library manifest knows files below a directory (a root that must not be recreated).</summary>
+    /// <summary>
+    /// The file that marks a category folder the plugin knows to be real (the disk is there): written when a non-empty
+    /// folder with known files is adopted, or when a fresh install creates the folder. An empty folder WITH it is a
+    /// category whose items were all deleted; an empty folder WITHOUT it, where something is known to be, is a disk or
+    /// share that is not mounted.
+    /// </summary>
+    public const string MarkerName = ".torr2jelly-root";
+
+    /// <summary>Answers whether the library manifest knows anything below a directory (entries of torrents gone from TorrServer included).</summary>
     public Func<string, bool>? KnowsFilesBelow { get; set; }
 
-    /// <summary>How many item folders below a directory the manifest knows (of torrents TorrServer still lists).</summary>
-    public Func<string, int>? ItemFoldersBelow { get; set; }
+    /// <summary>Answers whether Jellyfin or TorrServer know items in a directory (a folder that should not be empty).</summary>
+    public Func<string, bool>? HasContentHint { get; set; }
 
     public RootPolicy(ILibraryManager libraryManager, IApplicationPaths appPaths, ILogger logger)
     {
@@ -277,9 +285,14 @@ internal sealed class RootPolicy
     }
 
     /// <summary>
-    /// True when the root can be read and written right now: it exists, and if the library knows several item folders
-    /// below it, it is not empty (an empty mount point is a disk that is not mounted). A root that does not exist yet may be created
-    /// only when nothing is known below it and its parent exists (see <see cref="EnsureWritable"/>).
+    /// True when the root can be read and written right now (audit F8, review):
+    /// <list type="bullet">
+    /// <item>a folder with the <see cref="MarkerName"/> marker is real, even when empty;</item>
+    /// <item>an empty folder without it, where the manifest knows files or Jellyfin / TorrServer know items, is a disk
+    /// that is not mounted;</item>
+    /// <item>a missing folder where something is known is not mounted either; otherwise it may be created when its
+    /// parent exists (a fresh install, see <see cref="EnsureWritable"/>).</item>
+    /// </list>
     /// </summary>
     public bool IsAvailable(string canonicalRoot, out string? reason)
     {
@@ -296,27 +309,68 @@ internal sealed class RootPolicy
         return available;
     }
 
+    /// <summary>True when the folder carries the marker of a real category folder.</summary>
+    public static bool HasMarker(string canonicalRoot)
+    {
+        try
+        {
+            return File.Exists(Path.Combine(canonicalRoot, MarkerName));
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Marks a folder as a real category folder (see <see cref="MarkerName"/>). Best effort.</summary>
+    public void WriteMarker(string canonicalRoot)
+    {
+        try
+        {
+            var marker = Path.Combine(canonicalRoot, MarkerName);
+            if (Directory.Exists(canonicalRoot) && !File.Exists(marker))
+            {
+                File.WriteAllText(marker, "Torr2Jelly: this folder holds the plugin's library (do not delete).\n");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not mark {Folder} as a library folder", canonicalRoot);
+        }
+    }
+
     private bool CheckAvailable(string canonicalRoot, out string? reason)
     {
         reason = null;
         try
         {
+            var known = KnowsFilesBelow?.Invoke(canonicalRoot) == true;
             if (Directory.Exists(canonicalRoot))
             {
-                // An empty folder where several items should be is a disk that is not mounted. A single item whose
-                // folder was deleted by hand is not: the category stays usable.
-                if ((ItemFoldersBelow?.Invoke(canonicalRoot) ?? 0) >= 2 && !Directory.EnumerateFileSystemEntries(canonicalRoot).Any())
+                if (HasMarker(canonicalRoot))
+                {
+                    return true;
+                }
+
+                var empty = !Directory.EnumerateFileSystemEntries(canonicalRoot).Any();
+                if (empty && known)
                 {
                     reason = "the folder is empty although the library has files in it (a disk or share that is not mounted?)";
+                    return false;
+                }
+
+                if (empty && HasContentHint?.Invoke(canonicalRoot) == true)
+                {
+                    reason = "the folder is empty although Jellyfin or TorrServer know items in it (a disk or share that is not mounted?)";
                     return false;
                 }
 
                 return true;
             }
 
-            if (KnowsFilesBelow?.Invoke(canonicalRoot) == true)
+            if (known || HasContentHint?.Invoke(canonicalRoot) == true)
             {
-                reason = "the folder is missing although the library has files in it (a disk or share that is not mounted?)";
+                reason = "the folder is missing although the library has items in it (a disk or share that is not mounted?)";
                 return false;
             }
 
@@ -348,8 +402,9 @@ internal sealed class RootPolicy
     }
 
     /// <summary>
-    /// Makes sure a category root can be written to, creating it only where <see cref="IsAvailable"/> allows. Records
-    /// the reason for the status page when it cannot. Returns false when nothing may be written below it.
+    /// Makes sure a category root can be written to, creating it only where <see cref="IsAvailable"/> allows. A folder
+    /// created here (a fresh install), or an existing empty one nothing is known about, gets the marker. Records the
+    /// reason for the status page when it cannot. Returns false when nothing may be written below it.
     /// </summary>
     public bool EnsureWritable(CategoryRoot root, out string? reason)
     {
@@ -361,7 +416,15 @@ internal sealed class RootPolicy
 
         try
         {
+            var existed = Directory.Exists(root.Dir);
+            var freshEmpty = existed && !HasMarker(root.Dir) && !Directory.EnumerateFileSystemEntries(root.Dir).Any() &&
+                KnowsFilesBelow?.Invoke(root.Dir) != true && HasContentHint?.Invoke(root.Dir) != true;
             Directory.CreateDirectory(root.Dir);
+            if (!existed || freshEmpty)
+            {
+                WriteMarker(root.Dir);
+            }
+
             _warned.TryRemove("unavailable|" + root.Dir, out _);
             return true;
         }

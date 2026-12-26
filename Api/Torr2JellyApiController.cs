@@ -103,7 +103,8 @@ public class Torr2JellyApiController : ControllerBase
             DiskCachePath = config.DiskCachePath,
             LibraryProblems = new Dictionary<string, string>(_strmEngine.GetRootProblems()),
             LibraryTorrents = _strmEngine.GetManifestCount(),
-            LibraryAdoptedUtc = _strmEngine.GetManifestAdoptedUtc()
+            LibraryAdoptedUtc = _strmEngine.GetManifestAdoptedUtc(),
+            LibraryNotices = _strmEngine.GetLibraryNotices().ToList()
         };
 
         return Ok(status);

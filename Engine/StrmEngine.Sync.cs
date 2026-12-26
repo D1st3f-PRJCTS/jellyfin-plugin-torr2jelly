@@ -53,6 +53,7 @@ public partial class StrmEngine
             await _lock.WaitAsync(cancellationToken);
             try
             {
+                EnsureRecovered();
                 if (manualIntake)
                 {
                     if (!RecoverDiscoveryJournal(TorrentHash.Normalize(torrent.Hash ?? string.Empty)))
@@ -97,6 +98,7 @@ public partial class StrmEngine
         await _lock.WaitAsync(ct);
         try
         {
+            EnsureRecovered();
             return await FullSyncCoreAsync(torrents, progress, ct);
         }
         finally
@@ -112,6 +114,7 @@ public partial class StrmEngine
         await _lock.WaitAsync(ct);
         try
         {
+            EnsureRecovered();
             var torrents = await client.ListTorrentsAsync(ct)
                 ?? throw new InvalidOperationException("TorrServer did not return its torrent list; nothing was changed.");
             return await FullSyncCoreAsync(torrents, progress, ct);
@@ -130,6 +133,7 @@ public partial class StrmEngine
         await _lock.WaitAsync(ct);
         try
         {
+            EnsureRecovered();
             var torrents = await client.ListTorrentsAsync(ct)
                 ?? throw new InvalidOperationException("TorrServer did not return its torrent list; nothing was changed.");
             var report = await FullSyncCoreAsync(torrents, null, ct);
@@ -156,6 +160,7 @@ public partial class StrmEngine
         await _lock.WaitAsync(ct);
         try
         {
+            EnsureRecovered();
             var torrents = await client.ListTorrentsAsync(ct)
                 ?? throw new InvalidOperationException("TorrServer did not return its torrent list; nothing was changed.");
             var roots = GetCategoryRoots();
@@ -203,8 +208,10 @@ public partial class StrmEngine
         var managedRoots = GetManagedRoots(roots);
 
         // Once per full sync the folders are read in full: changes made by hand are seen here.
+        EnsureRecovered();
         var snapshot = RebuildIndex(managedRoots);
         EnsureAdopted();
+        snapshot = _index.Current ?? snapshot;
 
         var activeHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var done = 0;
@@ -250,6 +257,10 @@ public partial class StrmEngine
             {
                 report.SkippedNotReady++;
             }
+            else if (string.Equals(result.ErrorMessage, FolderGoneMessage, StringComparison.Ordinal))
+            {
+                report.Gone++;
+            }
             else
             {
                 report.Failed++;
@@ -270,8 +281,8 @@ public partial class StrmEngine
         FlushManifest();
 
         _logger.LogInformation(
-            "Full sync finished: {Synced} synced, {Failed} failed, {NotReady} waiting for metadata",
-            report.Synced, report.Failed, report.SkippedNotReady);
+            "Full sync finished: {Synced} synced, {Failed} failed, {NotReady} waiting for metadata, {Gone} with their folder gone",
+            report.Synced, report.Failed, report.SkippedNotReady, report.Gone);
 
         progress?.Report(100);
         return report;
@@ -341,13 +352,16 @@ public partial class StrmEngine
             var entry = _manifest.TryGet(hash, out var known) ? known : null;
             if (entry != null)
             {
-                if (entry.GoneSinceUtc != null)
+                // A torrent TorrServer lists again after it was gone (a restored TorrServer, a purge that was confirmed
+                // while it was missing): it comes back where it was, its folder included.
+                var returning = entry.GoneSinceUtc != null;
+                if (returning)
                 {
                     entry.GoneSinceUtc = null;
                     _manifest.Set(hash, entry);
                 }
 
-                var outcome = await SyncKnownAsync(entry, torrent, hash, customTitle, posterFile, tmdbId, imdbId, roots, managedRoots, snapshot, relayout, result, tx, ct);
+                var outcome = await SyncKnownAsync(entry, torrent, hash, customTitle, posterFile, tmdbId, imdbId, roots, managedRoots, snapshot, relayout, returning, result, tx, ct);
                 if (outcome != null)
                 {
                     Complete(tx, managedRoots);
@@ -355,7 +369,7 @@ public partial class StrmEngine
                 }
             }
 
-            var placed = await PlaceNewAsync(entry, torrent, hash, category, customTitle, posterFile, tmdbId, imdbId, forceCategory, roots, managedRoots, snapshot, addedBy, result, tx, ct);
+            var placed = await PlaceNewAsync(entry, torrent, hash, category, customTitle, posterFile, tmdbId, imdbId, forceCategory, roots, managedRoots, snapshot, relayout, addedBy, result, tx, ct);
             Complete(tx, managedRoots);
             return placed;
         }
@@ -392,53 +406,148 @@ public partial class StrmEngine
         IReadOnlyList<CategoryRoot> managedRoots,
         LibraryIndexSnapshot snapshot,
         bool relayout,
+        bool returning,
         StrmSyncResult result,
         FileTransaction tx,
         CancellationToken ct)
     {
-        var dirExists = Directory.Exists(entry.Dir);
-        if (!dirExists && IsUnderUnavailableRoot(entry.Dir, managedRoots, out var unavailable))
+        // A stand-in, or "change category": laid out anew (the only cases a known torrent is placed again).
+        if (entry.IsStandalone && (entry.Stub || relayout))
         {
-            // The folder is gone because its disk or share is: never re-placed elsewhere (audit F8).
-            result.FolderPath = entry.Dir;
-            result.ErrorMessage = unavailable;
+            return null;
+        }
+
+        // The folder (or the files) moved: the placement follows the files, whatever the kind (review: a renamed folder
+        // must never turn a series release or a version into an item of its own).
+        var located = Locate(entry, hash, snapshot, managedRoots, roots, returning, out var problem);
+        result.FolderPath = entry.Dir;
+        if (located == null)
+        {
+            result.ErrorMessage = problem;
             return result;
+        }
+
+        entry = located;
+        result.FolderPath = entry.Dir;
+        if (returning && !Directory.Exists(entry.Dir))
+        {
+            tx.EnsureDirectory(entry.Dir);
         }
 
         if (entry.IsSeries)
         {
-            // A release merged into an existing series: keep its episodes in that series folder instead of creating a
-            // standalone folder. When the folder can no longer be used, it is placed like a new torrent.
-            if (dirExists && await TrySyncRegisteredSeriesAsync(torrent, hash, entry, roots, result, tx, ct))
+            // A release merged into an existing series: its episodes stay in that series folder.
+            if (!await TrySyncRegisteredSeriesAsync(torrent, hash, entry, roots, result, tx, ct) && result.ErrorMessage == null)
             {
-                return result;
+                result.ErrorMessage = "The series folder of this release can no longer be used.";
             }
 
-            return null;
+            return result;
         }
 
         if (entry.IsAlternate)
         {
-            if (!dirExists)
-            {
-                return null;
-            }
-
-            // An alternate version lives inside its item's folder; syncing it would create a standalone folder and
-            // then delete the alternate from the item it belongs to.
+            // An alternate version lives inside its item's folder; a sync never writes it.
             result.Success = true;
-            result.FolderPath = entry.Dir;
             result.Category = GetCategoryNameForPath(entry.Dir, roots) ?? string.Empty;
             _logger.LogDebug("Torrent {Hash} is an alternate stream of {Dir}; skipping standalone sync", hash, entry.Dir);
             return result;
         }
 
-        if (entry.Stub || relayout)
+        return await SyncStandaloneAsync(entry, torrent, hash, customTitle, posterFile, tmdbId, imdbId, roots, managedRoots, snapshot, result, tx, ct);
+    }
+
+    /// <summary>
+    /// Where a known torrent is now. Its recorded folder when that is still there with its files; otherwise the folder
+    /// its files were moved to (found in the index by the torrent's hash), which then becomes its recorded folder, with
+    /// the kind kept. Null, with <paramref name="problem"/> set, when nothing may be written: the folder's disk is not
+    /// mounted, or the folder is gone and the files are nowhere (<see cref="FolderGoneMessage"/>).
+    /// </summary>
+    private ManifestEntry? Locate(ManifestEntry entry, string hash, LibraryIndexSnapshot snapshot, IReadOnlyList<CategoryRoot> managedRoots, IReadOnlyList<CategoryRoot> categoryRoots, bool returning, out string? problem)
+    {
+        problem = null;
+        var dir = Canonicalize(entry.Dir) ?? entry.Dir;
+        var dirExists = Directory.Exists(dir);
+        var insideRoots = FindContainingRoot(managedRoots, dir) != null;
+        var recordedThere = entry.AllFiles().Any(f => File.Exists(f) && FileOwnedBy(f, hash));
+
+        if (dirExists && insideRoots && (recordedThere || entry.Files.Count == 0))
         {
+            return entry;
+        }
+
+        if (!dirExists && IsUnderUnavailableRoot(dir, managedRoots, out var unavailable))
+        {
+            // Gone because its disk or share is: never placed elsewhere (audit F8).
+            problem = unavailable;
             return null;
         }
 
-        return await SyncStandaloneAsync(entry, torrent, hash, customTitle, posterFile, tmdbId, imdbId, roots, managedRoots, snapshot, result, tx, ct);
+        var found = snapshot.FilesOf(hash)
+            .Where(s => s.FileIndex != null && File.Exists(s.Path) && FileOwnedBy(s.Path, hash))
+            .Select(s => (Strm: s, Canonical: Canonicalize(s.Path) ?? s.Path))
+            .Select(x => (x.Strm, x.Canonical, Root: FindContainingRoot(managedRoots, x.Canonical)))
+            .Where(x => x.Root != null)
+            .ToList();
+        if (found.Count > 0 && !recordedThere)
+        {
+            // A version sits directly in its item folder; a movie or series owns the top folder below its root.
+            var groups = found
+                .GroupBy(x => entry.IsAlternate ? Path.GetDirectoryName(x.Canonical)! : ItemFolderOf(x.Root!.Dir, x.Canonical), PathComparer)
+                .OrderByDescending(g => g.Count())
+                .ThenBy(g => g.Key, StringComparer.Ordinal)
+                .ToList();
+            var newDir = groups[0].Key;
+            if (FindContainingRoot(managedRoots, newDir) is { } newRoot && PathEquals(newRoot.Dir, newDir) && !entry.IsAlternate)
+            {
+                // Loose in a root: not a folder of its own to follow.
+                problem = "The torrent's files lie loose in a library folder; nothing is written.";
+                return null;
+            }
+
+            var moved = entry.Clone();
+            moved.Dir = newDir;
+            moved.Category = GetCategoryNameForPath(newDir, categoryRoots) ?? moved.Category;
+            moved.Files.Clear();
+            foreach (var x in groups[0].OrderBy(x => x.Canonical, StringComparer.Ordinal))
+            {
+                moved.Files.TryAdd(x.Strm.FileIndex!.Value.ToString(CultureInfo.InvariantCulture), moved.Record(x.Canonical));
+            }
+
+            if (moved.IsAlternate)
+            {
+                moved.StrmPath = groups[0].First().Canonical;
+            }
+
+            _manifest.Set(hash, moved);
+            _logger.LogInformation("The files of torrent {Hash} moved from {Old} to {New}; its placement follows them", hash, entry.Dir, newDir);
+            return moved;
+        }
+
+        if (!insideRoots && recordedThere)
+        {
+            // The files are where they were, but that place is no longer a library folder (settings changed): left alone.
+            problem = "The torrent's folder is outside the configured category folders and Jellyfin libraries.";
+            WarnRootOnce("outside|" + hash, "The folder {Dir} of torrent {Hash} is no longer inside a category folder or library; it is left alone", dir, hash);
+            return null;
+        }
+
+        if (!dirExists && returning && insideRoots)
+        {
+            // Back in TorrServer after it was gone: its folder was removed with its files, it is put back as it was.
+            return entry;
+        }
+
+        if (!dirExists)
+        {
+            // Deleted by hand (folder and files): nothing is put back, nothing is placed anew.
+            problem = FolderGoneMessage;
+            WarnRootOnce("gone|" + hash, "The folder {Dir} of torrent {Hash} is gone and its files are nowhere in the library; nothing is written (delete the torrent in the plugin to remove it)", dir, hash);
+            return null;
+        }
+
+        // The folder is there but its files were deleted by hand: they are put back where they were.
+        return entry;
     }
 
     // True when the folder lies below a root that cannot be used right now (missing, or an empty mount point).
@@ -528,7 +637,7 @@ public partial class StrmEngine
         var rawTitle = !string.IsNullOrWhiteSpace(customTitle) ? customTitle : entry.Title ?? torrent.Title ?? string.Empty;
         var (cleanTitle, originalTitle, extractedYear) = TitleCleaner.CleanTitleAndExtractYear(rawTitle);
         var streamBase = _daemonManager.GetStreamBaseUrl();
-        var placed = await KeepFilesInPlaceAsync(entry, hash, videoFiles, snapshot, streamBase, tx, ct, () =>
+        var placed = await KeepFilesInPlaceAsync(entry, hash, videoFiles, snapshot, streamBase, tx, ct, allFiles: files, plan: () =>
         {
             var fileTitle = TitleCleaner.GetEnglishOrLatinTitle(cleanTitle, originalTitle);
             return isShow
@@ -588,7 +697,11 @@ public partial class StrmEngine
     /// The core of "files stay where they are": every video file of the torrent keeps its recorded .strm (its stream
     /// line is rewritten in place if it changed); a recorded file the user moved is followed; a recorded file that is
     /// gone is put back where it was; and only a file the manifest has never seen is placed by <paramref name="plan"/>.
-    /// Records the result in <paramref name="entry"/> and returns every .strm in place.
+    /// A planned path never takes over another file of the same torrent (review: a changed numbering order must not
+    /// move an episode's item to another file): such a file gets a free name next to it instead.
+    /// When TorrServer numbers the torrent's files differently than when they were placed, every .strm follows its
+    /// file by the file's path inside the torrent. Records the result in <paramref name="entry"/> and returns every .strm
+    /// in place.
     /// </summary>
     private async Task<List<string>> KeepFilesInPlaceAsync(
         ManifestEntry entry,
@@ -598,11 +711,26 @@ public partial class StrmEngine
         string streamBase,
         FileTransaction tx,
         CancellationToken ct,
-        Func<List<PlannedStrm>> plan)
+        Func<List<PlannedStrm>> plan,
+        IReadOnlyList<TorrTorrentFile>? allFiles = null)
     {
+        FollowRenumbering(entry, hash, allFiles ?? videoFiles);
+
         var placed = new List<string>();
         List<PlannedStrm>? planned = null;
         var onDisk = snapshot.FilesOf(hash);
+
+        // Every path some file of this torrent already plays (recorded or found): never a target for another file.
+        var claimed = new Dictionary<string, string>(PathComparer);
+        foreach (var (key, recorded) in entry.Files)
+        {
+            claimed.TryAdd(Canonicalize(entry.ResolveFile(recorded)) ?? recorded, key);
+        }
+
+        foreach (var strm in onDisk.Where(s => s.FileIndex != null))
+        {
+            claimed.TryAdd(Canonicalize(strm.Path) ?? strm.Path, strm.FileIndex!.Value.ToString(CultureInfo.InvariantCulture));
+        }
 
         foreach (var videoFile in videoFiles.OrderBy(f => f.Id))
         {
@@ -614,7 +742,7 @@ public partial class StrmEngine
             if (entry.Files.TryGetValue(key, out var recorded))
             {
                 var path = entry.ResolveFile(recorded);
-                if (File.Exists(path) && !IsOwnedByAnotherTorrent(path, hash))
+                if (File.Exists(path) && !IsTakenByAnotherTorrent(path, hash))
                 {
                     target = path;
                 }
@@ -627,9 +755,9 @@ public partial class StrmEngine
                         target = moved.Path;
                         _logger.LogInformation("File {FileId} of torrent {Hash} was moved to {Path}; it stays there", videoFile.Id, hash, moved.Path);
                     }
-                    else if (!File.Exists(path))
+                    else if (!File.Exists(path) && Directory.Exists(entry.Dir))
                     {
-                        // Gone: put back where it was.
+                        // Gone: put back where it was (only inside the item folder that is still there).
                         target = path;
                     }
                 }
@@ -651,14 +779,112 @@ public partial class StrmEngine
                 {
                     continue;
                 }
+
+                target = FreePathFor(target, key, claimed, hash, videoFile.Id);
             }
 
+            // A planned target is free by FreePathFor: new, a placeholder or empty leftover, the file of a torrent being
+            // replaced, or this very file. Never another file of this torrent.
             await tx.WriteTextIfChangedAsync(target, url, ct);
+
+            claimed[Canonicalize(target) ?? target] = key;
             entry.Files[key] = entry.Record(target);
+            entry.Sources[key] = videoFile.Path;
             placed.Add(target);
         }
 
         return placed;
+    }
+
+    // A planned path that no other file of the torrent plays and that holds nothing else; otherwise the next free
+    // "[fileId]" / "[hash8-fileId]" name next to it.
+    private string FreePathFor(string planned, string key, IReadOnlyDictionary<string, string> claimed, string hash, int fileId)
+    {
+        bool Free(string candidate)
+        {
+            var canonical = Canonicalize(candidate) ?? candidate;
+            if (claimed.TryGetValue(canonical, out var owner) && owner != key)
+            {
+                return false;
+            }
+
+            if (!File.Exists(candidate))
+            {
+                return true;
+            }
+
+            if (FileOwnedBy(candidate, hash))
+            {
+                // This torrent's own file: free only when it already plays this very file.
+                return TryReadStrmText(candidate)?.Contains("index=" + fileId.ToString(CultureInfo.InvariantCulture) + "&", StringComparison.Ordinal) == true;
+            }
+
+            // Another torrent's file is free only when that torrent is being replaced; a placeholder or an empty
+            // leftover is free too (see IsTakenByAnotherTorrent).
+            return !IsTakenByAnotherTorrent(candidate, hash);
+        }
+
+        if (Free(planned))
+        {
+            return planned;
+        }
+
+        foreach (var suffix in new[] { $" [{fileId}]", $" [{hash[..8]}-{fileId}]" })
+        {
+            var candidate = Path.Combine(Path.GetDirectoryName(planned)!, LayoutPlanner.InsertBeforeExtension(Path.GetFileName(planned), suffix));
+            if (Free(candidate))
+            {
+                _logger.LogWarning("'{Name}' is already another file of torrent {Hash}; file {FileId} gets '{Chosen}'", Path.GetFileName(planned), hash, fileId, Path.GetFileName(candidate));
+                return candidate;
+            }
+        }
+
+        throw new IOException($"No free name for file {fileId} of torrent {hash} next to {planned}");
+    }
+
+    // TorrServer may number a torrent's files differently than when they were placed (another version, another
+    // engine): each recorded .strm then follows its file by the file's path inside the torrent.
+    private void FollowRenumbering(ManifestEntry entry, string hash, IReadOnlyList<TorrTorrentFile> files)
+    {
+        if (entry.Sources.Count == 0 || files.Count == 0)
+        {
+            return;
+        }
+
+        var idByPath = files.GroupBy(f => f.Path, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Id.ToString(CultureInfo.InvariantCulture), StringComparer.Ordinal);
+        var pathById = files.GroupBy(f => f.Id).ToDictionary(g => g.Key.ToString(CultureInfo.InvariantCulture), g => g.First().Path, StringComparer.Ordinal);
+        var changed = new List<string>();
+        var newFiles = new Dictionary<string, string>(StringComparer.Ordinal);
+        var newSources = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, recorded) in entry.Files)
+        {
+            if (entry.Sources.TryGetValue(key, out var source) &&
+                (!pathById.TryGetValue(key, out var now) || !string.Equals(now, source, StringComparison.Ordinal)) &&
+                idByPath.TryGetValue(source, out var newKey))
+            {
+                changed.Add($"{key}→{newKey}");
+                newFiles[newKey] = recorded;
+                newSources[newKey] = source;
+            }
+            else if (!newFiles.ContainsKey(key))
+            {
+                newFiles[key] = recorded;
+                if (entry.Sources.TryGetValue(key, out var kept))
+                {
+                    newSources[key] = kept;
+                }
+            }
+        }
+
+        if (changed.Count == 0)
+        {
+            return;
+        }
+
+        entry.Files = newFiles;
+        entry.Sources = newSources;
+        _logger.LogWarning("TorrServer numbers the files of torrent {Hash} differently now ({Changes}); each .strm follows its file", hash, string.Join(", ", changed.Take(10)));
+        Notice($"torrent {hash}: TorrServer renumbered {changed.Count} file(s); the .strm files follow their files");
     }
 
     /// <summary>
@@ -679,6 +905,7 @@ public partial class StrmEngine
         IReadOnlyList<CategoryRoot> roots,
         IReadOnlyList<CategoryRoot> managedRoots,
         LibraryIndexSnapshot snapshot,
+        bool relayout,
         string addedBy,
         StrmSyncResult result,
         FileTransaction tx,
@@ -756,6 +983,13 @@ public partial class StrmEngine
             return result;
         }
 
+        if (snapshot.HasReadErrorsUnder(categoryDir))
+        {
+            // What cannot be read may hold this very torrent: placing it now could make a second copy.
+            result.ErrorMessage = $"Part of the folder of category '{chosenCat.Name}' cannot be read; nothing new is placed there until it can.";
+            return result;
+        }
+
         var streamBase = _daemonManager.GetStreamBaseUrl();
         var fileTitle = TitleCleaner.GetEnglishOrLatinTitle(cleanTitle, originalTitle);
         var warnings = new List<string>();
@@ -801,7 +1035,14 @@ public partial class StrmEngine
         {
             ct.ThrowIfCancellationRequested();
             await tx.WriteTextIfChangedAsync(file.Path, file.StreamUrl, ct);
-            entry.Files[file.FileId.ToString(CultureInfo.InvariantCulture)] = entry.Record(file.Path);
+            var key = file.FileId.ToString(CultureInfo.InvariantCulture);
+            entry.Files[key] = entry.Record(file.Path);
+            var source = videoFiles.FirstOrDefault(v => v.Id == file.FileId)?.Path;
+            if (!isStub && source != null)
+            {
+                entry.Sources[key] = source;
+            }
+
             result.CreatedStrmFiles.Add(file.Path);
         }
 
@@ -845,7 +1086,7 @@ public partial class StrmEngine
 
         // The torrent's files the new layout replaces: a stand-in, or the old place of a relayout. Never with a
         // stand-in, and never when nothing was written (that would remove the torrent's last .strm).
-        if (!isStub && result.CreatedStrmFiles.Count > 0 && previous != null)
+        if (!isStub && result.CreatedStrmFiles.Count > 0 && previous != null && (relayout || previous.Stub))
         {
             RemoveReplacedFiles(hash, previous, result.CreatedStrmFiles, snapshot, roots, tx, ct);
         }

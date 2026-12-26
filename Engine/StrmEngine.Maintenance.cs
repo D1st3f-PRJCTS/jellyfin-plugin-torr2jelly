@@ -35,6 +35,7 @@ public partial class StrmEngine
         await _lock.WaitAsync(ct);
         try
         {
+            EnsureRecovered();
             var roots = GetManagedRoots();
             var snapshot = RebuildIndex(roots);
             var rewritten = 0;
@@ -103,6 +104,8 @@ public partial class StrmEngine
         return null;
     }
 
+    private const int MaxNfoBytes = 1024 * 1024;
+
     /// <summary>
     /// Changes one .nfo of the library under the engine lock, through a transaction (atomic, taken back on failure,
     /// index and Jellyfin notified): <paramref name="transform"/> gets the current text (null when the file does not
@@ -122,20 +125,41 @@ public partial class StrmEngine
         await _lock.WaitAsync(ct);
         try
         {
+            EnsureRecovered();
             var roots = GetManagedRoots();
             var root = FindContainingRoot(roots, path);
-            if (root == null)
+            var folder = Path.GetDirectoryName(path);
+            if (root == null || string.IsNullOrEmpty(folder))
             {
                 _logger.LogWarning("Not writing {File}: it is outside the category folders and Jellyfin libraries", path);
                 return false;
             }
 
-            if (!_roots.IsAvailable(root.Dir, out _))
+            if (!_roots.IsAvailable(root.Dir, out _) || !Directory.Exists(folder))
             {
+                // Never a folder of its own: the item must be there.
                 return false;
             }
 
-            var current = File.Exists(path) ? LibraryIndex.ReadText(path, FileTransaction.MaxJournaledFileBytes) : null;
+            // Only folders of the plugin's own items: the folder (or a season folder below it) of a torrent the manifest
+            // records, or the folder of one of its .strm files.
+            var canonicalFolder = Canonicalize(folder) ?? folder;
+            var ours = _manifest.Snapshot().Values.Any(e =>
+                IsInsideOrEqual(Canonicalize(e.Dir) ?? e.Dir, canonicalFolder) ||
+                e.AllFiles().Any(f => PathEquals(Canonicalize(Path.GetDirectoryName(f)) ?? string.Empty, canonicalFolder)));
+            if (!ours)
+            {
+                _logger.LogWarning("Not writing {File}: the folder holds no item of the plugin", path);
+                return false;
+            }
+
+            if (File.Exists(path) && new FileInfo(path).Length > MaxNfoBytes)
+            {
+                _logger.LogWarning("Not writing {File}: it is larger than an .nfo should be", path);
+                return false;
+            }
+
+            var current = File.Exists(path) ? LibraryIndex.ReadText(path, MaxNfoBytes) : null;
             var next = transform(current);
             if (next == null || string.Equals(next, current, StringComparison.Ordinal))
             {

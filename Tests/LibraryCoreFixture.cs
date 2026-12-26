@@ -134,6 +134,8 @@ public sealed class LibFixture : HttpMessageHandler, IHttpClientFactory, IDispos
         if (!Directory.Exists(Media)) return map;
         foreach (var file in Directory.EnumerateFiles(Media, "*", SearchOption.AllDirectories))
         {
+            // The marker of a real category folder is the engine's, not part of the library.
+            if (Path.GetFileName(file) == RootPolicy.MarkerName) continue;
             map[Path.GetRelativePath(Media, file)] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file)));
         }
 

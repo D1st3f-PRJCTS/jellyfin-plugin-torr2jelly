@@ -33,11 +33,12 @@ internal sealed class LibraryIndexSnapshot
     private readonly HashSet<string> _videos;
 
     public LibraryIndexSnapshot(long version, DateTime builtUtc, IReadOnlyList<string> scanRoots,
-        Dictionary<string, Strm> byPath, Dictionary<string, Nfo> nfos, HashSet<string> videos)
+        Dictionary<string, Strm> byPath, Dictionary<string, Nfo> nfos, HashSet<string> videos, IReadOnlyList<string>? readErrors = null)
     {
         Version = version;
         BuiltUtc = builtUtc;
         ScanRoots = scanRoots;
+        ReadErrors = readErrors ?? Array.Empty<string>();
         _byPath = byPath;
         _nfos = nfos;
         _videos = videos;
@@ -64,6 +65,12 @@ internal sealed class LibraryIndexSnapshot
     public DateTime BuiltUtc { get; }
 
     public IReadOnlyList<string> ScanRoots { get; }
+
+    /// <summary>Folders that could not be read in full (a folder without permission, an I/O error).</summary>
+    public IReadOnlyList<string> ReadErrors { get; }
+
+    /// <summary>True when part of <paramref name="dir"/> could not be read: what the index says about it is incomplete.</summary>
+    public bool HasReadErrorsUnder(string dir) => ReadErrors.Any(e => RootPolicy.IsInsideOrEqual(dir, e) || RootPolicy.IsInsideOrEqual(e, dir));
 
     public int StrmCount => _byPath.Count;
 
@@ -134,7 +141,7 @@ internal sealed class LibraryIndexSnapshot
             }
         }
 
-        return new LibraryIndexSnapshot(version, BuiltUtc, ScanRoots, byPath, nfos, _videos);
+        return new LibraryIndexSnapshot(version, BuiltUtc, ScanRoots, byPath, nfos, _videos, ReadErrors);
     }
 }
 
@@ -145,15 +152,8 @@ internal sealed class LibraryIndex
     public static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(10);
 
     private const int MaxStrmReadChars = 4096;
+    private const int MaxDepth = 16;
     private const int MaxNfoReadChars = 16384;
-
-    private static readonly EnumerationOptions TreeEnumeration = new()
-    {
-        RecurseSubdirectories = true,
-        IgnoreInaccessible = true,
-        AttributesToSkip = 0,
-        MatchCasing = MatchCasing.CaseInsensitive
-    };
 
     private static readonly Regex PlaceholderQueryRegex =
         new(Regex.Escape(StrmEngine.PlaceholderMarker) + @"\?(?<q>[^\s#]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -212,38 +212,61 @@ internal sealed class LibraryIndex
         var nfos = new Dictionary<string, LibraryIndexSnapshot.Nfo>(RootPolicy.PathComparer);
         var videos = new HashSet<string>(RootPolicy.PathComparer);
 
+        var errors = new List<string>();
         foreach (var root in scanRoots)
         {
-            try
+            if (!Directory.Exists(root))
             {
-                if (!Directory.Exists(root))
-                {
-                    continue;
-                }
+                // A root that is not there is the root policy's question (unavailable, or simply new), not a read error.
+                continue;
+            }
 
-                foreach (var file in Directory.EnumerateFiles(root, "*", TreeEnumeration))
+            // A walk of its own instead of IgnoreInaccessible: a folder that cannot be read is remembered, so that the
+            // engine never takes "not seen" for "not there" (review: an unreadable season folder led to a duplicate).
+            var pending = new Stack<(string Dir, int Depth)>();
+            pending.Push((root, 0));
+            while (pending.Count > 0)
+            {
+                var (dir, depth) = pending.Pop();
+                try
                 {
-                    var ext = Path.GetExtension(file);
-                    if (ext.Equals(".strm", StringComparison.OrdinalIgnoreCase))
+                    foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
                     {
-                        if (!byPath.ContainsKey(file))
+                        if (entry is DirectoryInfo sub)
                         {
-                            byPath[file] = ParseStrm(file, ReadText(file, MaxStrmReadChars));
+                            // Deep enough for any library; a folder link that loops ends here.
+                            if (depth < MaxDepth)
+                            {
+                                pending.Push((sub.FullName, depth + 1));
+                            }
+
+                            continue;
+                        }
+
+                        var file = entry.FullName;
+                        var ext = Path.GetExtension(file);
+                        if (ext.Equals(".strm", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!byPath.ContainsKey(file))
+                            {
+                                byPath[file] = ParseStrm(file, ReadText(file, MaxStrmReadChars));
+                            }
+                        }
+                        else if (IsIdNfo(file))
+                        {
+                            nfos[file] = ParseNfo(file, ReadText(file, MaxNfoReadChars));
+                        }
+                        else if (EpisodeMatcher.IsVideoFile(file))
+                        {
+                            videos.Add(file);
                         }
                     }
-                    else if (IsIdNfo(file))
-                    {
-                        nfos[file] = ParseNfo(file, ReadText(file, MaxNfoReadChars));
-                    }
-                    else if (EpisodeMatcher.IsVideoFile(file))
-                    {
-                        videos.Add(file);
-                    }
                 }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Could not read the library folder {Root}", root);
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                {
+                    errors.Add(dir);
+                    _logger.LogWarning("Could not read the library folder {Dir} ({Type}); nothing new is placed next to it until it can be read", dir, ex.GetType().Name);
+                }
             }
         }
 
@@ -256,7 +279,7 @@ internal sealed class LibraryIndex
                 return _current;
             }
 
-            var snapshot = new LibraryIndexSnapshot(++_version, DateTime.UtcNow, scanRoots.ToList(), byPath, nfos, videos);
+            var snapshot = new LibraryIndexSnapshot(++_version, DateTime.UtcNow, scanRoots.ToList(), byPath, nfos, videos, errors);
             System.Threading.Volatile.Write(ref _current, snapshot);
             return snapshot;
         }

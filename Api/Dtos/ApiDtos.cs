@@ -52,6 +52,9 @@ public class PluginStatusDto
 
     /// <summary>When the library on disk was first recorded in the manifest; null before the first sync after the update.</summary>
     public DateTime? LibraryAdoptedUtc { get; set; }
+
+    /// <summary>What the library engine wants an administrator to know (renumbered torrents, interrupted updates set aside).</summary>
+    public List<string> LibraryNotices { get; set; } = new();
 }
 
 public class TestConnectionRequestDto

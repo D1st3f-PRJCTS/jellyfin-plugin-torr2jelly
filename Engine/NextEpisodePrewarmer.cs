@@ -178,6 +178,15 @@ public sealed class NextEpisodePrewarmer : IHostedService, IDisposable
             StartedUtc = Clock()
         };
 
+        // With its cache in memory TorrServer would only push the playing episode's data out for the next one.
+        if (await UsesDiskCacheAsync(ct) == false)
+        {
+            record.Result = "skipped";
+            record.Detail = "кеш TorrServer у пам'яті (UseDisk вимкнено)";
+            Add(record);
+            return;
+        }
+
         var fileKey = hash + "|" + index.ToString(CultureInfo.InvariantCulture);
         var now = Clock();
         if (_warmed.TryGetValue(fileKey, out var warmedAt) && now - warmedAt < Remember)
@@ -290,6 +299,51 @@ public sealed class NextEpisodePrewarmer : IHostedService, IDisposable
         }
 
         return (series!.Name ?? Path.GetFileName(dir), file, TorrentHash.Normalize(hash), int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture));
+    }
+
+    private static readonly TimeSpan SettingsFor = TimeSpan.FromMinutes(10);
+    private (DateTime At, bool? UseDisk) _diskCache = (DateTime.MinValue, null);
+
+    /// <summary>TorrServer's own <c>UseDisk</c> (it turns it off by itself without a cache path); null when it cannot be read.</summary>
+    internal async Task<bool?> UsesDiskCacheAsync(CancellationToken ct)
+    {
+        var now = Clock();
+        if (now - _diskCache.At < SettingsFor)
+        {
+            return _diskCache.UseDisk;
+        }
+
+        bool? useDisk = null;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            using var client = _factory.CreateClient(HttpClientName);
+            using var response = await client.PostAsync(
+                $"{_daemon.GetEffectiveUrl().TrimEnd('/')}/settings",
+                new StringContent("{\"action\":\"get\"}", System.Text.Encoding.UTF8, "application/json"),
+                timeout.Token);
+            if (response.IsSuccessStatusCode)
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
+                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("UseDisk", out var value) && value.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False)
+                {
+                    useDisk = value.GetBoolean();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug("Could not read TorrServer's settings ({Type})", ex.GetType().Name);
+        }
+
+        _diskCache = (now, useDisk);
+        return useDisk;
     }
 
     /// <summary>Reads (and drops) bytes <paramref name="from"/>..<paramref name="to"/>; returns how many and the file's length when the server said.</summary>

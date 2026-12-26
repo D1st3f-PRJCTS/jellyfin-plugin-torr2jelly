@@ -295,6 +295,11 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             {
                 pc.ConfigVersion = current;
             }
+
+            // The engine settings and the backend mode only change through the Engine API: switching the mode rewrites
+            // the .strm files, so a client replacing the whole configuration (Jellyfin's own plugin configuration
+            // endpoint included) must not flip it.
+            pc.Engine = Configuration.Engine ?? new EngineConfiguration();
         }
 
         base.UpdateConfiguration(configuration);

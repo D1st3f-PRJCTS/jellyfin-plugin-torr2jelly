@@ -467,6 +467,41 @@ public partial class StrmEngine
         return Index().ToHashIndex();
     }
 
+    /// <summary>
+    /// Every .strm file under the category roots, whatever it points at: the same roots (with their safety checks)
+    /// and the same enumeration as <see cref="BuildStrmIndex"/>. Read-only. Used by the switch between the external
+    /// TorrServer and the embedded engine, which must count and rewrite exactly the files this index sees.
+    /// </summary>
+    public List<string> ListCategoryStrmFiles()
+    {
+        var files = new List<string>();
+        var seen = new HashSet<string>(PathComparer);
+        foreach (var root in GetScanRoots(GetCategoryRoots()))
+        {
+            try
+            {
+                if (!Directory.Exists(root))
+                {
+                    continue;
+                }
+
+                foreach (var file in Directory.EnumerateFiles(root, "*.strm", StrmTreeEnumeration))
+                {
+                    if (seen.Add(file))
+                    {
+                        files.Add(file);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not enumerate .strm files in {Root}", root);
+            }
+        }
+
+        return files;
+    }
+
     /// <summary>True when a .strm of the library still plays the torrent.</summary>
     public bool IsTorrentReferenced(string hash)
     {

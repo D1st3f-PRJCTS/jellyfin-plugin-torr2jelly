@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Torr2Jelly.Api;
@@ -46,6 +48,25 @@ public sealed class EngineModeReport
     public string? Blocked { get; set; }
 }
 
+/// <summary>The switch running in the background (POST Engine/Mode answers at once; the page polls the status).</summary>
+public sealed class EngineModeSwitchStatus
+{
+    /// <summary><c>idle</c>, <c>running</c>, <c>done</c>, <c>blocked</c> or <c>failed</c>.</summary>
+    public string State { get; set; } = "idle";
+
+    public string? Target { get; set; }
+
+    public DateTime? StartedUtc { get; set; }
+
+    public DateTime? FinishedUtc { get; set; }
+
+    public EngineModeReport? Report { get; set; }
+
+    public string? Error { get; set; }
+
+    public EngineModeSwitchStatus Clone() => (EngineModeSwitchStatus)MemberwiseClone();
+}
+
 /// <summary>Outcome of a pass over the .strm files that brings them to the current base.</summary>
 public sealed class StreamBaseStatus
 {
@@ -65,15 +86,16 @@ public sealed class StreamBaseStatus
 /// <summary>
 /// Switching between the external TorrServer and the embedded engine, which only happens on an explicit action of
 /// the admin. A switch checks that the target backend answers and has the library's torrents, changes the mode, and
-/// rewrites the base URL of the .strm files (nothing in the library is deleted). The rewrite is repeated after a few
-/// minutes and on the next start until a pass finds nothing left, so an interrupted pass, or a line a sync computed
-/// with the old base just before the switch, is caught.
+/// rewrites the base URL of the plugin's .strm files (the files of the category folders, exactly the set the check
+/// counted; nothing is deleted). The rewrite is repeated after a few minutes and on the next start until a pass finds
+/// nothing left, so an interrupted pass, or a line a sync computed with the old base just before the switch, is caught.
 /// </summary>
 public sealed class EngineModeService : IHostedService, IDisposable
 {
     private static readonly TimeSpan StartupPassDelay = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan FollowUpPassDelay = TimeSpan.FromMinutes(10);
     private const int MissingSampleSize = 20;
+    private const int MaxStrmBytes = 64 * 1024;
 
     private readonly ILogger<EngineModeService> _logger;
     private readonly EnginePaths _paths;
@@ -84,6 +106,8 @@ public sealed class EngineModeService : IHostedService, IDisposable
     private readonly TorrServerDaemonManager _daemonManager;
     private readonly StreamBaseRewriter _rewriter;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly object _switchLock = new();
+    private EngineModeSwitchStatus _switch = new();
     private CancellationTokenSource? _cts;
 
     public EngineModeService(
@@ -102,7 +126,7 @@ public sealed class EngineModeService : IHostedService, IDisposable
         _strmEngine = strmEngine;
         _libraryManager = libraryManager;
         _daemonManager = daemonManager;
-        _rewriter = new StreamBaseRewriter(logger, libraryManager);
+        _rewriter = new StreamBaseRewriter(logger);
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -133,18 +157,73 @@ public sealed class EngineModeService : IHostedService, IDisposable
         };
     }
 
+    public EngineModeSwitchStatus GetSwitchStatus()
+    {
+        lock (_switchLock)
+        {
+            return _switch.Clone();
+        }
+    }
+
     /// <summary>What switching to <paramref name="target"/> would do; changes nothing.</summary>
     public async Task<EngineModeReport> PreviewAsync(string target, CancellationToken cancellationToken)
     {
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        var report = await CheckTargetAsync(config, target, cancellationToken);
+        var files = await Task.Run(() => _strmEngine.ListCategoryStrmFiles(), cancellationToken);
+        var report = await CheckTargetAsync(config, target, files, cancellationToken);
 
         var oldBases = new List<string> { report.OldStreamBase };
         oldBases.AddRange(StreamBaseHistory.Load(_paths.StreamBaseFile).Previous);
-        var dry = await Task.Run(() => _rewriter.Rewrite(_rewriter.GetRoots(config), oldBases, report.NewStreamBase, dryRun: true, cancellationToken), cancellationToken);
+        var dry = await Task.Run(() => _rewriter.Rewrite(files, oldBases, report.NewStreamBase, dryRun: true, cancellationToken), cancellationToken);
         report.StrmFiles = dry.Rewritten;
         report.StrmFailed = dry.Failed;
         return report;
+    }
+
+    /// <summary>
+    /// Starts the switch in the background; false when one is already running. Its outcome is in
+    /// <see cref="GetSwitchStatus"/>.
+    /// </summary>
+    public bool StartSwitch(string target, bool allowMissing)
+    {
+        lock (_switchLock)
+        {
+            if (_switch.State == "running")
+            {
+                return false;
+            }
+
+            _switch = new EngineModeSwitchStatus { State = "running", Target = target, StartedUtc = DateTime.UtcNow };
+        }
+
+        _ = Task.Run(async () =>
+        {
+            EngineModeSwitchStatus result;
+            try
+            {
+                var report = await SwitchAsync(target, allowMissing, CancellationToken.None);
+                result = new EngineModeSwitchStatus
+                {
+                    State = report.Switched ? "done" : "blocked",
+                    Target = target,
+                    Report = report
+                };
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Switching the Torr2Jelly backend failed");
+                result = new EngineModeSwitchStatus { State = "failed", Target = target, Error = ex.Message };
+            }
+
+            lock (_switchLock)
+            {
+                result.StartedUtc = _switch.StartedUtc;
+                result.FinishedUtc = DateTime.UtcNow;
+                _switch = result;
+            }
+        });
+
+        return true;
     }
 
     /// <summary>
@@ -156,9 +235,11 @@ public sealed class EngineModeService : IHostedService, IDisposable
         var plugin = Plugin.Instance ?? throw new InvalidOperationException("The plugin is not initialised.");
 
         await _gate.WaitAsync(cancellationToken);
+        var switched = false;
         try
         {
-            var report = await CheckTargetAsync(plugin.Configuration, target, cancellationToken);
+            var files = await Task.Run(() => _strmEngine.ListCategoryStrmFiles(), cancellationToken);
+            var report = await CheckTargetAsync(plugin.Configuration, target, files, cancellationToken);
             if (report.Blocked != null)
             {
                 return report;
@@ -176,7 +257,13 @@ public sealed class EngineModeService : IHostedService, IDisposable
                 return report;
             }
 
-            // Mode first: from here on every new .strm is written with the new base.
+            // The pass is owed before the mode changes: if anything stops the switch from here on, the next pass still
+            // knows the old base. (A pass while the mode is still the old one finds nothing: the old base is current.)
+            var history = StreamBaseHistory.Load(_paths.StreamBaseFile);
+            history.Switch(report.OldStreamBase, report.NewStreamBase, DateTime.UtcNow);
+            history.Save(_paths.StreamBaseFile);
+
+            // From here on every new .strm is written with the new base.
             await Torr2JellyApiController.SettingsLock.WaitAsync(cancellationToken);
             try
             {
@@ -195,28 +282,30 @@ public sealed class EngineModeService : IHostedService, IDisposable
                 Torr2JellyApiController.SettingsLock.Release();
             }
 
+            switched = true;
             report.Switched = true;
             _logger.LogInformation(
                 "Torr2Jelly now uses the {Mode} backend ({Url}); rewriting the .strm addresses from {Old} to {New}",
                 report.To == EngineConfiguration.ModeEmbedded ? "embedded engine" : "external TorrServer",
                 EngineEndpoints.ApiBase(plugin.Configuration), report.OldStreamBase, report.NewStreamBase);
 
-            var history = StreamBaseHistory.Load(_paths.StreamBaseFile);
-            history.Switch(report.OldStreamBase, report.NewStreamBase, DateTime.UtcNow);
-            history.Save(_paths.StreamBaseFile);
-
             var pass = await RunPassCoreAsync(cancellationToken);
             report.StrmFiles = pass?.Rewritten ?? 0;
             report.StrmFailed = pass?.Failed ?? 0;
 
-            _engine.Wake();
             await _daemonManager.CheckExternalServerAsync(cancellationToken);
-            ScheduleFollowUpPass(FollowUpPassDelay);
             return report;
         }
         finally
         {
             _gate.Release();
+            if (switched)
+            {
+                // Also when the pass or the status check above failed: the engine follows the new mode, and the
+                // follow-up pass finishes what this one could not.
+                _engine.Wake();
+                ScheduleFollowUpPass(FollowUpPassDelay);
+            }
         }
     }
 
@@ -233,13 +322,12 @@ public sealed class EngineModeService : IHostedService, IDisposable
             var history = StreamBaseHistory.Load(_paths.StreamBaseFile);
             history.Switch(oldBase, EngineEndpoints.StreamBase(config), DateTime.UtcNow);
             history.Save(_paths.StreamBaseFile);
-            var pass = await RunPassCoreAsync(cancellationToken);
-            ScheduleFollowUpPass(FollowUpPassDelay);
-            return pass;
+            return await RunPassCoreAsync(cancellationToken);
         }
         finally
         {
             _gate.Release();
+            ScheduleFollowUpPass(FollowUpPassDelay);
         }
     }
 
@@ -271,8 +359,9 @@ public sealed class EngineModeService : IHostedService, IDisposable
             .Where(b => !string.Equals(StreamBaseRewriter.NormalizeBase(b), StreamBaseRewriter.NormalizeBase(current), StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        var roots = _rewriter.GetRoots(config);
-        var report = await Task.Run(() => _rewriter.Rewrite(roots, oldBases, current, dryRun: false, cancellationToken), cancellationToken);
+        var report = await Task.Run(
+            () => _rewriter.Rewrite(_strmEngine.ListCategoryStrmFiles(), oldBases, current, dryRun: false, cancellationToken),
+            cancellationToken);
 
         history = StreamBaseHistory.Load(_paths.StreamBaseFile);
         history.Current = StreamBaseRewriter.NormalizeBase(current);
@@ -306,15 +395,31 @@ public sealed class EngineModeService : IHostedService, IDisposable
         return report;
     }
 
+    // One chain of follow-up passes at a time: a pass after the delay, and another one later while the history says a
+    // pass is still owed.
+    private int _followUpActive;
+
     private void ScheduleFollowUpPass(TimeSpan delay)
+    {
+        if (Interlocked.CompareExchange(ref _followUpActive, 1, 0) != 0)
+        {
+            return;
+        }
+
+        RunFollowUpChain(delay);
+    }
+
+    private void RunFollowUpChain(TimeSpan delay)
     {
         var token = _cts?.Token ?? CancellationToken.None;
         _ = Task.Run(async () =>
         {
+            var again = false;
             try
             {
                 await Task.Delay(delay, token);
                 await RunPendingPassAsync(token);
+                again = StreamBaseHistory.Load(_paths.StreamBaseFile).Pending;
             }
             catch (OperationCanceledException)
             {
@@ -323,11 +428,23 @@ public sealed class EngineModeService : IHostedService, IDisposable
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "The follow-up pass over the .strm addresses failed");
+                again = !token.IsCancellationRequested;
+            }
+            finally
+            {
+                if (again)
+                {
+                    RunFollowUpChain(FollowUpPassDelay);
+                }
+                else
+                {
+                    Interlocked.Exchange(ref _followUpActive, 0);
+                }
             }
         }, CancellationToken.None);
     }
 
-    private async Task<EngineModeReport> CheckTargetAsync(PluginConfiguration config, string target, CancellationToken cancellationToken)
+    private async Task<EngineModeReport> CheckTargetAsync(PluginConfiguration config, string target, IReadOnlyList<string> files, CancellationToken cancellationToken)
     {
         var to = string.Equals(target?.Trim(), EngineConfiguration.ModeEmbedded, StringComparison.OrdinalIgnoreCase)
             ? EngineConfiguration.ModeEmbedded
@@ -359,12 +476,41 @@ public sealed class EngineModeService : IHostedService, IDisposable
             return report;
         }
 
-        var library = await Task.Run(() => _strmEngine.BuildStrmIndex(), cancellationToken);
-        var missing = library.Keys.Where(h => !targetHashes.Contains(h)).OrderBy(h => h, StringComparer.Ordinal).ToList();
+        // The torrents of exactly the files the switch rewrites.
+        var library = await Task.Run(() => LibraryHashes(files), cancellationToken);
+        var missing = library.Where(h => !targetHashes.Contains(h)).OrderBy(h => h, StringComparer.Ordinal).ToList();
         report.LibraryTorrents = library.Count;
         report.MissingInTarget = missing.Count;
         report.MissingSample = missing.Take(MissingSampleSize).ToList();
         return report;
+    }
+
+    /// <summary>The torrent hashes the given .strm files point at.</summary>
+    internal static HashSet<string> LibraryHashes(IEnumerable<string> files)
+    {
+        var hashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in files)
+        {
+            try
+            {
+                var info = new FileInfo(file);
+                if (!info.Exists || info.Length > MaxStrmBytes)
+                {
+                    continue;
+                }
+
+                if (TorrentHash.TryExtractFromStrm(File.ReadAllText(file, Encoding.UTF8), out var hash))
+                {
+                    hashes.Add(hash);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // unreadable right now: neither counted nor rewritten in this pass
+            }
+        }
+
+        return hashes;
     }
 
     public void Dispose()

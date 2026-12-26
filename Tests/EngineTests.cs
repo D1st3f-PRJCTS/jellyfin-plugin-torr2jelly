@@ -28,7 +28,6 @@ public static class EngineTests
         RewriterContent(check);
         RewriterFiles(check);
         RewriterTree(check);
-        Roots(check);
         History(check);
         WireGuard(check);
         ConfigBuilder(check);
@@ -98,7 +97,7 @@ public static class EngineTests
         var dir = Temp();
         try
         {
-            var rw = new StreamBaseRewriter(NullLogger.Instance, DispatchProxy.Create<ILibraryManager, Proxy>());
+            var rw = new StreamBaseRewriter(NullLogger.Instance);
             var bom = new byte[] { 0xEF, 0xBB, 0xBF };
             var withBom = Path.Combine(dir, "bom.strm");
             File.WriteAllBytes(withBom, bom.Concat(Encoding.UTF8.GetBytes(Url(Old) + "\n")).ToArray());
@@ -130,7 +129,7 @@ public static class EngineTests
         var root = Temp();
         try
         {
-            var rw = new StreamBaseRewriter(NullLogger.Instance, DispatchProxy.Create<ILibraryManager, Proxy>());
+            var rw = new StreamBaseRewriter(NullLogger.Instance);
             var a = Path.Combine(root, "Movies", "A"); var b = Path.Combine(root, "Movies", "B"); var c = Path.Combine(root, "Shows", "S");
             Directory.CreateDirectory(a); Directory.CreateDirectory(b); Directory.CreateDirectory(c);
             File.WriteAllText(Path.Combine(a, "a.strm"), Url(Old));
@@ -140,7 +139,8 @@ public static class EngineTests
             File.WriteAllText(Path.Combine(c, ".hidden.strm"), Url(Old));
             File.WriteAllText(Path.Combine(c, "x.strm.t2j-tmp"), Url(Old));
             File.WriteAllText(Path.Combine(c, "note.txt"), Url(Old));
-            var roots = new[] { root };
+            // The rewriter works on the list it is given (StrmEngine.ListCategoryStrmFiles in the plugin).
+            var roots = new[] { Path.Combine(a, "a.strm"), Path.Combine(b, "b.STRM"), Path.Combine(b, "foreign.strm"), Path.Combine(c, "done.strm") };
 
             var dry = rw.Rewrite(roots, new[] { Old }, New, dryRun: true, CancellationToken.None);
             check(dry.Scanned == 4 && dry.Rewritten == 2 && dry.Failed == 0, $"rewrite: a dry run counts the files (scanned {dry.Scanned}, rewritten {dry.Rewritten})");
@@ -148,7 +148,7 @@ public static class EngineTests
             var real = rw.Rewrite(roots, new[] { Old }, New, dryRun: false, CancellationToken.None);
             check(real.Scanned == 4 && real.Rewritten == 2 && real.Failed == 0 && real.ChangedDirectories.Count == 2, "rewrite: counters and changed directories");
             check(File.ReadAllText(Path.Combine(a, "a.strm")) == Url(New) && File.ReadAllText(Path.Combine(b, "b.STRM")) == New + "/t2j-placeholder?x=1", "rewrite: files are on the new base");
-            check(File.ReadAllText(Path.Combine(c, ".hidden.strm")) == Url(Old) && File.ReadAllText(Path.Combine(c, "x.strm.t2j-tmp")) == Url(Old) && File.ReadAllText(Path.Combine(c, "note.txt")) == Url(Old), "rewrite: hidden files, .t2j-tmp leftovers and other extensions are ignored");
+            check(File.ReadAllText(Path.Combine(c, ".hidden.strm")) == Url(Old) && File.ReadAllText(Path.Combine(c, "x.strm.t2j-tmp")) == Url(Old) && File.ReadAllText(Path.Combine(c, "note.txt")) == Url(Old), "rewrite: files outside the given list are never touched");
             var second = rw.Rewrite(roots, new[] { Old }, New, false, CancellationToken.None);
             check(second.Rewritten == 0 && second.Failed == 0 && second.ChangedDirectories.Count == 0, "rewrite: a second pass finds nothing to do");
             check(rw.Rewrite(roots, Array.Empty<string>(), New, false, CancellationToken.None).Scanned == 0, "rewrite: without old bases nothing is scanned");
@@ -160,24 +160,6 @@ public static class EngineTests
         finally { Rm(root); }
     }
 
-    private static void Roots(Action<bool, string> check)
-    {
-        var root = Temp();
-        try
-        {
-            var a = Path.Combine(root, "a"); var inner = Path.Combine(a, "inner"); var b = Path.Combine(root, "b");
-            Directory.CreateDirectory(inner); Directory.CreateDirectory(b);
-            var r = StreamBaseRewriter.ReduceRoots(new[] { inner, a, b + Path.DirectorySeparatorChar, a, Path.Combine(root, "missing") });
-            check(r.Count == 2 && r.Contains(a) && r.Contains(b), "reduceRoots: nested, duplicate and missing folders are dropped, a trailing slash is trimmed");
-            check(StreamBaseRewriter.ReduceRoots(new[] { Path.Combine(a, "..", "b") }).Count == 0, "reduceRoots: a path with '..' is dropped");
-            check(StreamBaseRewriter.ReduceRoots(new[] { "relative/dir", "", "  " }).Count == 0, "reduceRoots: relative and blank paths are dropped");
-            check(StreamBaseRewriter.ReduceRoots(new[] { Path.GetPathRoot(root)! }).Count == 0, "reduceRoots: a file system root is dropped");
-            check(StreamBaseRewriter.ReduceRoots(new[] { Path.Combine(root, "ab"), a }).Count == 1 || !Directory.Exists(Path.Combine(root, "ab")), "reduceRoots: a sibling with a common name prefix is not 'inside'");
-            Directory.CreateDirectory(Path.Combine(root, "ab"));
-            check(StreamBaseRewriter.ReduceRoots(new[] { Path.Combine(root, "ab"), a }).Count == 2, "reduceRoots: 'ab' is not inside 'a'");
-        }
-        finally { Rm(root); }
-    }
 
     // ---------------------------------------------------------------------------------------- StreamBaseHistory
 

@@ -8,7 +8,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
 using Jellyfin.Plugin.Torr2Jelly.Engine;
-using MediaBrowser.Controller.Library;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Daemon.Embedded;
@@ -98,21 +97,11 @@ public class StreamBaseRewriter
     private const int MaxStrmBytes = 64 * 1024;
     private static readonly byte[] Utf8Bom = { 0xEF, 0xBB, 0xBF };
 
-    private static readonly EnumerationOptions StrmEnumeration = new()
-    {
-        RecurseSubdirectories = true,
-        IgnoreInaccessible = true,
-        MatchCasing = MatchCasing.CaseInsensitive,
-        AttributesToSkip = FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint
-    };
-
     private readonly ILogger _logger;
-    private readonly ILibraryManager _libraryManager;
 
-    public StreamBaseRewriter(ILogger logger, ILibraryManager libraryManager)
+    public StreamBaseRewriter(ILogger logger)
     {
         _logger = logger;
-        _libraryManager = libraryManager;
     }
 
     public static string NormalizeBase(string? value) => (value ?? string.Empty).Trim().TrimEnd('/');
@@ -185,98 +174,11 @@ public class StreamBaseRewriter
         return null;
     }
 
-    /// <summary>Folders searched for .strm files: every Jellyfin library location, the media root and the category folders.</summary>
-    public IReadOnlyList<string> GetRoots(PluginConfiguration config)
-    {
-        var candidates = new List<string>();
-        try
-        {
-            foreach (var folder in _libraryManager.GetVirtualFolders() ?? new List<MediaBrowser.Model.Entities.VirtualFolderInfo>())
-            {
-                candidates.AddRange(folder?.Locations ?? Array.Empty<string>());
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Could not read the Jellyfin library locations");
-        }
-
-        var mediaRoot = config.MediaRootPath;
-        if (!string.IsNullOrWhiteSpace(mediaRoot))
-        {
-            candidates.Add(mediaRoot);
-        }
-
-        foreach (var category in config.Categories ?? new List<CategoryMapping>())
-        {
-            var folder = category?.Folder?.Trim();
-            if (string.IsNullOrEmpty(folder))
-            {
-                continue;
-            }
-
-            if (Path.IsPathRooted(folder))
-            {
-                candidates.Add(folder);
-            }
-            else if (!string.IsNullOrWhiteSpace(mediaRoot))
-            {
-                candidates.Add(Path.Combine(mediaRoot, folder));
-            }
-        }
-
-        return ReduceRoots(candidates);
-    }
-
-    /// <summary>Existing, absolute folders without '..', each listed once and none inside another.</summary>
-    internal static List<string> ReduceRoots(IEnumerable<string> candidates)
-    {
-        var full = new List<string>();
-        foreach (var candidate in candidates)
-        {
-            if (string.IsNullOrWhiteSpace(candidate) || !Path.IsPathRooted(candidate) ||
-                candidate.Split('/', '\\').Any(s => s == ".."))
-            {
-                continue;
-            }
-
-            string path;
-            try
-            {
-                path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
-            }
-            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-            {
-                continue;
-            }
-
-            // A file system root would mean scanning the whole machine.
-            if (Path.GetPathRoot(path) is { } root && string.Equals(Path.TrimEndingDirectorySeparator(root), path, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (Directory.Exists(path))
-            {
-                full.Add(path);
-            }
-        }
-
-        var ordered = full.Distinct(StringComparer.Ordinal).OrderBy(p => p.Length).ToList();
-        var result = new List<string>();
-        foreach (var path in ordered)
-        {
-            if (!result.Any(r => EngineManager.IsInside(path, r)))
-            {
-                result.Add(path);
-            }
-        }
-
-        return result;
-    }
-
-    /// <summary>One pass over all roots.</summary>
-    public StreamBaseRewriteReport Rewrite(IReadOnlyList<string> roots, IReadOnlyCollection<string> oldBases, string newBase, bool dryRun, CancellationToken cancellationToken)
+    /// <summary>
+    /// One pass over <paramref name="files"/>: the plugin's own .strm files, as <c>StrmEngine.ListCategoryStrmFiles</c>
+    /// lists them (the same set the switch counts missing torrents from). Nothing outside that list is ever looked at.
+    /// </summary>
+    public StreamBaseRewriteReport Rewrite(IEnumerable<string> files, IReadOnlyCollection<string> oldBases, string newBase, bool dryRun, CancellationToken cancellationToken)
     {
         var scanned = 0;
         var rewritten = 0;
@@ -288,33 +190,19 @@ public class StreamBaseRewriter
             return new StreamBaseRewriteReport(0, 0, 0, changedDirs);
         }
 
-        foreach (var root in roots)
+        foreach (var file in files)
         {
-            IEnumerable<string> files;
-            try
+            cancellationToken.ThrowIfCancellationRequested();
+            scanned++;
+            switch (RewriteFile(file, oldBases, newBase, dryRun))
             {
-                files = Directory.EnumerateFiles(root, "*.strm", StrmEnumeration);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                _logger.LogWarning(ex, "Could not list the .strm files in {Root}", root);
-                continue;
-            }
-
-            foreach (var file in files)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                scanned++;
-                switch (RewriteFile(file, oldBases, newBase, dryRun))
-                {
-                    case true:
-                        rewritten++;
-                        changedDirs.Add(Path.GetDirectoryName(file) ?? root);
-                        break;
-                    case null:
-                        failed++;
-                        break;
-                }
+                case true:
+                    rewritten++;
+                    changedDirs.Add(Path.GetDirectoryName(file) ?? file);
+                    break;
+                case null:
+                    failed++;
+                    break;
             }
         }
 

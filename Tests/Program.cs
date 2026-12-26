@@ -517,6 +517,7 @@ await ParserCorpusTests.RunAsync(Check);
 await LibraryReviewTests.RunAsync(Check);
 await SeriesMergeTests.RunAsync(Check);
 await SeasonMapTests.RunAsync(Check);
+await EngineTests.RunAsync(Check);
 Console.WriteLine($"{passed} checks passed.");
 
 public class Proxy : DispatchProxy

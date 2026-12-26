@@ -173,14 +173,14 @@ public sealed class EngineModeService : IHostedService, IDisposable
     public async Task<EngineModeReport> PreviewAsync(string target, CancellationToken cancellationToken)
     {
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        var files = await Task.Run(() => _strmEngine.ListCategoryStrmFiles(), cancellationToken);
+        var (files, failedRoots) = await ListStrmFilesAsync(cancellationToken);
         var report = await CheckTargetAsync(config, target, files, cancellationToken);
 
         var oldBases = new List<string> { report.OldStreamBase };
         oldBases.AddRange(StreamBaseHistory.Load(_paths.StreamBaseFile).Previous);
         var dry = await Task.Run(() => _rewriter.Rewrite(files, oldBases, report.NewStreamBase, dryRun: true, cancellationToken), cancellationToken);
         report.StrmFiles = dry.Rewritten;
-        report.StrmFailed = dry.Failed;
+        report.StrmFailed = dry.Failed + failedRoots;
         return report;
     }
 
@@ -242,7 +242,7 @@ public sealed class EngineModeService : IHostedService, IDisposable
         var switched = false;
         try
         {
-            var files = await Task.Run(() => _strmEngine.ListCategoryStrmFiles(), cancellationToken);
+            var (files, _) = await ListStrmFilesAsync(cancellationToken);
             var report = await CheckTargetAsync(plugin.Configuration, target, files, cancellationToken);
             if (report.Blocked != null)
             {
@@ -363,9 +363,15 @@ public sealed class EngineModeService : IHostedService, IDisposable
             .Where(b => !string.Equals(StreamBaseRewriter.NormalizeBase(b), StreamBaseRewriter.NormalizeBase(current), StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        var report = await Task.Run(
-            () => _rewriter.Rewrite(_strmEngine.ListCategoryStrmFiles(), oldBases, current, dryRun: false, cancellationToken),
-            cancellationToken);
+        var (files, failedRoots) = await ListStrmFilesAsync(cancellationToken);
+        var report = await Task.Run(() => _rewriter.Rewrite(files, oldBases, current, dryRun: false, cancellationToken), cancellationToken);
+
+        // A root that could not be walked to the end leaves files unvisited: the pass counts as failed, so the old base
+        // stays owed and the next pass tries again.
+        if (failedRoots > 0)
+        {
+            report = report with { Failed = report.Failed + failedRoots };
+        }
 
         history = StreamBaseHistory.Load(_paths.StreamBaseFile);
         history.Current = StreamBaseRewriter.NormalizeBase(current);
@@ -496,6 +502,13 @@ public sealed class EngineModeService : IHostedService, IDisposable
         report.MissingSample = missing.Take(MissingSampleSize).ToList();
         return report;
     }
+
+    private async Task<(List<string> Files, int FailedRoots)> ListStrmFilesAsync(CancellationToken cancellationToken) =>
+        await Task.Run(() =>
+        {
+            var files = _strmEngine.ListCategoryStrmFiles(out var failedRoots);
+            return (files, failedRoots);
+        }, cancellationToken);
 
     /// <summary>The torrent hashes the given .strm files point at.</summary>
     internal static HashSet<string> LibraryHashes(IEnumerable<string> files)

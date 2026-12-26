@@ -472,8 +472,13 @@ public partial class StrmEngine
     /// and the same enumeration as <see cref="BuildStrmIndex"/>. Read-only. Used by the switch between the external
     /// TorrServer and the embedded engine, which must count and rewrite exactly the files this index sees.
     /// </summary>
-    public List<string> ListCategoryStrmFiles()
+    public List<string> ListCategoryStrmFiles() => ListCategoryStrmFiles(out _);
+
+    /// <inheritdoc cref="ListCategoryStrmFiles()"/>
+    /// <param name="failedRoots">Roots whose enumeration failed part-way: their remaining files are not in the list.</param>
+    public List<string> ListCategoryStrmFiles(out int failedRoots)
     {
+        failedRoots = 0;
         var files = new List<string>();
         var seen = new HashSet<string>(PathComparer);
         foreach (var root in GetScanRoots(GetCategoryRoots()))
@@ -495,6 +500,7 @@ public partial class StrmEngine
             }
             catch (Exception ex)
             {
+                failedRoots++;
                 _logger.LogWarning(ex, "Could not enumerate .strm files in {Root}", root);
             }
         }

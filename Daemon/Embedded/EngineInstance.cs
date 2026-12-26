@@ -152,8 +152,9 @@ internal sealed class EngineInstance : IDisposable
     }
 
     /// <summary>
-    /// Whether the pid still names the process this instance was made for (and not a later one that got the pid):
-    /// its start time is unchanged, or, where that cannot be read, its name is still the engine's.
+    /// Whether the pid still names the process this instance was made for (and not a later one that got the pid).
+    /// A child of this plugin: as long as it has not exited. A picked-up engine: its start time is unchanged, or,
+    /// where that cannot be read, its name is still the engine's.
     /// </summary>
     public bool IsSameProcess()
     {
@@ -163,6 +164,12 @@ internal sealed class EngineInstance : IDisposable
             if (_process.HasExited)
             {
                 return false;
+            }
+
+            // A child this plugin started: .NET tracks its exit itself, and a clock jump must not block the signal.
+            if (!Adopted)
+            {
+                return true;
             }
 
             if (_startTime is { } started)

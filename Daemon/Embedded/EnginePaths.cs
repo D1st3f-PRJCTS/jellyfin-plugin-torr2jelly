@@ -101,6 +101,37 @@ public sealed class EnginePaths
     }
 
     /// <summary>
+    /// Windows: why a data folder of the admin's choosing (outside the engine root, which the plugin protects) may be
+    /// opened by other accounts; null when it is private, when it lies inside the root, or elsewhere than Windows. The
+    /// data folder holds the engine database with the trackers' passkeys.
+    /// </summary>
+    public string? DataFolderWarning(EngineConfiguration engine)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(engine.DataDirectory))
+        {
+            return null;
+        }
+
+        var dir = DataDirectory(engine);
+        try
+        {
+            if (!Directory.Exists(dir) || EngineManager.IsInside(dir, Root))
+            {
+                return null;
+            }
+
+            var problem = WindowsPrivateFolder.Check(new DirectoryInfo(dir).GetAccessControl(), WindowsPrivateFolder.AllowedSids());
+            return problem == null
+                ? null
+                : $"The engine data folder '{dir}' {problem}. It holds the trackers' passkeys: restrict it to Jellyfin's account, SYSTEM and Administrators.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The API token, created on first use (32 random bytes, hex). An existing token file is never replaced: a running
     /// engine read it at its start, and a new token would lock the plugin out of it. One that cannot be read is an
     /// error for the admin to look at.

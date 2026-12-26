@@ -80,10 +80,16 @@ public class EngineController : ControllerBase
             CacheDirectoryEffective = _paths.CacheDirectory(engine),
             StreamBase = _modes.GetStreamBaseStatus(),
             ModeSwitch = _modes.GetSwitchStatus(),
-            Warning = engine.IsEmbedded && Plugin.Instance?.Configuration.RouteStreamsThroughJellyfin == false
-                ? EngineModeService.RoutingRequired
-                : null
+            Warning = JoinWarnings(
+                engine.IsEmbedded && Plugin.Instance?.Configuration.RouteStreamsThroughJellyfin == false ? EngineModeService.RoutingRequired : null,
+                _paths.DataFolderWarning(engine))
         };
+    }
+
+    private static string? JoinWarnings(params string?[] warnings)
+    {
+        var present = warnings.Where(w => !string.IsNullOrWhiteSpace(w)).ToArray();
+        return present.Length == 0 ? null : string.Join(" ", present);
     }
 
     internal static EngineSettingsDto ToDto(EngineConfiguration e) => new()

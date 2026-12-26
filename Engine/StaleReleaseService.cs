@@ -708,7 +708,7 @@ public sealed class StaleReleaseService
                 continue;
             }
 
-            var outcome = await ReplaceAsync(entry, target, results, notFree, config, ct);
+            var outcome = await ReplaceAsync(entry, target, targets, results, notFree, config, ct);
             lock (_stateLock)
             {
                 Settle(entry, target, outcome, report);
@@ -879,7 +879,9 @@ public sealed class StaleReleaseService
 
     private const string GrabLimitReason = "вичерпано ліміт завантажень .torrent за прогін; продовжимо наступного разу";
 
-    private async Task<Outcome> ReplaceAsync(StaleEntryDto entry, Target target, List<TorrentSearchResult> results, IReadOnlyList<TorrentSearchResult> notFree, PluginConfiguration config, CancellationToken ct)
+    private async Task<Outcome> ReplaceAsync(
+        StaleEntryDto entry, Target target, IReadOnlyDictionary<string, Target> targets, List<TorrentSearchResult> results, IReadOnlyList<TorrentSearchResult> notFree,
+        PluginConfiguration config, CancellationToken ct)
     {
         var outcome = new Outcome();
         var held = await HeldAsync(ct);
@@ -983,7 +985,7 @@ public sealed class StaleReleaseService
         {
             ct.ThrowIfCancellationRequested();
             var done = target.IsSeries
-                ? await TrySeriesAsync(target, candidate, held, outcome, ct)
+                ? await TrySeriesAsync(target, targets, candidate, held, outcome, ct)
                 : await TryMovieAsync(target, candidate, held, config, outcome, ct);
             if (done || outcome.Stop || outcome.Reason == GrabLimitReason)
             {
@@ -1213,7 +1215,7 @@ public sealed class StaleReleaseService
         }, ct, StrmEngine.AddedByStaleReplace);
     }
 
-    private async Task<bool> TrySeriesAsync(Target target, Candidate candidate, Func<string, bool> held, Outcome outcome, CancellationToken ct)
+    private async Task<bool> TrySeriesAsync(Target target, IReadOnlyDictionary<string, Target> targets, Candidate candidate, Func<string, bool> held, Outcome outcome, CancellationToken ct)
     {
         var release = candidate.Release;
         var recorder = outcome.Recorder;
@@ -1269,9 +1271,11 @@ public sealed class StaleReleaseService
             return false;
         }
 
-        // What the series has before, for the episodes the new torrent brings that it did not have (they must not
-        // arrive marked watched).
-        var before = _engine.ListSeriesEpisodes(target.Dir).Where(f => f.Hash != null)
+        // What the series has before, in every folder it lies in (a series added torrent by torrent can be several), for
+        // the episodes the new torrent brings that it did not have anywhere: they must not arrive marked watched.
+        var folders = targets.Values.Where(t => t.IsSeries && (string.Equals(t.Dir, target.Dir, StringComparison.Ordinal) || SameSeries(t.Library, target.Library)))
+            .Select(t => t.Dir).Append(target.Dir).Distinct(StringComparer.Ordinal).Where(Directory.Exists).ToList();
+        var before = folders.SelectMany(dir => _engine.ListSeriesEpisodes(dir)).Where(f => f.Hash != null)
             .SelectMany(f => Enumerable.Range(f.Episode, Math.Max(1, f.LastEpisode - f.Episode + 1)).Select(e => (f.Season, e)))
             .ToHashSet();
 
@@ -1315,7 +1319,10 @@ public sealed class StaleReleaseService
             return false;
         }
 
-        var fresh = all.Where(e => !before.Contains(e)).ToHashSet();
+        // Only the seasons the old torrent played: an episode of another season the pack brings along is left as
+        // Jellyfin finds it (as the switch to Ukrainian audio does).
+        var oldSeasons = target.Episodes.Select(e => e.Season).ToHashSet();
+        var fresh = all.Where(e => oldSeasons.Contains(e.Season) && !before.Contains(e)).ToHashSet();
         if (fresh.Count > 0)
         {
             _guard?.MarkFresh(_engine.ListSeriesEpisodes(target.Dir)
@@ -1667,6 +1674,9 @@ public sealed class StaleReleaseService
         seasonMap != null && episode.Season > 0 && seasonMap.TryGetValue(episode.Season, out var mapped) ? (mapped, episode.Episode) : episode;
 
     private static string Tag((int Season, int Episode) e) => $"S{e.Season:D2}E{e.Episode:D2}";
+
+    private static bool SameSeries(LibraryInfo a, LibraryInfo b) =>
+        (a.ItemId != null && a.ItemId == b.ItemId) || (a.Tmdb != null && a.Tmdb == b.Tmdb) || (a.Tvdb != null && a.Tvdb == b.Tvdb) || (a.Imdb != null && a.Imdb == b.Imdb);
 
     // A release name as a search query: letters and digits only, at most 100 characters.
     internal static string NameQuery(string name)

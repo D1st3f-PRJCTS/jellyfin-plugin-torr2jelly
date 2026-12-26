@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -414,9 +415,11 @@ func TestNATPMPForwardTCPRefusedKeepsUDPPort(t *testing.T) {
 }
 
 func TestNATPMPResultCodeAndGarbage(t *testing.T) {
-	mode := "refuse"
+	// The responder runs on the gateway's goroutine: the mode is shared with the test.
+	var mode atomic.Value
+	mode.Store("refuse")
 	p := pmpEnv(t, func(op byte, req []byte) []byte {
-		switch mode {
+		switch mode.Load().(string) {
 		case "refuse":
 			if op == 0 {
 				r := make([]byte, 12)
@@ -445,12 +448,12 @@ func TestNATPMPResultCodeAndGarbage(t *testing.T) {
 		t.Errorf("forward: %v", err)
 	}
 	for _, m := range []string{"version", "short"} {
-		mode = m
+		mode.Store(m)
 		if _, _, err := p.Map(ctx, "udp", 0, 1, time.Minute); err == nil {
 			t.Errorf("%s: accepted", m)
 		}
 	}
-	mode = "zeroport"
+	mode.Store("zeroport")
 	if _, _, err := p.Map(ctx, "udp", 0, 1, time.Minute); err == nil || !strings.Contains(err.Error(), "no port") {
 		t.Errorf("zero port: %v", err)
 	}

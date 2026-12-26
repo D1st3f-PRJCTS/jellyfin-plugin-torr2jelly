@@ -50,6 +50,9 @@ public sealed class RequestViewDto
     public DateTime? LastCheckedUtc { get; set; }
     public DateTime? NextCheckUtc { get; set; }
 
+    /// <summary>When the title was first seen in the library with a stream.</summary>
+    public DateTime? ReadyUtc { get; set; }
+
     /// <summary>The Jellyfin item, once it exists (placeholder or real).</summary>
     public Guid? ItemId { get; set; }
 }

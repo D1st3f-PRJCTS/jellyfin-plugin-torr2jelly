@@ -18,7 +18,7 @@ public sealed class RunRecordDto
     public DateTime StartedUtc { get; set; }
     public DateTime? FinishedUtc { get; set; }
 
-    /// <summary>running | ok | failed | cancelled | skipped.</summary>
+    /// <summary>running | ok | warning (finished, part failed) | failed | cancelled | skipped.</summary>
     public string Outcome { get; set; } = "running";
 
     /// <summary>What the run did, by stable key (checked, searched, added, synced, failed, waiting, ...).</summary>
@@ -206,6 +206,9 @@ public sealed class RunScope : IDisposable
     }
 
     public void Succeed(RunSummary summary) => Complete("ok", summary.Counts, summary.Text, null);
+
+    /// <summary>The job finished, but part of it failed (some torrents could not be synced).</summary>
+    public void Warn(RunSummary summary) => Complete("warning", summary.Counts, summary.Text, null);
 
     public void Skip(string? summary) => Complete("skipped", null, summary, null);
 

@@ -110,7 +110,14 @@ public class TorrSyncScheduledTask : IScheduledTask
         {
             // Orphans are never purged by the scheduled run: that is left to the explicit Library/Scan.
             var report = await _strmEngine.FullSyncFromServerAsync(_torrClient, cancellationToken, progress);
-            run?.Succeed(RunSummaries.Sync(report));
+            if (report.Failed > 0)
+            {
+                run?.Warn(RunSummaries.Sync(report));
+            }
+            else
+            {
+                run?.Succeed(RunSummaries.Sync(report));
+            }
 
             _logger.LogInformation(
                 "Torr2Jelly scheduled sync completed: {Synced} synced, {Failed} failed, {NotReady} waiting for metadata.",

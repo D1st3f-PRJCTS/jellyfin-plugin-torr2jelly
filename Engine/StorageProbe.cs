@@ -15,6 +15,9 @@ public sealed class StorageProbe
     private static readonly TimeSpan MeasureEvery = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan WalkBudget = TimeSpan.FromSeconds(5);
 
+    // A dead network mount can block statvfs indefinitely: a path that does not answer in time is left out.
+    private static readonly TimeSpan DriveTimeout = TimeSpan.FromSeconds(2);
+
     private readonly ILogger<StorageProbe> _logger;
     private readonly object _lock = new();
     private string? _measuredPath;
@@ -37,17 +40,34 @@ public sealed class StorageProbe
         var list = new List<(StorageInfoDto Info, string Device)>();
         foreach (var (use, path) in paths)
         {
-            if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+            if (string.IsNullOrWhiteSpace(path))
             {
                 continue;
             }
 
             try
             {
-                var drive = new DriveInfo(path);
-                var total = drive.TotalSize;
-                var free = drive.AvailableFreeSpace;
-                var device = DeviceOf(mounts, Path.GetFullPath(path)) ?? "size:" + total.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                var probe = Task.Run(() =>
+                {
+                    if (!Directory.Exists(path))
+                    {
+                        return null;
+                    }
+
+                    var info = new DriveInfo(path);
+                    return new { info.TotalSize, info.AvailableFreeSpace, Root = info.RootDirectory.FullName };
+                });
+                if (!probe.Wait(DriveTimeout) || probe.Result == null)
+                {
+                    continue;
+                }
+
+                var total = probe.Result.TotalSize;
+                var free = probe.Result.AvailableFreeSpace;
+
+                // Linux: the device of the mount (bind mounts of one disk are one entry). Windows: the drive root.
+                var device = DeviceOf(mounts, Path.GetFullPath(path))
+                    ?? (OperatingSystem.IsWindows() ? "root:" + probe.Result.Root.ToUpperInvariant() : "size:" + total.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 var same = list.FirstOrDefault(e => e.Device == device);
                 if (same.Info != null)
                 {
@@ -60,6 +80,10 @@ public sealed class StorageProbe
                 }
 
                 list.Add((new StorageInfoDto { Uses = new List<string> { use }, Path = path, TotalBytes = total, FreeBytes = free }, device));
+            }
+            catch (AggregateException ex)
+            {
+                _logger.LogDebug(ex.InnerException ?? ex, "Free space of {Path} could not be read", path);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
@@ -88,7 +112,7 @@ public sealed class StorageProbe
                 var fields = line.Split(' ');
                 if (fields.Length > 4 && fields[2].Contains(':', StringComparison.Ordinal))
                 {
-                    mounts.Add((fields[4].Replace("\\040", " ", StringComparison.Ordinal), fields[2]));
+                    mounts.Add((Unescape(fields[4]), fields[2]));
                 }
             }
         }
@@ -99,6 +123,13 @@ public sealed class StorageProbe
 
         return mounts;
     }
+
+    // mountinfo writes space, tab, newline and backslash in mount points as octal escapes (\040, \011, \012, \134).
+    internal static string Unescape(string field) => field
+        .Replace("\\040", " ", StringComparison.Ordinal)
+        .Replace("\\011", "\t", StringComparison.Ordinal)
+        .Replace("\\012", "\n", StringComparison.Ordinal)
+        .Replace("\\134", "\\", StringComparison.Ordinal);
 
     private static string? DeviceOf(List<(string MountPoint, string Device)> mounts, string path)
     {

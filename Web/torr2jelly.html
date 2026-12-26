@@ -1669,7 +1669,7 @@
             warnSyncOff: 'The scheduled library sync is off.',
             warnSeriesPlaceholders: 'Series placeholders are only searched for when someone requested them (Settings, New episodes).',
             noRuns: 'No runs recorded yet.', kinds: { sync: 'Library sync', episodes: 'New episodes', movies: 'Placeholder movies', request: 'Request' },
-            outcomes: { running: 'running', ok: 'done', failed: 'failed', cancelled: 'cancelled', skipped: 'skipped' },
+            outcomes: { running: 'running', ok: 'done', warning: 'done with errors', failed: 'failed', cancelled: 'cancelled', skipped: 'skipped' },
             triggers: { schedule: 'scheduled', manual: 'by hand' },
             counts: { checked: 'checked', searched: 'searched', added: 'added', synced: 'synced', failed: 'failed', waiting: 'waiting', removed: 'removed' },
             colJob: 'Job', colStarted: 'Started', colTook: 'Took', colResult: 'Result',
@@ -1716,7 +1716,7 @@
             warnSyncOff: 'Планова синхронізація медіатеки вимкнена.',
             warnSeriesPlaceholders: 'Для серіалів-заглушок роздачі шукаються, лише якщо їх запитали (Налаштування → Нові серії).',
             noRuns: 'Прогонів ще не було.', kinds: { sync: 'Синхронізація', episodes: 'Нові серії', movies: 'Фільми-заглушки', request: 'Запит' },
-            outcomes: { running: 'триває', ok: 'готово', failed: 'помилка', cancelled: 'скасовано', skipped: 'пропущено' },
+            outcomes: { running: 'триває', ok: 'готово', warning: 'з помилками', failed: 'помилка', cancelled: 'скасовано', skipped: 'пропущено' },
             triggers: { schedule: 'за розкладом', manual: 'вручну' },
             counts: { checked: 'перевірено', searched: 'шукали', added: 'додано', synced: 'синхронізовано', failed: 'помилок', waiting: 'чекають', removed: 'прибрано' },
             colJob: 'Завдання', colStarted: 'Початок', colTook: 'Тривало', colResult: 'Результат',
@@ -1903,13 +1903,14 @@
                 var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Episodes/Check'), { method: 'POST', headers: getAuthHeaders() });
                 if (!res.ok && res.status !== 409) { showToast(text.failed + (await readHttpError(res))); button.disabled = false; if (note) note.textContent = ''; return; }
             } catch (e) { showToast(text.failed + e.message); button.disabled = false; if (note) note.textContent = ''; return; }
-            // Followed while the Status tab is on screen (every 4 s, at most 10 minutes).
+            // Followed while the Status tab is on screen (every 4 s, at most 10 minutes); switching tabs stops it.
             var polls = 0;
-            var timer = setInterval(async function () {
-                if (window.t2jState.currentTab !== 'status' || document.hidden) return;
+            t2jClearStatusTimers();
+            window.t2jState.epCheckTimer = setInterval(async function () {
+                if (document.hidden) return;
                 var data = await t2jEpisodesLoad(page);
                 if (++polls > 150 || (data && !data.running)) {
-                    clearInterval(timer);
+                    t2jClearStatusTimers();
                     t2jStatusLoad(page);
                 }
             }, 4000);
@@ -1927,6 +1928,15 @@
     }
 
     // ---- Status tab ---------------------------------------------------------------------------------------------
+
+    // The "check now" followers of the Status tab: stopped when the user leaves the tab (the button state is
+    // read again from the server when the tab is shown next).
+    function t2jClearStatusTimers() {
+        ['epCheckTimer', 'ukrCheckTimer'].forEach(function (k) {
+            if (window.t2jState[k]) { clearInterval(window.t2jState[k]); window.t2jState[k] = null; }
+        });
+    }
+    window.t2jClearStatusTimers = t2jClearStatusTimers;
 
     function t2jStatusMsg(page, text) {
         var box = page.querySelector('#t2jStatusMsg');
@@ -2037,7 +2047,7 @@
                         var countText = Object.keys(counts).filter(function (k) { return counts[k] > 0; })
                             .map(function (k) { return ((t.counts && t.counts[k]) || k) + ' ' + counts[k]; }).join(' · ');
                         var outcome = (t.outcomes && t.outcomes[r.Outcome]) || r.Outcome;
-                        var bad = r.Outcome === 'failed';
+                        var bad = r.Outcome === 'failed' || r.Outcome === 'warning';
                         return '<tr><td data-label="' + escapeHtml(t.colJob) + '">' + escapeHtml((t.kinds && t.kinds[r.Kind]) || r.Kind)
                             + '<div class="fieldDescription">' + escapeHtml((t.triggers && t.triggers[r.Trigger]) || r.Trigger || '') + '</div></td>'
                             + '<td data-label="' + escapeHtml(t.colStarted) + '" style="white-space:nowrap;">' + t2jEpDate(r.StartedUtc) + '</td>'
@@ -2119,10 +2129,15 @@
                 if (!res.ok && res.status !== 409) throw new Error(await readHttpError(res));
             } catch (e) { showToast(t2jEpText().failed + e.message); ukrBtn.disabled = false; if (note) note.textContent = ''; return; }
             var polls = 0;
-            var timer = setInterval(async function () {
-                if (window.t2jState.currentTab !== 'status' || document.hidden) return;
+            if (window.t2jState.ukrCheckTimer) clearInterval(window.t2jState.ukrCheckTimer);
+            window.t2jState.ukrCheckTimer = setInterval(async function () {
+                if (document.hidden) return;
                 var data = await t2jUkrLoad(page);
-                if (++polls > 150 || !data || !data.running) { clearInterval(timer); if (note) note.textContent = ''; }
+                if (++polls > 150 || !data || !data.running) {
+                    clearInterval(window.t2jState.ukrCheckTimer);
+                    window.t2jState.ukrCheckTimer = null;
+                    if (note) note.textContent = '';
+                }
             }, 4000);
         });
         var tgBtn = page.querySelector('#t2jTelegramTestBtn');
@@ -4701,6 +4716,7 @@
         var page = getPage();
         if (!page) return;
 
+        if (tab !== 'status') t2jClearStatusTimers();
         window.t2jState.currentTab = tab;
 
         var btns = page.querySelectorAll('.t2j-nav-btn');

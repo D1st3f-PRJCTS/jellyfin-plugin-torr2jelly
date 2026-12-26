@@ -491,9 +491,10 @@ public sealed class RequestService
         if (inLibrary == LibraryIdSnapshot.AsStream)
         {
             view.State = "ready";
+            view.ReadyUtc = r.ReadyUtc;
             if (r.ReadyUtc == null)
             {
-                _store.Update(r.Id, x => x.ReadyUtc ??= Clock());
+                view.ReadyUtc = _store.Update(r.Id, x => x.ReadyUtc ??= Clock())?.ReadyUtc ?? Clock();
             }
 
             return view;

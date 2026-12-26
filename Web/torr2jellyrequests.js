@@ -453,7 +453,7 @@ window._t2jCreateRequests = function (host) {
         // Only the requests that still matter: open ones, and those that became ready in the last two weeks.
         var cutoff = Date.now() - 14 * 86400000;
         var shown = (list || []).filter(function (r) {
-            return r.State !== 'ready' || !r.DecidedUtc || new Date(r.DecidedUtc).getTime() > cutoff;
+            return r.State !== 'ready' || !r.ReadyUtc || new Date(r.ReadyUtc).getTime() > cutoff;
         });
         if (!shown.length) { removeHome(); return; }
         if (!homeSection || !document.body.contains(homeSection)) {

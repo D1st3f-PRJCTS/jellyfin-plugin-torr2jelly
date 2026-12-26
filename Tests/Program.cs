@@ -501,6 +501,7 @@ using (var f = new Fixture())
 }
 await SeriesTests.RunAsync(Check);
 await GuardAndMovieTests.RunAsync(Check);
+await HotfixTests.RunAsync(Check);
 Console.WriteLine($"{passed} checks passed.");
 
 public class Proxy : DispatchProxy
@@ -528,7 +529,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
     public Task<TorrTorrent?>? SlowManualAdd;
     public TaskCompletionSource? ManualAddStarted, ReleaseManualAdd;
     public string ActualCategory = "Movies";
-    public int Uploads, Removals;
+    public int Uploads, Removals, Gets;
     public TorrentMetadata Metadata;
     public StrmEngine Engine;
     public ImdbRatings Ratings;
@@ -619,7 +620,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
                 }
                 return Json(Present ? new[] { ActualTorrent() } : Array.Empty<TorrTorrent>());
             }
-            if (action == "get") return Json(ActualTorrent());
+            if (action == "get") { Gets++; return Json(ActualTorrent()); }
             if (action == "rem") { Removals++; if (RemoveFails) return new(HttpStatusCode.ServiceUnavailable); Present = false; return Json(new { }); }
             if (action == "add")
             {

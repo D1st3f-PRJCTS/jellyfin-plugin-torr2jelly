@@ -359,8 +359,8 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
     public NewEpisodesService Service;
     public string SeriesDir;
     public List<string> Searches = new();
-    public int Uploads, Downloads, TmdbCalls;
-    public bool ServerHidesFiles, TmdbDown;
+    public int Uploads, Downloads, TmdbCalls, Gets;
+    public bool ServerHidesFiles, TmdbDown, ServerDown;
 
     // TorrServer: hash -> (title, files)
     public Dictionary<string, (string Title, List<TorrTorrentFile> Files)> Server = new(StringComparer.OrdinalIgnoreCase);
@@ -547,6 +547,7 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
 
         if (uri.Host == "torrserver.test")
         {
+            if (ServerDown) return new(HttpStatusCode.ServiceUnavailable);
             if (uri.AbsolutePath == "/torrent/upload")
             {
                 Uploads++;
@@ -561,6 +562,7 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
             var action = doc.RootElement.GetProperty("action").GetString();
             var hash = doc.RootElement.TryGetProperty("hash", out var h) ? h.GetString() ?? "" : "";
             if (action == "list") return Json(Server.Keys.Select(Torrent).ToArray());
+            if (action == "get") Gets++;
             if (action == "get") return Server.ContainsKey(hash) ? Json(Torrent(hash)) : new(HttpStatusCode.NotFound);
             if (action == "rem") { Server.Remove(hash); return Json(new { }); }
             return Json(new { });

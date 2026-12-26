@@ -153,7 +153,17 @@ public sealed class NextEpisodePrewarmer : IHostedService, IDisposable
 
     internal async Task PrewarmNextAsync(Episode episode, string? mediaSourceId, PluginConfiguration config, CancellationToken ct)
     {
-        var next = FindNext(episode, mediaSourceId);
+        (string SeriesName, StrmEngine.SeriesEpisodeFile File, string Hash, int Index)? next;
+        try
+        {
+            next = FindNext(episode, mediaSourceId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not find the episode after {Path}", episode.Path);
+            return;
+        }
+
         if (next == null)
         {
             return;

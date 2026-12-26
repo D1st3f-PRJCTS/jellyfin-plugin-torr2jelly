@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MediaBrowser.Common.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -18,12 +19,33 @@ public sealed class WatchRequest
     public int? Year { get; set; }
     public string? PosterUrl { get; set; }
 
+    /// <summary>The user the request belongs to now (the creator, or who took it over when the creator withdrew).</summary>
     public Guid UserId { get; set; }
+
     public string UserName { get; set; } = string.Empty;
     public DateTime CreatedUtc { get; set; }
 
+    /// <summary>Who created the request; it counts toward this user's quota whatever happens to it later.</summary>
+    public Guid CreatedBy { get; set; }
+
     /// <summary>Other users who asked for the same title while this request was open.</summary>
     public List<Guid> AlsoRequestedBy { get; set; } = new();
+
+    /// <summary>Names of the users who joined, by id (so a request taken over still shows whose it is).</summary>
+    public Dictionary<Guid, string> UserNames { get; set; } = new();
+
+    /// <summary>
+    /// When the request was withdrawn or removed. Such a request is gone for everybody, but it still counts toward its
+    /// creator's quota until the quota window has passed: withdrawing and asking again must not get round the limit.
+    /// </summary>
+    public DateTime? WithdrawnUtc { get; set; }
+
+    [JsonIgnore]
+    public bool IsWithdrawn => WithdrawnUtc != null;
+
+    /// <summary>The user whose quota the request counts toward.</summary>
+    [JsonIgnore]
+    public Guid Creator => CreatedBy != Guid.Empty ? CreatedBy : UserId;
 
     /// <summary>pending | approved | rejected.</summary>
     public string Status { get; set; } = RequestStatus.Pending;
@@ -54,6 +76,17 @@ public static class RequestStatus
     public const string Rejected = "rejected";
 }
 
+/// <summary>What <see cref="RequestStore.TryAdd"/> did.</summary>
+public enum RequestAddOutcome
+{
+    Added,
+
+    /// <summary>An open request for the same title already exists (returned instead).</summary>
+    Exists,
+
+    QuotaExceeded
+}
+
 /// <summary>
 /// The requests, in a small JSON file in the plugin data folder (<c>torr2jelly-requests.json</c>). Thread-safe; every
 /// read returns copies, every change is written at once (atomically).
@@ -62,6 +95,9 @@ public sealed class RequestStore
 {
     private const int MaxRequests = 2000;
     private static readonly TimeSpan KeepClosed = TimeSpan.FromDays(180);
+
+    // Longer than the longest quota window (RequestsPerUserDays is at most 365).
+    private static readonly TimeSpan KeepWithdrawn = TimeSpan.FromDays(366);
 
     private readonly ILogger<RequestStore> _logger;
     private readonly string _path;
@@ -76,19 +112,21 @@ public sealed class RequestStore
 
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
+    /// <summary>Every request that was not withdrawn (copies).</summary>
     public List<WatchRequest> All()
     {
         lock (_lock)
         {
-            return Load().Select(Copy).ToList();
+            return Load().Where(r => !r.IsWithdrawn).Select(Copy).ToList();
         }
     }
 
+    /// <summary>The request, unless it is unknown or withdrawn.</summary>
     public WatchRequest? Get(Guid id)
     {
         lock (_lock)
         {
-            var found = Load().FirstOrDefault(r => r.Id == id);
+            var found = Load().FirstOrDefault(r => r.Id == id && !r.IsWithdrawn);
             return found == null ? null : Copy(found);
         }
     }
@@ -98,10 +136,13 @@ public sealed class RequestStore
     {
         lock (_lock)
         {
-            var found = Load().FirstOrDefault(r => r.Kind == kind && r.TmdbId == tmdbId && r.Status != RequestStatus.Rejected);
+            var found = FindOpenCore(kind, tmdbId);
             return found == null ? null : Copy(found);
         }
     }
+
+    private WatchRequest? FindOpenCore(string kind, int tmdbId) =>
+        Load().FirstOrDefault(r => r.Kind == kind && r.TmdbId == tmdbId && r.Status != RequestStatus.Rejected && !r.IsWithdrawn);
 
     /// <summary>Whether an approved request asks for this series: its placeholder is then searched for like a series.</summary>
     public bool IsRequestedSeries(int? tmdbId)
@@ -113,28 +154,85 @@ public sealed class RequestStore
 
         lock (_lock)
         {
-            return Load().Any(r => r.Kind == "series" && r.TmdbId == tmdbId && r.Status == RequestStatus.Approved);
+            return Load().Any(r => r.Kind == "series" && r.TmdbId == tmdbId && r.Status == RequestStatus.Approved && !r.IsWithdrawn);
         }
     }
 
-    /// <summary>Requests <paramref name="userId"/> created since <paramref name="since"/> (for the quota).</summary>
+    /// <summary>
+    /// Requests <paramref name="userId"/> created since <paramref name="since"/> (for the quota): withdrawn, rejected
+    /// and taken-over ones included.
+    /// </summary>
     public int CountCreatedSince(Guid userId, DateTime since)
     {
         lock (_lock)
         {
-            return Load().Count(r => r.UserId == userId && r.CreatedUtc >= since);
+            return CountCore(userId, since);
         }
     }
+
+    private int CountCore(Guid userId, DateTime since) => Load().Count(r => r.Creator == userId && r.CreatedUtc >= since);
 
     public WatchRequest Add(WatchRequest request)
     {
         lock (_lock)
         {
-            var items = Load();
-            items.Add(Copy(request));
-            Prune(items);
-            Save();
+            AddCore(request);
             return Copy(request);
+        }
+    }
+
+    /// <summary>
+    /// Adds the request unless an open request for the same title exists (that one is returned) or its creator has
+    /// <paramref name="limit"/> requests since <paramref name="since"/> already (0 = no limit). Checked and added under
+    /// one lock, so requests sent at the same moment cannot pass the quota together.
+    /// </summary>
+    public (RequestAddOutcome Outcome, WatchRequest? Request) TryAdd(WatchRequest request, int limit, DateTime since)
+    {
+        lock (_lock)
+        {
+            var open = FindOpenCore(request.Kind, request.TmdbId);
+            if (open != null)
+            {
+                return (RequestAddOutcome.Exists, Copy(open));
+            }
+
+            if (limit > 0 && CountCore(request.Creator, since) >= limit)
+            {
+                return (RequestAddOutcome.QuotaExceeded, null);
+            }
+
+            AddCore(request);
+            return (RequestAddOutcome.Added, Copy(request));
+        }
+    }
+
+    private void AddCore(WatchRequest request)
+    {
+        if (request.CreatedBy == Guid.Empty)
+        {
+            request.CreatedBy = request.UserId;
+        }
+
+        var items = Load();
+        items.Add(Copy(request));
+        Prune(items);
+        Save();
+    }
+
+    /// <summary>Marks the request withdrawn (see <see cref="WatchRequest.WithdrawnUtc"/>); false when there is no such open one.</summary>
+    public bool MarkWithdrawn(Guid id)
+    {
+        lock (_lock)
+        {
+            var found = Load().FirstOrDefault(r => r.Id == id && !r.IsWithdrawn);
+            if (found == null)
+            {
+                return false;
+            }
+
+            found.WithdrawnUtc = Clock();
+            Save();
+            return true;
         }
     }
 
@@ -143,7 +241,7 @@ public sealed class RequestStore
     {
         lock (_lock)
         {
-            var found = Load().FirstOrDefault(r => r.Id == id);
+            var found = Load().FirstOrDefault(r => r.Id == id && !r.IsWithdrawn);
             if (found == null)
             {
                 return null;
@@ -155,6 +253,7 @@ public sealed class RequestStore
         }
     }
 
+    /// <summary>Deletes the record outright (maintenance and tests); users and administrators withdraw with <see cref="MarkWithdrawn"/>.</summary>
     public bool Remove(Guid id)
     {
         lock (_lock)
@@ -173,8 +272,10 @@ public sealed class RequestStore
     private void Prune(List<WatchRequest> items)
     {
         var cutoff = Clock() - KeepClosed;
-        items.RemoveAll(r => (r.Status == RequestStatus.Rejected && (r.DecidedUtc ?? r.CreatedUtc) < cutoff) ||
-                             (r.ReadyUtc != null && r.ReadyUtc < cutoff));
+        var withdrawnCutoff = Clock() - KeepWithdrawn;
+        items.RemoveAll(r => (r.IsWithdrawn && r.CreatedUtc < withdrawnCutoff) ||
+                             (!r.IsWithdrawn && r.Status == RequestStatus.Rejected && (r.DecidedUtc ?? r.CreatedUtc) < cutoff) ||
+                             (!r.IsWithdrawn && r.ReadyUtc != null && r.ReadyUtc < cutoff));
         if (items.Count > MaxRequests)
         {
             items.RemoveRange(0, items.Count - MaxRequests);

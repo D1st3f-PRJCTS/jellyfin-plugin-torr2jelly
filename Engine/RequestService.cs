@@ -32,6 +32,9 @@ public sealed class RequestService
     private static readonly TimeSpan SnapshotTtl = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan SeriesScanWait = TimeSpan.FromMinutes(3);
 
+    // How long starting a fulfilment may take (TMDb lookups, writing the placeholder), whatever the HTTP request does.
+    private static readonly TimeSpan StartBudget = TimeSpan.FromMinutes(2);
+
     private readonly RequestStore _store;
     private readonly StrmEngine _engine;
     private readonly TmdbClient _tmdb;
@@ -143,27 +146,15 @@ public sealed class RequestService
         var open = _store.FindOpen(normalized, tmdbId);
         if (open != null)
         {
-            if (open.UserId != user.Id && !open.AlsoRequestedBy.Contains(user.Id))
-            {
-                open = _store.Update(open.Id, r => r.AlsoRequestedBy.Add(user.Id)) ?? open;
-            }
-
-            // An administrator asking again for a pending title approves it.
-            if (user.IsAdmin && open.Status == RequestStatus.Pending)
-            {
-                return new RequestCreateResult(null, await ApproveAsync(open.Id, user, ct));
-            }
-
-            return new RequestCreateResult(null, View(open, user));
+            return new RequestCreateResult(null, await JoinAsync(open, user, ct));
         }
 
-        if (!user.IsAdmin && config.RequestsPerUserLimit > 0)
+        // Checked here before TMDb is asked, and again atomically when the request is stored (TryAdd).
+        var limit = user.IsAdmin ? 0 : Math.Max(0, config.RequestsPerUserLimit);
+        var since = Clock() - TimeSpan.FromDays(Math.Max(1, config.RequestsPerUserDays));
+        if (limit > 0 && _store.CountCreatedSince(user.Id, since) >= limit)
         {
-            var since = Clock() - TimeSpan.FromDays(Math.Max(1, config.RequestsPerUserDays));
-            if (_store.CountCreatedSince(user.Id, since) >= config.RequestsPerUserLimit)
-            {
-                return new RequestCreateResult("quota_exceeded", null);
-            }
+            return new RequestCreateResult("quota_exceeded", null);
         }
 
         // Names, years and posters come from TMDb, never from the client (the poster only after a strict check).
@@ -199,18 +190,34 @@ public sealed class RequestService
             return new RequestCreateResult(TmdbClient.CodeFailed, null);
         }
 
-        var request = _store.Add(new WatchRequest
+        var (outcome, stored) = _store.TryAdd(
+            new WatchRequest
+            {
+                Kind = normalized,
+                TmdbId = tmdbId,
+                Title = Truncate(title, 200)!,
+                OriginalTitle = Truncate(original, 200),
+                Year = year,
+                PosterUrl = poster,
+                UserId = user.Id,
+                CreatedBy = user.Id,
+                UserName = Truncate(user.Name, 100) ?? string.Empty,
+                CreatedUtc = Clock()
+            },
+            limit,
+            since);
+        if (outcome == RequestAddOutcome.QuotaExceeded)
         {
-            Kind = normalized,
-            TmdbId = tmdbId,
-            Title = Truncate(title, 200)!,
-            OriginalTitle = Truncate(original, 200),
-            Year = year,
-            PosterUrl = poster,
-            UserId = user.Id,
-            UserName = Truncate(user.Name, 100) ?? string.Empty,
-            CreatedUtc = Clock()
-        });
+            return new RequestCreateResult("quota_exceeded", null);
+        }
+
+        if (outcome == RequestAddOutcome.Exists)
+        {
+            // Somebody asked for the same title at the same moment.
+            return new RequestCreateResult(null, await JoinAsync(stored!, user, ct));
+        }
+
+        var request = stored!;
         _logger.LogInformation("Request from {User}: {Kind} {Title} ({Year})", request.UserName, request.Kind, request.Title, request.Year);
 
         if (user.IsAdmin || config.RequestsAutoApprove)
@@ -222,9 +229,30 @@ public sealed class RequestService
         return new RequestCreateResult(null, View(request, user));
     }
 
+    // Adds the user to an open request (no quota is used); an administrator asking for a pending title approves it.
+    private async Task<RequestViewDto?> JoinAsync(WatchRequest open, RequestUser user, CancellationToken ct)
+    {
+        if (open.UserId != user.Id && !open.AlsoRequestedBy.Contains(user.Id))
+        {
+            open = _store.Update(open.Id, r =>
+            {
+                r.AlsoRequestedBy.Add(user.Id);
+                r.UserNames[user.Id] = Truncate(user.Name, 100) ?? string.Empty;
+            }) ?? open;
+        }
+
+        if (user.IsAdmin && open.Status == RequestStatus.Pending)
+        {
+            return await ApproveAsync(open.Id, user, ct);
+        }
+
+        return View(open, user);
+    }
+
     /// <summary>
     /// Approves a request and starts its fulfilment; on an approved request it retries the fulfilment (after a
-    /// failure). Null when there is no such request.
+    /// failure). Null when there is no such request. Once the approval is stored the fulfilment no longer depends on
+    /// <paramref name="ct"/> (the HTTP request may end first); a start that cannot finish leaves "start_failed".
     /// </summary>
     public async Task<RequestViewDto?> ApproveAsync(Guid id, RequestUser admin, CancellationToken ct)
     {
@@ -246,6 +274,7 @@ public sealed class RequestService
         }
 
         using var run = _journal?.Begin("request", "manual");
+        using var budget = new CancellationTokenSource(StartBudget);
         try
         {
             if (request.Kind == "movie")
@@ -254,7 +283,7 @@ public sealed class RequestService
             }
             else
             {
-                await StartSeriesAsync(request, ct);
+                await StartSeriesAsync(request, budget.Token);
             }
 
             var after = _store.Get(id) ?? request;
@@ -262,7 +291,7 @@ public sealed class RequestService
             Invalidate();
             return View(after, admin);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        catch (Exception ex)
         {
             _logger.LogWarning("Fulfilling the request for '{Title}' failed ({Type})", request.Title, ex.GetType().Name);
             var code = ex is TmdbException tmdb ? tmdb.Code : ex is DiscoveryException discovery ? discovery.Code : "start_failed";
@@ -312,17 +341,20 @@ public sealed class RequestService
 
         if (owner && request.AlsoRequestedBy.Count > 0 && !user.IsAdmin)
         {
-            // The first user who joined becomes the owner; the name is no longer known, so it is cleared.
+            // The first user who joined takes it over. The request keeps counting toward its creator's quota.
             _store.Update(id, r =>
             {
-                r.UserId = r.AlsoRequestedBy[0];
+                var next = r.AlsoRequestedBy[0];
+                r.UserId = next;
                 r.AlsoRequestedBy.RemoveAt(0);
-                r.UserName = string.Empty;
+                r.UserName = r.UserNames.TryGetValue(next, out var name) ? name : string.Empty;
+                r.UserNames.Remove(next);
             });
             return null;
         }
 
-        _store.Remove(id);
+        // Not deleted: a withdrawn request still counts toward the quota until its window has passed.
+        _store.MarkWithdrawn(id);
         return null;
     }
 
@@ -575,8 +607,8 @@ public sealed class RequestService
         var category = _engine.GetDefaultCategoryName("show");
         if (string.IsNullOrEmpty(category))
         {
-            _store.Update(request.Id, r => r.Problem = PlaceholderResult.ReasonCategoryUnavailable);
-            return;
+            // Thrown so that the run is recorded as failed and the failure is announced like any other.
+            throw new DiscoveryException(PlaceholderResult.ReasonCategoryUnavailable);
         }
 
         var series = await _tmdb.GetSeriesStateAsync(request.TmdbId, ct);
@@ -601,8 +633,7 @@ public sealed class RequestService
         var result = await _engine.CreateSeriesPlaceholderAsync(category, folderTitle, series.FirstAirYear, ids.ImdbId, ids.TvdbId, request.TmdbId, ct);
         if (result.Status == PlaceholderResult.StatusError)
         {
-            _store.Update(request.Id, r => r.Problem = result.Reason ?? PlaceholderResult.ReasonWriteFailed);
-            return;
+            throw new DiscoveryException(result.Reason ?? PlaceholderResult.ReasonWriteFailed);
         }
 
         var folder = result.Folder;

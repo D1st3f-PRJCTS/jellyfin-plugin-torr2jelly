@@ -1676,7 +1676,7 @@
             loadFailed: 'Could not load: ', candidates: 'Why ({n} candidates)', rejected: 'rejected', picked: 'taken', acceptable: 'acceptable',
             noRequests: 'No requests.', approve: 'Approve', retry: 'Start again', reject: 'Reject', remove: 'Remove',
             rejectPrompt: 'Why is it rejected? (the user sees this; optional)', removeConfirm: 'Remove this request? The library is not touched.',
-            requestedBy: 'requested by', alsoBy: '+{n} more', approvedBy: 'approved by', rejectedBy: 'rejected by',
+            requestedBy: 'requested by', requestedByUnknown: 'requested', alsoBy: '+{n} more', approvedBy: 'approved by', rejectedBy: 'rejected by',
             rqStates: { pending: 'Waiting for approval', rejected: 'Rejected', searching: 'Looking for a release', ready: 'Ready', not_found: 'No release yet', error: 'Problem' },
             nextCheck: 'next check', open: 'Open', savedWatch: 'Saved.', kindMovie: 'Movie', kindSeries: 'Series',
             tgTitle: 'Telegram notifications', tgDesc: 'New episodes, filled placeholders, requests and failures go to a Telegram chat through your bot.',
@@ -1723,7 +1723,7 @@
             loadFailed: 'Не вдалося завантажити: ', candidates: 'Чому ({n} кандидатів)', rejected: 'відхилено', picked: 'взято', acceptable: 'підходить',
             noRequests: 'Запитів немає.', approve: 'Схвалити', retry: 'Почати знову', reject: 'Відхилити', remove: 'Прибрати',
             rejectPrompt: 'Чому відхилено? (побачить користувач; необов\'язково)', removeConfirm: 'Прибрати цей запит? Медіатека не зміниться.',
-            requestedBy: 'запит від', alsoBy: '+{n} ще', approvedBy: 'схвалив', rejectedBy: 'відхилив',
+            requestedBy: 'запит від', requestedByUnknown: 'запит', alsoBy: '+{n} ще', approvedBy: 'схвалив', rejectedBy: 'відхилив',
             rqStates: { pending: 'Чекає схвалення', rejected: 'Відхилено', searching: 'Шукаю роздачу', ready: 'Готово', not_found: 'Немає роздачі', error: 'Проблема' },
             nextCheck: 'наступна перевірка', open: 'Відкрити', savedWatch: 'Збережено.', kindMovie: 'Фільм', kindSeries: 'Серіал',
             tgTitle: 'Сповіщення в Telegram', tgDesc: 'Нові серії, заповнені заглушки, запити й збої надходять у чат Telegram через вашого бота.',
@@ -2192,7 +2192,7 @@
                 ? '<div class="listItemImage t2j-rq-poster" style="background-image:url(\'' + escapeHtml(r.PosterUrl) + '\')" aria-hidden="true"></div>'
                 : mi(r.Kind === 'series' ? 'tv' : 'movie', 'listItemIcon');
             var heading = (r.Title || '') + (r.Year ? ' (' + r.Year + ')' : '');
-            var who = [t.requestedBy + ' ' + (r.UserName || '?') + (r.Requesters > 1 ? ' ' + fmt(t.alsoBy, { n: r.Requesters - 1 }) : ''), t2jEpDate(r.CreatedUtc)];
+            var who = [(r.UserName ? t.requestedBy + ' ' + r.UserName : t.requestedByUnknown) + (r.Requesters > 1 ? ' ' + fmt(t.alsoBy, { n: r.Requesters - 1 }) : ''), t2jEpDate(r.CreatedUtc)];
             if (r.DecidedBy && r.Status === 'approved') who.push(t.approvedBy + ' ' + r.DecidedBy);
             if (r.DecidedBy && r.Status === 'rejected') who.push(t.rejectedBy + ' ' + r.DecidedBy);
             var detail = [];

@@ -418,11 +418,12 @@ public static class StaleSignals
 
     /// <summary>
     /// Whether the tracker said for certain that it no longer tracks the torrent: "not registered" or "frozen" twice in a
-    /// row, the second answer at least <see cref="ConfirmAfter"/> after the first (a tracker hiccup does not last that long).
+    /// row, the latest answer at least <see cref="ConfirmAfter"/> after the first (a tracker hiccup does not last that long;
+    /// two answers minutes apart and then silence confirm nothing, however much time has passed since).
     /// </summary>
     public static bool TrackerConfirmed(StaleEntryDto entry, DateTime now) =>
         entry.TrackerVerdict is Unregistered or Frozen && entry.TrackerFails >= ConfirmingFails &&
-        entry.TrackerFirstFailUtc is { } first && now - first >= ConfirmAfter;
+        entry.TrackerFirstFailUtc is { } first && entry.TrackerAtUtc is { } latest && latest - first >= ConfirmAfter;
 
     public static Verdict Evaluate(StaleEntryDto entry, DateTime now)
     {

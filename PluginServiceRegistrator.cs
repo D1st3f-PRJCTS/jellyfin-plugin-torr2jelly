@@ -69,6 +69,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<TorrentSearchService>();
         serviceCollection.AddSingleton<RunJournal>();
         serviceCollection.AddSingleton<StorageProbe>();
+        serviceCollection.AddSingleton<ItemVisibility>();
         serviceCollection.AddSingleton<RequestStore>();
         serviceCollection.AddSingleton<RequestService>();
 

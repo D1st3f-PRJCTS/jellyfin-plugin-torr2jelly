@@ -30,8 +30,11 @@ public sealed class ItemStatusController : ControllerBase
         "missing", "duplicate", "error", "no_id", "placeholder"
     };
 
-    // Fields of the automatic checks' state that only administrators see (release links, candidate lists).
-    private static readonly string[] AdminOnlyFields = { "Candidates", "RejectionCounts", "Key" };
+    // The only fields of the automatic checks' state a regular user gets (no release names, links or candidates).
+    private static readonly HashSet<string> UserFields = new(StringComparer.Ordinal)
+    {
+        "State", "Missing", "Message", "LastAdded", "LastCheckedUtc", "NextCheckUtc", "WaitingSinceUtc", "MissingSinceUtc", "Name", "TmdbId"
+    };
 
     private readonly ILibraryManager _library;
     private readonly StrmEngine _engine;
@@ -39,6 +42,7 @@ public sealed class ItemStatusController : ControllerBase
     private readonly PlaceholderMoviesService _movies;
     private readonly RequestService _requests;
     private readonly RequestStore _requestStore;
+    private readonly ItemVisibility _visibility;
     private readonly ILogger<ItemStatusController> _logger;
 
     public ItemStatusController(
@@ -48,8 +52,10 @@ public sealed class ItemStatusController : ControllerBase
         PlaceholderMoviesService movies,
         RequestService requests,
         RequestStore requestStore,
+        ItemVisibility visibility,
         ILogger<ItemStatusController> logger)
     {
+        _visibility = visibility;
         _library = library;
         _engine = engine;
         _episodes = episodes;
@@ -95,6 +101,14 @@ public sealed class ItemStatusController : ControllerBase
         }
 
         var isAdmin = User.IsInRole(ApiPolicies.AdministratorRole);
+        var user = RequestsController.CurrentUser(User);
+
+        // An item the caller may not see does not exist for them.
+        if (!isAdmin && (user == null || !_visibility.CanSee(user.Id, item)))
+        {
+            return NotFound(new { error = "Item not found.", code = "not_found" });
+        }
+
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         var tmdb = int.TryParse(item.GetProviderId(MediaBrowser.Model.Entities.MetadataProvider.Tmdb), out var parsed) && parsed > 0 ? parsed : (int?)null;
         var result = new JsonObject
@@ -102,7 +116,8 @@ public sealed class ItemStatusController : ControllerBase
             ["ItemId"] = itemId,
             ["Name"] = item.Name,
             ["IsAdmin"] = isAdmin,
-            ["Running"] = EpisodesController.IsRunning
+            ["Running"] = EpisodesController.IsRunning,
+            ["RequestsEnabled"] = config.RequestsEnabled
         };
 
         object? watch;
@@ -159,7 +174,6 @@ public sealed class ItemStatusController : ControllerBase
         result["TmdbId"] = tmdb;
         result["Watch"] = watch == null ? null : Sanitize(JsonSerializer.SerializeToNode(watch, watch.GetType()), isAdmin);
 
-        var user = RequestsController.CurrentUser(User);
         if (user != null && tmdb != null)
         {
             var request = _requests.FindForTitle(kind, tmdb.Value, user);
@@ -220,7 +234,11 @@ public sealed class ItemStatusController : ControllerBase
         return placeholder;
     }
 
-    private static JsonNode? Sanitize(JsonNode? node, bool isAdmin)
+    /// <summary>
+    /// The state as the caller may see it: without the server path, and for a regular user only the fields of
+    /// <see cref="UserFields"/> (whatever the automatic checks add to their state later stays with administrators).
+    /// </summary>
+    internal static JsonNode? Sanitize(JsonNode? node, bool isAdmin)
     {
         if (node is not JsonObject obj)
         {
@@ -230,7 +248,7 @@ public sealed class ItemStatusController : ControllerBase
         obj.Remove("Key");
         if (!isAdmin)
         {
-            foreach (var field in AdminOnlyFields)
+            foreach (var field in obj.Select(p => p.Key).Where(k => !UserFields.Contains(k)).ToList())
             {
                 obj.Remove(field);
             }

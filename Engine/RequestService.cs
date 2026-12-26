@@ -44,6 +44,7 @@ public sealed class RequestService
     private readonly ILibraryManager _library;
     private readonly ILogger<RequestService> _logger;
     private readonly RunJournal? _journal;
+    private readonly ItemVisibility? _visibility;
     private readonly object _cacheLock = new();
     private readonly Dictionary<Guid, Guid> _jobOf = new();
     private (DateTime At, LibraryIdSnapshot Snapshot, Dictionary<string, Guid> Items)? _cache;
@@ -57,8 +58,10 @@ public sealed class RequestService
         PlaceholderMoviesService movies,
         ILibraryManager library,
         ILogger<RequestService> logger,
-        RunJournal? journal = null)
+        RunJournal? journal = null,
+        ItemVisibility? visibility = null)
     {
+        _visibility = visibility;
         _store = store;
         _engine = engine;
         _tmdb = tmdb;
@@ -140,7 +143,8 @@ public sealed class RequestService
         var (snapshot, items) = Library(refresh: true);
         if (snapshot.Lookup(normalized, tmdbId, null) == LibraryIdSnapshot.AsStream)
         {
-            return new RequestCreateResult("in_library", null, ItemOf(items, normalized, tmdbId));
+            var inLibraryItem = ItemOf(items, normalized, tmdbId);
+            return new RequestCreateResult("in_library", null, Visible(user, inLibraryItem) ? inLibraryItem : null);
         }
 
         var open = _store.FindOpen(normalized, tmdbId);
@@ -397,6 +401,16 @@ public sealed class RequestService
             var kind = m.Kind == "series" ? "series" : "movie";
             var request = open.FirstOrDefault(r => r.Kind == kind && r.TmdbId == m.TmdbId);
             var view = request == null ? null : View(request, user, context);
+
+            // A regular user only learns that a title is in the library when they may see its item.
+            var itemId = ItemOf(items, kind, m.TmdbId);
+            var inLibrary = snapshot.Lookup(kind, m.TmdbId, null);
+            if (!Visible(user, itemId))
+            {
+                itemId = null;
+                inLibrary = null;
+            }
+
             list.Add(new RequestSearchResultDto
             {
                 TmdbId = m.TmdbId,
@@ -406,8 +420,8 @@ public sealed class RequestService
                 Year = m.Year,
                 Overview = m.Overview,
                 PosterUrl = SanitizePoster(m.PosterUrl),
-                InLibraryAs = snapshot.Lookup(kind, m.TmdbId, null),
-                ItemId = ItemOf(items, kind, m.TmdbId),
+                InLibraryAs = inLibrary,
+                ItemId = itemId,
                 RequestId = request?.Id,
                 RequestState = view?.State,
                 RequestedByMe = request != null && (request.UserId == user.Id || request.AlsoRequestedBy.Contains(user.Id))
@@ -472,7 +486,8 @@ public sealed class RequestService
 
         var (snapshot, items) = context.Library;
         var inLibrary = snapshot.Lookup(r.Kind, r.TmdbId, null);
-        view.ItemId = ItemOf(items, r.Kind, r.TmdbId);
+        var itemId = ItemOf(items, r.Kind, r.TmdbId);
+        view.ItemId = Visible(user, itemId) ? itemId : null;
         if (inLibrary == LibraryIdSnapshot.AsStream)
         {
             view.State = "ready";
@@ -732,6 +747,10 @@ public sealed class RequestService
 
         return (snapshot, items);
     }
+
+    // Administrators see every item; a regular user only the items Jellyfin shows them (library access, ratings).
+    private bool Visible(RequestUser user, Guid? itemId) =>
+        user.IsAdmin || (itemId != null && _visibility != null && _visibility.CanSee(user.Id, itemId.Value));
 
     private static Guid? ItemOf(Dictionary<string, Guid> items, string kind, int tmdbId) =>
         items.TryGetValue(kind + ":" + tmdbId.ToString(CultureInfo.InvariantCulture), out var id) ? id : null;

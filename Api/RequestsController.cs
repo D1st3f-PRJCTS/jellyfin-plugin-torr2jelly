@@ -73,6 +73,12 @@ public sealed class RequestsController : ControllerBase
             return Unauthorized(new { error = "Unknown user.", code = "no_user" });
         }
 
+        var config = Plugin.Instance?.Configuration ?? new Configuration.PluginConfiguration();
+        if (!user.IsAdmin && !config.RequestsEnabled)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = "Requests are turned off.", code = "requests_disabled" });
+        }
+
         query = (query ?? string.Empty).Trim();
         if (query.Length < 2)
         {

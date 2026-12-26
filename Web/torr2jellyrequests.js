@@ -625,7 +625,7 @@ window._t2jCreateRequests = function (host) {
             var running = data.Running || why.polling > 0;
             actions += buttonHtml('check', running ? 'hourglass_empty' : 'refresh', running ? t('Перевіряю…', 'Checking…') : t('Перевірити зараз', 'Check now'), 'raised', running);
             actions += buttonHtml('manual', 'search', t('Шукати вручну', 'Search by hand'), 'button-flat');
-        } else if (!req && data.IsPlaceholder && data.TmdbId) {
+        } else if (!req && data.IsPlaceholder && data.TmdbId && data.RequestsEnabled !== false) {
             actions += buttonHtml('request', 'bookmark_add', t('Хочу подивитися', 'I want to watch'), 'raised');
         }
         if (actions) html += '<div class="t2j-why-actions">' + actions + '</div>';

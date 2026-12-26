@@ -508,6 +508,19 @@ public sealed class RequestService
             DeriveSeries(r, view, inLibrary, context);
         }
 
+        // Nothing will look again by itself while the automatic check is off: say so instead of a next check that
+        // never comes.
+        var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+        var autoOn = r.Kind == "movie" ? config.AutoMoviesFillPlaceholders : config.AutoEpisodesEnabled;
+        if (!autoOn && view.State is "not_found" or "searching" or "error" && (r.Kind != "movie" || _jobs.ActiveFor(r.TmdbId) == null))
+        {
+            view.NextCheckUtc = null;
+            if (view.State != "error")
+            {
+                view.Reason = "auto_off";
+            }
+        }
+
         return view;
     }
 

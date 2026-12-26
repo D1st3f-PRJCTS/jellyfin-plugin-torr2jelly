@@ -111,6 +111,7 @@ window._t2jCreateRequests = function (host) {
             discovery_timeout: t('пошук тривав задовго', 'the search took too long'),
             start_failed: t('не вдалося почати пошук', 'the search could not start'),
             not_started: t('пошук не почався; схваліть ще раз', 'the search did not start; approve it again'),
+            auto_off: t('автоматичний пошук вимкнено: шукатиме знову, лише коли адміністратор запустить перевірку', 'automatic search is off: it is searched for again only when the administrator runs a check'),
             missing: t('серії вийшли, роздачі ще немає', 'episodes have aired, no release yet'),
             placeholder: t('серіал лише заглушкою', 'the series is only a placeholder'),
             duplicate: t('серіал лежить у кількох теках', 'the series is in several folders'),
@@ -196,13 +197,14 @@ window._t2jCreateRequests = function (host) {
     // "Немає роздачі · наступна перевірка 27.12 10:00" and the like: the state with what explains it.
     function stateDetail(r) {
         var parts = [];
-        if (r.State === 'not_found' || r.State === 'error') {
-            var why = r.Message || reasonText(r.Reason);
+        if (r.State === 'not_found' || r.State === 'error' || r.Reason === 'auto_off') {
+            var why = r.Message || (r.Reason !== 'auto_off' ? reasonText(r.Reason) : '');
             if (why) parts.push(why);
-            if (r.NextCheckUtc) parts.push(t('наступна перевірка ', 'next check ') + fmtDate(r.NextCheckUtc));
+            if (r.Reason === 'auto_off') parts.push(reasonText('auto_off'));
+            else if (r.NextCheckUtc) parts.push(t('наступна перевірка ', 'next check ') + fmtDate(r.NextCheckUtc));
         } else if (r.State === 'rejected' && r.Note) {
             parts.push(r.Note);
-        } else if (r.State === 'searching') {
+        } else if (r.State === 'searching' && r.Reason !== 'auto_off') {
             parts.push(t('з\'явиться автоматично, щойно знайдеться перевірена роздача', 'it appears by itself once a verified release is found'));
         }
         return parts.join(' · ');
@@ -601,7 +603,7 @@ window._t2jCreateRequests = function (host) {
         if (w && w.Message) lines.push(w.Message);
         var times = [];
         if (w && w.LastCheckedUtc) times.push(t('остання перевірка ', 'last check ') + fmtDate(w.LastCheckedUtc));
-        if (w && w.NextCheckUtc) times.push(t('наступна ', 'next ') + fmtDate(w.NextCheckUtc));
+        if (w && w.NextCheckUtc && data.AutoSearch !== false) times.push(t('наступна ', 'next ') + fmtDate(w.NextCheckUtc));
         if (w && (w.WaitingSinceUtc || w.MissingSinceUtc)) times.unshift(t('чекаємо з ', 'waiting since ') + fmtDate(w.WaitingSinceUtc || w.MissingSinceUtc));
         if (times.length) lines.push(times.join(' · '));
         if (!w) {

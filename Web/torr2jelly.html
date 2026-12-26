@@ -1676,7 +1676,7 @@
             loadFailed: 'Could not load: ', candidates: 'Why ({n} candidates)', rejected: 'rejected', picked: 'taken', acceptable: 'acceptable',
             noRequests: 'No requests.', approve: 'Approve', retry: 'Start again', reject: 'Reject', remove: 'Remove',
             rejectPrompt: 'Why is it rejected? (the user sees this; optional)', removeConfirm: 'Remove this request? The library is not touched.',
-            requestedBy: 'requested by', requestedByUnknown: 'requested', alsoBy: '+{n} more', approvedBy: 'approved by', rejectedBy: 'rejected by',
+            autoOff: 'automatic search is off: run a check by hand', requestedBy: 'requested by', requestedByUnknown: 'requested', alsoBy: '+{n} more', approvedBy: 'approved by', rejectedBy: 'rejected by',
             rqStates: { pending: 'Waiting for approval', rejected: 'Rejected', searching: 'Looking for a release', ready: 'Ready', not_found: 'No release yet', error: 'Problem' },
             nextCheck: 'next check', open: 'Open', savedWatch: 'Saved.', kindMovie: 'Movie', kindSeries: 'Series',
             tgTitle: 'Telegram notifications', tgDesc: 'New episodes, filled placeholders, requests and failures go to a Telegram chat through your bot.',
@@ -1723,7 +1723,7 @@
             loadFailed: 'Не вдалося завантажити: ', candidates: 'Чому ({n} кандидатів)', rejected: 'відхилено', picked: 'взято', acceptable: 'підходить',
             noRequests: 'Запитів немає.', approve: 'Схвалити', retry: 'Почати знову', reject: 'Відхилити', remove: 'Прибрати',
             rejectPrompt: 'Чому відхилено? (побачить користувач; необов\'язково)', removeConfirm: 'Прибрати цей запит? Медіатека не зміниться.',
-            requestedBy: 'запит від', requestedByUnknown: 'запит', alsoBy: '+{n} ще', approvedBy: 'схвалив', rejectedBy: 'відхилив',
+            autoOff: 'автоматичний пошук вимкнено: запустіть перевірку вручну', requestedBy: 'запит від', requestedByUnknown: 'запит', alsoBy: '+{n} ще', approvedBy: 'схвалив', rejectedBy: 'відхилив',
             rqStates: { pending: 'Чекає схвалення', rejected: 'Відхилено', searching: 'Шукаю роздачу', ready: 'Готово', not_found: 'Немає роздачі', error: 'Проблема' },
             nextCheck: 'наступна перевірка', open: 'Відкрити', savedWatch: 'Збережено.', kindMovie: 'Фільм', kindSeries: 'Серіал',
             tgTitle: 'Сповіщення в Telegram', tgDesc: 'Нові серії, заповнені заглушки, запити й збої надходять у чат Telegram через вашого бота.',
@@ -2197,7 +2197,8 @@
             if (r.DecidedBy && r.Status === 'rejected') who.push(t.rejectedBy + ' ' + r.DecidedBy);
             var detail = [];
             if (r.Message) detail.push(r.Message);
-            else if (r.Reason && r.State !== 'ready') detail.push(r.Reason);
+            else if (r.Reason && r.Reason !== 'auto_off' && r.State !== 'ready') detail.push(r.Reason);
+            if (r.Reason === 'auto_off') detail.push(t.autoOff);
             if (r.Note) detail.push(r.Note);
             if (r.NextCheckUtc && r.State === 'not_found') detail.push(t.nextCheck + ' ' + t2jEpDate(r.NextCheckUtc));
             var actions = '';

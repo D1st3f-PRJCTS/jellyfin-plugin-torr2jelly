@@ -26,9 +26,9 @@ Torr2Jelly is a Jellyfin plugin that turns torrents into a streamable Jellyfin l
 - **Placeholders.** Titles that have no stream yet can sit in the library as placeholders with their poster and metadata, for movies and for series. Add one from Jellyfin's search page, search TMDb by name on the admin page, or paste a whole list of titles. Adding a release later replaces the placeholder with the real stream.
 - **"I want to watch" requests.** Users who may not search the trackers look a title up on TMDb on Jellyfin's search page and ask for it. An approved request becomes a placeholder that the verified automatic pick fills (a movie) or that the new-episode check searches for (a series). Requests can be approved automatically; each user has a quota. "My requests" on the home screen shows where each one stands.
 - **Why is it not here.** The page of a placeholder, or of a series with missing episodes, says what the automatic check found: when it looked last and looks next, why there is no release yet, and who requested it. Administrators also see the candidates of the last check with the reason each was rejected, and can take one, search by hand or check again right away.
-- **Status tab** (admins): TorrServer, free disk space, the cache, the last runs of the background jobs and what they are waiting for.
+- **Overview tab** (admins): the streaming backend (TorrServer or the built-in engine, its speed and VPN), free disk space, the cache, what is waiting and the last runs of the background jobs.
 - **Library sync.** The scheduled task "Torr2Jelly Library Sync" keeps the files in step with TorrServer. "Scan library" on the admin page also removes `.strm` files of torrents that no longer exist in TorrServer.
-- **Optional TorrServer tuning.** Push cache settings (cache size, disk cache path, preload, read-ahead, disconnect timeout) and a VPN-forwarded peer port from the plugin. Off by default on new installs.
+- **Optional TorrServer tuning.** Let the plugin manage TorrServer's cache settings (cache size, disk cache path, preload, read-ahead, disconnect timeout) and a VPN-forwarded peer port from the plugin. Off by default on new installs.
 - **English and Ukrainian** interface.
 - **Settings backup.** The plugin keeps JSON backups of its settings and restores them if its configuration file goes missing.
 
@@ -72,10 +72,10 @@ One binary serves all of these versions. Every build is checked against the asse
 
   | Setting | Used for | Default |
   | --- | --- | --- |
-  | TorrServer URL (API & Streaming) | API calls from the Jellyfin server: adding, listing and removing torrents, health checks | `http://torrserver:8090` |
-  | TorrServer Stream URL (for .strm files) | Base URL written into every `.strm` file and opened at playback time. If left empty, the TorrServer URL is used. | `http://torrserver:8090` |
+  | **TorrServer address** | API calls from the Jellyfin server: adding, listing and removing torrents, health checks | `http://torrserver:8090` |
+  | **Address written into the library files** (under Advanced) | Base URL written into every `.strm` file and opened at playback time. If left empty, the TorrServer URL is used. | `http://torrserver:8090` |
 
-  An optional **TorrServer token or user:password** (write-only, never shown again) authorizes the API calls: a token is sent as `Bearer` (a t2j-stream engine run on its own with a token), `user:password` as `Basic` (TorrServer accounts). A user and password written into the TorrServer URL are sent as `Basic` too.
+  An optional **TorrServer login** (a token or user:password; write-only, never shown again) authorizes the API calls: a token is sent as `Bearer` (a t2j-stream engine run on its own with a token), `user:password` as `Basic` (TorrServer accounts). A user and password written into the TorrServer URL are sent as `Basic` too.
 
   The defaults only work where the host name `torrserver` resolves (for example one Docker network). If players sit outside that network, set the Stream URL to an address they can reach, such as `http://192.168.1.10:8090`. Files already written get the new URL on the next sync.
 - **An indexer:** Prowlarr, a Torznab endpoint, or both.
@@ -97,14 +97,14 @@ To install a build from source instead, see [Building from source](#building-fro
 
 ## Setup
 
-1. **TorrServer.** On **Settings → TorrServer**, enter the TorrServer URL and the Stream URL (see [Requirements](#requirements)), then press **Test TorrServer**.
-2. **Indexers.** On **Settings → Indexers**, tick **Use Prowlarr** and enter its URL and API key, and/or tick **Use Torznab** and enter the full Torznab feed URL of the indexer (for Jackett, the feed URL it shows for an indexer) and its API key. **Test Prowlarr** checks the Prowlarr connection.
-3. **Categories.** On **Settings → Library & categories**, point each category at a folder. A new install starts with Movies and Shows (the defaults), plus Cartoons and Anime, using the relative folders `movies`, `shows`, `cartoons` and `anime` under the media root (`/media` by default). Absolute paths are used as they are, so entering the real paths is the least surprising option. **Auto-fill from Jellyfin** proposes one category per existing movie or TV library, using the library's first folder.
+1. **TorrServer.** On **Settings → Streaming → External TorrServer**, enter the TorrServer address (the address written into the library files is under **Advanced**, see [Requirements](#requirements)), then press **Test TorrServer**.
+2. **Indexers.** On **Settings → Sources**, tick **Use Prowlarr** and enter its URL and API key, and/or tick **Use Torznab** and enter the full Torznab feed URL of the indexer (for Jackett, the feed URL it shows for an indexer) and its API key. **Test Prowlarr** checks the Prowlarr connection.
+3. **Categories.** On **Settings → Library → Categories and folders**, point each category at a folder. A new install starts with Movies and Shows (the defaults), plus Cartoons and Anime, using the relative folders `movies`, `shows`, `cartoons` and `anime` under the media root (`/media` by default). Absolute paths are used as they are, so entering the real paths is the least surprising option. **Auto-fill from Jellyfin** proposes one category per existing movie or TV library, using the library's first folder.
 4. **Jellyfin libraries.** Under **Dashboard → Libraries**, create a Movies library and a Shows library that include those category folders (or reuse existing libraries whose folders you used above).
 5. Press **Save Settings**.
 6. **Search and add.** Use Jellyfin's search page or the **Search** tab of the admin page.
 
-A fresh install shows the admin page in Ukrainian. Change this under **Settings → Language**. The "Torrents" section on Jellyfin's search page follows the language chosen on the admin page in the same browser and otherwise the Jellyfin or browser language.
+A fresh install shows the admin page in Ukrainian. Change this under **Settings → Interface**. The "Torrents" section on Jellyfin's search page follows the language chosen on the admin page in the same browser and otherwise the Jellyfin or browser language.
 
 ## Using it
 
@@ -157,7 +157,7 @@ The same task looks for a release for every movie that is only a placeholder (5 
 
 ### Quality profile
 
-**Settings → New episodes** (`Quality*` settings) holds one profile for every automatic pick (new episodes, placeholder movies, **Trending now** Add, the switch to Ukrainian audio). Manual adds are never filtered by it.
+**Settings → Automation → Quality and Ukrainian audio** (`Quality*` settings) holds one profile for every automatic pick (new episodes, placeholder movies, **Trending now** Add, the switch to Ukrainian audio). Manual adds are never filtered by it.
 
 - Ukrainian audio: *required* (other releases are refused), *preferred* (default: ranked first) or *any*.
 - Highest resolution (a release whose name does not say is allowed), HDR / Dolby Vision preference, refusing Dolby Vision without an HDR10 layer, size limits for a movie and for one episode.
@@ -188,7 +188,7 @@ Jellyfin keeps watched state by ids (series ids plus episode number, movie ids),
 
 ### Trending movies on the home screen (admins)
 
-Administrators using Jellyfin Web get a **Trending now** row below the library folders, with today's or this week's TMDB movies. A poster opens the overview, cast, year, runtime, genres and the TMDB and IMDb ratings (shown separately). The row needs the TMDb API key from **Settings → Indexers**. IMDb ratings come from IMDb's [daily non-commercial dataset](https://data.imdb.com/non-commercial-datasets/), which is refreshed in the background and kept compressed on disk; a rating that is missing there is shown as unavailable.
+Administrators using Jellyfin Web get a **Trending now** row below the library folders, with today's or this week's TMDB movies. A poster opens the overview, cast, year, runtime, genres and the TMDB and IMDb ratings (shown separately). The row needs the TMDb API key from **Settings → Sources**. IMDb ratings come from IMDb's [daily non-commercial dataset](https://data.imdb.com/non-commercial-datasets/), which is refreshed in the background and kept compressed on disk; a rating that is missing there is shown as unavailable.
 
 This row is an extension of Jellyfin Web; native clients do not show it. The items and streams it creates are ordinary library items.
 
@@ -225,18 +225,16 @@ An add runs as a background job with a five-minute budget. Closing or reloading 
 
 | Tab | What it does |
 | --- | --- |
-| **Search** | Search your indexers, filter by category, sort by freeleech, seeders or size, and add a result to a chosen category. |
-| **Add torrent** | Add a magnet link or `.torrent` URL, or choose (or drop) a `.torrent` file, with an optional custom title, a category and a "generate .strm immediately" option. Uploading a file is for administrators only; files are limited to 4 MB. |
-| **Torrents** | Lists the torrents in TorrServer. Change a torrent's category (its files are moved), delete it (together with its `.strm` files), refresh the list, or run **Scan Library**. |
-| **Placeholders** | Search TMDb by title and add a movie or series as a placeholder, or paste a list of titles (one per line, optionally with a year) to add many at once; ambiguous lines offer up to three candidates. Needs a TMDb API key. |
-| **Status** | TorrServer, free space of each disk the plugin uses, the TorrServer cache, the last runs of the sync, new-episode and placeholder jobs (with what they did or why they failed), and the series and placeholder movies the automatic checks are waiting for, each with the candidates of its last check. **Check now** runs the checks at once. |
+| **Overview** | The streaming backend (TorrServer or the built-in engine: working or not, torrents, download and upload speed, VPN and peer port), free space of each disk the plugin uses, the cache, what is waiting (series, placeholder movies, Ukrainian audio, requests), the next-episode warm-up and the last runs of the sync, new-episode and placeholder jobs (with what they did or why they failed). Opening it changes nothing. |
+| **Add** | Three ways to add. **Search the trackers**: search your indexers, filter by category, sort by freeleech, seeders or size, and add a result to a chosen category. **Link or .torrent**: a magnet link or `.torrent` URL, or a chosen (or dropped) `.torrent` file, with an optional title, a category and "put it into the library right away"; uploading a file is for administrators only, files are limited to 4 MB. **Titles without a release**: search TMDb by title and add a movie or series as a placeholder, or paste a list of titles (one per line, optionally with a year); ambiguous lines offer up to three candidates. Needs a TMDb API key. |
+| **Library** | The torrents (change a torrent's category, its files are moved; delete it together with its `.strm` files), what waits for a release (series, placeholder movies and Ukrainian audio, each with the candidates of its last check; **Check now** runs the checks at once), series in several folders (merge after a dry run) and **Clean-up**: **Check the library** brings the library in line with the torrent list and lists files of torrents that are gone, deleted only after you confirm. |
 | **Requests** | The users' requests: approve, reject (with a note the user sees), start a failed one again, or remove one. Removing or rejecting a request never touches the library. |
-| **Settings** | TorrServer, New episodes, Requests (on/off, automatic approval, requests per user and days), the quality and audio profile and Telegram notifications (when the server has them), Indexers (including the freeleech switch and the TMDb key), Library & categories, Trackers, Naming and Language. |
+| **Settings** | Collapsible groups, rare options under **Advanced**: **Sources** (indexers, freeleech, TMDb key, trackers), **Automation** (new episodes and placeholders, quality and Ukrainian audio, requests, other users), **Library** (categories and folders, file and folder names, playback), **Streaming** (built-in engine or external TorrServer), **Notifications** (Telegram) and **Interface** (language). One **Save** button saves all of it. |
 
 ### Library sync
 
 - **Scheduled task.** "Torr2Jelly Library Sync" appears under **Dashboard → Scheduled Tasks** in the Library group. Its default trigger is every 15 minutes; change the schedule there. A run creates and updates files for the torrents in TorrServer, including torrents that were added to TorrServer directly rather than through the plugin. It never deletes files.
-- **Scan Library** (Torrents tab) does the same sync, additionally removes the `.strm` files of torrents that no longer exist in TorrServer, and asks Jellyfin to scan. If TorrServer cannot be reached, or reports no torrents at all, nothing is removed.
+- **Check the library** (Library tab, Clean-up) does the same sync, additionally removes the `.strm` files of torrents that no longer exist in TorrServer, and asks Jellyfin to scan. If TorrServer cannot be reached, or reports no torrents at all, nothing is removed.
 - `AutoSyncTorrents` (on by default) and `AutoSyncIntervalMinutes` (default 15, minimum 5) exist in the plugin configuration but have no field on the settings page. The interval only sets the task's default trigger.
 
 ### Folder layout and naming
@@ -253,7 +251,7 @@ An add runs as a background job with a five-minute budget. Closing or reloading 
       Show - S01E01.strm
 ```
 
-The names come from the templates under **Settings → Naming** (available tokens: `{Title}`, `{Year}`, `{Season:00}`, `{EpisodeTag}`). Defaults:
+The names come from the templates under **Settings → Library → File and folder names** (available tokens: `{Title}`, `{Year}`, `{Season:00}`, `{EpisodeTag}`). Defaults:
 
 | Template | Default |
 | --- | --- |
@@ -269,23 +267,23 @@ The two "Rename ... using templates" switches turn renaming off for movies or se
 
 Freeleech here means the download does not count against your statistics on the tracker: the indexer reports a download factor of 0 (or flags the release as freeleech). Half-price and similar discounts do not count.
 
-- **Show only freeleech torrents** (**Settings → Indexers**, on by default) hides every other release from every search, for every user.
+- **Show only freeleech torrents** (**Settings → Sources**, on by default) hides every other release from every search, for every user.
 - Turn it off to see all releases; the free ones are marked with a **Freeleech** chip.
-- On **Settings → Trackers**, every tracker known to Prowlarr gets a card where it can be disabled.
+- On **Settings → Sources → Trackers**, every tracker known to Prowlarr gets a card where it can be disabled.
 
 ### Placeholders
 
 A placeholder is a library entry without a stream: Jellyfin shows the poster and metadata, and playing it simply fails until a stream exists. Use it for titles you want to keep in the library but cannot stream yet.
 
-- **TMDb key.** Paste a free TMDb API key (a v3 key or a v4 read-access token; get one at themoviedb.org under Settings → API) into **Settings → Indexers → TMDb** and press **Test**. The key is used only to look titles up by name.
+- **TMDb key.** Paste a free TMDb API key (a v3 key or a v4 read-access token; get one at themoviedb.org under Settings → API) into **Settings → Sources → TMDb** and press **Test**. The key is used only to look titles up by name.
 - **From Jellyfin's search page** (administrators): see [On Jellyfin's search page](#on-jellyfins-search-page).
-- **Placeholders tab:** search by name, or paste a list such as `Dune (2021)` one per line.
+- **Add → Titles without a release:** search by name, or paste a list such as `Dune (2021)` one per line.
 - Movies go to the default movie category and series to the default show category (or the category you pick). A placeholder is never created over something that already has a stream.
 - **Replacing it:** on a movie's page, add a release from **Torrent versions → Find releases**; on a series' page, use **Add torrents to this series**. The placeholder is removed automatically once a real stream exists.
 
 ### TorrServer cache settings (optional)
 
-With **Push cache settings to TorrServer** ticked, the plugin applies the cache size, disk cache on/off and path, preload, read-ahead and disconnect timeout from the settings page to TorrServer when you save and about once a minute afterwards. Leave it off if you manage TorrServer yourself. It also switches TorrServer's `RemoveCacheOnDrop` option off.
+With **Let the plugin manage TorrServer's settings** ticked (**Settings → Streaming → External TorrServer**), the plugin applies the cache size, disk cache on/off and path, preload, read-ahead and disconnect timeout from the settings page to TorrServer when you save and about once a minute afterwards. Leave it off if you manage TorrServer yourself. It also switches TorrServer's `RemoveCacheOnDrop` option off.
 
 Keep the disk cache path outside Jellyfin's own cache directory. Jellyfin's "Clean Cache Directory" task treats everything in there as its own: every day it tries to delete the old files, which either removes pieces of TorrServer's cache behind its back or, when Jellyfin lacks the permission, writes an error with a stack trace into the Jellyfin log for each file.
 
@@ -295,14 +293,14 @@ The plugin can additionally push a VPN-forwarded peer port. Set `ForwardedPortFi
 
 Instead of an external TorrServer, the plugin can run its own streaming engine, **t2j-stream** (Go, anacrolix/torrent): it answers the same requests the plugin makes, numbers the files of a torrent the same way, keeps private torrents off DHT and PEX, sends the tracker events, keeps one disk budget for all torrents and seeds after viewing by ratio or time. The external TorrServer stays the default; nothing changes until you switch.
 
-It lives under **Settings → Streaming engine**:
+It lives under **Settings → Streaming**, as one choice: **Built-in (recommended)** or **External TorrServer**. Each shows only its own fields; an existing setup stays on External TorrServer until you switch.
 
-- **Run the embedded engine.** The plugin downloads the engine binary of its own release from GitHub (Linux x64/arm64, including the official Docker image, Windows x64, macOS x64/arm64), checks it against the SHA-256 compiled into the plugin, keeps it under `{Jellyfin data}/torr2jelly/engine/bin/`, and runs it as a child process on `127.0.0.1` only. It restarts the engine if it fails, shows its state (version, streams, torrents, cache use, VPN tunnel and forwarded port) and copies the engine's log into Jellyfin's log. By default the engine stops with Jellyfin. With **Keep the engine running across Jellyfin restarts** it survives a restart Jellyfin does itself (Dashboard → Restart, or after installing a plugin) and is picked up again; a restart of the Docker container or of the system service (systemd stops the whole service) stops it as well. A development build of the plugin carries no binaries: set **Engine binary** (under Advanced) to a `t2j-stream` you built.
+- **The engine.** The plugin downloads the engine binary of its own release from GitHub (Linux x64/arm64, including the official Docker image, Windows x64, macOS x64/arm64), checks it against the SHA-256 compiled into the plugin, keeps it under `{Jellyfin data}/torr2jelly/engine/bin/`, and runs it as a child process on `127.0.0.1` only. It restarts the engine if it fails, shows its state (version, streams, torrents, cache use, VPN tunnel and forwarded port) and copies the engine's log into Jellyfin's log. By default the engine stops with Jellyfin. With **Keep the engine running across Jellyfin restarts** it survives a restart Jellyfin does itself (Dashboard → Restart, or after installing a plugin) and is picked up again; a restart of the Docker container or of the system service (systemd stops the whole service) stops it as well. A development build of the plugin carries no binaries: set **Engine program** (under Advanced) to a `t2j-stream` you built.
 - **Folders and limits:** cache folder (never inside Jellyfin's cache folder, which Jellyfin empties of files older than 30 days), disk budget for all torrents together, free space to keep, upload and download limits, seeding ratio and hours. A data folder of your own outside the engine folder holds the engine database with the trackers' passkeys: on Windows restrict it yourself to Jellyfin's account, SYSTEM and Administrators (the engine status warns while other accounts can open it); on Linux and macOS the engine creates its database owner-only.
 - **Network:** DHT is off; **DHT for public torrents** switches it on for public torrents only (private torrents never use it). **Private tracker hosts** (empty by default) limits the announces of private torrents to trackers on these domains, each covering its subdomains (`example.org` covers `bt.example.org`); **Fill in from the engine's private torrents** proposes the domains of the trackers found in their metadata, to check and save.
-- **VPN:** paste a WireGuard configuration (stored in the engine folder, which only Jellyfin's account can open: mode 0700 on Linux and macOS, on Windows an ACL for that account, SYSTEM and Administrators only; never shown again or returned by the API) and tick **Route all torrent traffic through WireGuard**. Peers and trackers then only see the VPN address; when the tunnel is down there is no torrent traffic at all. **NAT-PMP** asks the VPN (for example ProtonVPN) for a forwarded port. The tunnel runs inside the engine; neither root nor a TUN device is needed.
-- **Import from TorrServer:** **Compare with TorrServer** counts what is missing in the engine. TorrServer's API does not hand out the `.torrent` metadata, so the import reads a *copy* of TorrServer's `config.db` (the live file is locked while TorrServer runs): give its path on the Jellyfin server or upload it. Torrents keep their hash, title, category and data, so the library's `.strm` files stay valid.
-- **Switch to the embedded engine** (and back) is an explicit action. The embedded mode needs **Play TorrServer streams through Jellyfin** (on by default): the `.strm` files then point at `127.0.0.1`, which only the server can reach. The switch refuses while that is off or the target does not answer and asks again when the target lacks torrents of the library. It then changes the backend and the library rewrites the address in its `.strm` files (`http://torrserver:8090/stream?...` becomes `http://127.0.0.1:8091/stream?...`; the hash and file index stay), versions and placeholders included, atomically per file and under the library's lock, and again later until nothing is left; nothing is deleted. Jellyfin is told which folders changed, and it reads a `.strm` again whenever it is played. Jellyfin reads `.strm` files on the server, where `127.0.0.1` is the engine.
+- **VPN:** paste a WireGuard configuration (stored in the engine folder, which only Jellyfin's account can open: mode 0700 on Linux and macOS, on Windows an ACL for that account, SYSTEM and Administrators only; never shown again or returned by the API) and tick **Send all torrent traffic through WireGuard**. Without it the page warns that trackers and peers see the server's address. Peers and trackers then only see the VPN address; when the tunnel is down there is no torrent traffic at all. **Open a port through the VPN** (NAT-PMP) asks the VPN (for example ProtonVPN) for a forwarded port. The tunnel runs inside the engine; neither root nor a TUN device is needed.
+- **Move the list from TorrServer:** shown while a TorrServer address is set and TorrServer answers, as one-off help for the move. It shows at once how many torrents are missing in the engine. TorrServer's API does not hand out the `.torrent` metadata, so **Move the list** reads a *copy* of TorrServer's `config.db` (the live file is locked while TorrServer runs): give its path on the Jellyfin server, or upload the copy instead. Torrents keep their hash, title, category and data, so the library's `.strm` files stay valid. **TorrServer's cache is not moved**: the engine downloads again what is watched. (`POST /Plugins/Torr2Jelly/Engine/Import/Cache` still exists for those who want it; the page does not offer it.)
+- **Switching** (choosing the other card) is an explicit action: a box says what changes (library files rewritten, torrents missing in the target) before anything happens. The built-in engine has to run first, so for the move the box offers **Start the engine** (it then runs next to TorrServer until you switch; cancelled or failed, it is turned off again), and without a VPN it asks you to confirm that trackers see the server's address. While TorrServer is in use and the built-in engine still runs next to it, the Overview and the TorrServer panel say so, with **Turn it off**. The built-in mode needs **Play through the Jellyfin server** (**Settings → Library → Playback**, on by default): the `.strm` files then point at `127.0.0.1`, which only the server can reach. The switch refuses while that is off or the target does not answer and asks again when the target lacks torrents of the library. It then changes the backend and the library rewrites the address in its `.strm` files (`http://torrserver:8090/stream?...` becomes `http://127.0.0.1:8091/stream?...`; the hash and file index stay), versions and placeholders included, atomically per file and under the library's lock, and again later until nothing is left; nothing is deleted. Jellyfin is told which folders changed, and it reads a `.strm` again whenever it is played. Jellyfin reads `.strm` files on the server, where `127.0.0.1` is the engine.
 
 ## Permissions and safety
 
@@ -314,9 +312,9 @@ All plugin API endpoints require a Jellyfin login. The one exception is the stat
 | Add a release (magnet link, `.torrent` URL or info-hash) | only when "Non-admins can add releases" is on (off by default) | yes |
 | Look titles up on TMDb and send "I want to watch" requests; see and withdraw their own requests | yes (within the quota, while requests are on) | yes (no quota, approved at once) |
 | See why an item has no stream | yes, without the release candidates | yes, with candidates and actions |
-| Approve or reject requests, see everybody's requests, the Status tab | no | yes |
+| Approve or reject requests, see everybody's requests, the Overview tab | no | yes |
 | See server folder paths | no | yes |
-| Settings, torrent list, category changes, deleting torrents, Scan Library, TorrServer status | no | yes |
+| Settings, torrent list, category changes, deleting torrents, Check the library, TorrServer status | no | yes |
 | Torrent versions on a movie's page, adding torrents to a series, placeholders, TMDb search, the Trending now row | no | yes |
 
 With the two non-admin switches off, other users cannot reach your trackers at all; they ask for titles through requests instead.
@@ -342,13 +340,13 @@ Update to 1.0.19.1 or newer. Newer Jellyfin servers disable legacy authorization
 The Stream URL must be reachable from the device that plays (or from the Jellyfin server, if it transcodes), and TorrServer must be running. A quick test is to open the URL stored in the `.strm` file from that device.
 
 **A newly added torrent shows a single temporary file.**
-TorrServer is still loading the torrent's metadata. The real files appear on the next sync: wait for the scheduled task or press **Scan Library**.
+TorrServer is still loading the torrent's metadata. The real files appear on the next sync: wait for the scheduled task or press **Check the library** (Library tab).
 
 **No files are created when Jellyfin runs in Docker.**
 The category folder is probably not mounted into the container, or the Jellyfin container cannot write to it. Also check the log for a category being ignored as an unsafe root.
 
-**Files disappeared after "Scan Library".**
-Scan Library removes the `.strm` files of torrents that are no longer in TorrServer. If you removed torrents from TorrServer directly, their files go too.
+**Files disappeared after "Check the library".**
+Check the library removes the `.strm` files of torrents that are no longer in TorrServer. If you removed torrents from TorrServer directly, their files go too.
 
 ## Building from source
 

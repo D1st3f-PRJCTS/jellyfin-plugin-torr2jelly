@@ -253,7 +253,10 @@ public sealed class RequestService
         // another category. An administrator decides.
         if (user.IsAdmin || (config.RequestsAutoApprove && !inHiddenLibrary))
         {
-            return new RequestCreateResult(null, await ApproveAsync(request.Id, user.IsAdmin ? user : new RequestUser(Guid.Empty, "auto", true), ct));
+            await ApproveAsync(request.Id, user.IsAdmin ? user : new RequestUser(Guid.Empty, "auto", true), ct);
+
+            // Answered as the caller sees it (not as the approving "auto" administrator: no DecidedBy, no hidden ids).
+            return new RequestCreateResult(null, View(_store.Get(request.Id) ?? request, user));
         }
 
         Raise(new RequestNotice("new_request", request.Title, request.Year, request.UserName));

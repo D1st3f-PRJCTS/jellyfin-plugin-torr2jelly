@@ -63,6 +63,36 @@
 #torr2jellyPage .t2j-act-done { color: var(--jf-palette-success-main, #66bb6a); }
 #torr2jellyPage .t2j-act-error { color: var(--jf-palette-error-main, #c62828); }
 
+/* Status and requests tabs */
+#torr2jellyPage .t2j-st-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(15em, 1fr)); gap: .8em; margin: .5em 0 1em; }
+#torr2jellyPage .t2j-st-card { padding: .8em 1em; border-radius: var(--jf-shape-borderRadius, 4px); background: var(--jf-palette-action-hover, rgba(255, 255, 255, .06)); min-width: 0; }
+#torr2jellyPage .t2j-st-card h3 { margin: 0 0 .4em; font-size: 1em; font-weight: 500; display: flex; align-items: center; gap: .5em; }
+#torr2jellyPage .t2j-st-card .fieldDescription { margin: .15em 0; padding: 0; overflow-wrap: anywhere; }
+#torr2jellyPage .t2j-st-bar { height: .45em; border-radius: .25em; background: var(--jf-palette-action-selected, rgba(255, 255, 255, .16)); overflow: hidden; margin: .35em 0 .2em; }
+#torr2jellyPage .t2j-st-bar > span { display: block; height: 100%; background: var(--jf-palette-primary-main, #00a4dc); }
+#torr2jellyPage .t2j-st-bar.is-warn > span { background: var(--jf-palette-warning-main, #ffa726); }
+#torr2jellyPage .t2j-st-bar.is-bad > span { background: var(--jf-palette-error-main, #c62828); }
+#torr2jellyPage .t2j-st-warn { color: var(--jf-palette-warning-main, #ffa726); }
+#torr2jellyPage .t2j-table-wrap { overflow-x: auto; max-width: 100%; }
+#torr2jellyPage .t2j-table { width: 100%; border-collapse: collapse; text-align: left; font-size: .92em; }
+#torr2jellyPage .t2j-table th { padding: .35em .6em; opacity: .7; font-weight: 500; white-space: nowrap; }
+#torr2jellyPage .t2j-table td { padding: .35em .6em; vertical-align: top; }
+#torr2jellyPage .t2j-table .fieldDescription { margin: 0; padding: 0; }
+#torr2jellyPage .t2j-why-details summary { cursor: pointer; color: var(--jf-palette-primary-main, #00a4dc); font-size: .9em; margin-top: .2em; }
+#torr2jellyPage .t2j-why-details ul { margin: .3em 0 .2em; padding-inline-start: 1.2em; }
+#torr2jellyPage .t2j-why-details li { margin: .15em 0; overflow-wrap: anywhere; }
+#torr2jellyPage .t2j-rq-row .listItemBody { min-width: 0; }
+#torr2jellyPage .t2j-rq-poster { flex: none; width: 2.6em; height: 3.9em; margin: 0 0 0 .9em; background-size: cover; background-position: center; border-radius: 2px; }
+#torr2jellyPage .t2j-rq-actions { display: flex; align-items: center; flex-shrink: 0; }
+#torr2jellyPage .t2j-badge { display: inline-block; min-width: 1.4em; padding: 0 .35em; margin-inline-start: .35em; border-radius: .7em; font-size: .8em; line-height: 1.4em; text-align: center; background: var(--jf-palette-primary-main, #00a4dc); color: var(--jf-palette-primary-contrastText, #fff); }
+#torr2jellyPage .t2j-badge:empty { display: none; }
+@media (max-width: 40em) {
+    #torr2jellyPage .t2j-table thead { display: none; }
+    #torr2jellyPage .t2j-table tr { display: block; padding: .4em 0; border-bottom: 1px solid var(--jf-palette-divider, rgba(255, 255, 255, .12)); }
+    #torr2jellyPage .t2j-table td { display: block; padding: .1em 0; }
+    #torr2jellyPage .t2j-table td[data-label]:not(:first-child)::before { content: attr(data-label) ': '; opacity: .7; }
+}
+
 /* Settings: categories */
 #torr2jellyPage .t2j-cat-fields { display: flex; align-items: flex-end; flex-wrap: wrap; gap: .5em 1em; }
 #torr2jellyPage .t2j-cat-fields > * { margin: 0; }
@@ -98,6 +128,8 @@
         <button type="button" is="emby-button" class="emby-tab-button t2j-nav-btn" data-tab="magnet" role="tab" aria-selected="false"><div class="emby-button-foreground"><span id="tabMagnetText">Add torrent</span></div></button>
         <button type="button" is="emby-button" class="emby-tab-button t2j-nav-btn" data-tab="placeholders" role="tab" aria-selected="false"><div class="emby-button-foreground"><span id="tabPlaceholdersText">Placeholders</span></div></button>
         <button type="button" is="emby-button" class="emby-tab-button t2j-nav-btn" data-tab="dashboard" role="tab" aria-selected="false"><div class="emby-button-foreground"><span id="tabTorrentsText">Torrents</span></div></button>
+        <button type="button" is="emby-button" class="emby-tab-button t2j-nav-btn" data-tab="status" role="tab" aria-selected="false"><div class="emby-button-foreground"><span data-t2j-p3="tabStatus">Status</span></div></button>
+        <button type="button" is="emby-button" class="emby-tab-button t2j-nav-btn" data-tab="requests" role="tab" aria-selected="false"><div class="emby-button-foreground"><span data-t2j-p3="tabRequests">Requests</span><span class="t2j-badge" id="t2jRequestsBadge"></span></div></button>
         <button type="button" is="emby-button" class="emby-tab-button t2j-nav-btn" data-tab="settings" role="tab" aria-selected="false"><div class="emby-button-foreground"><span id="tabSettingsText">Settings</span></div></button>
     </div>
 
@@ -235,6 +267,55 @@
         <div class="paperList" id="torrentsListTable"></div>
     </div>
 
+    <!-- ==================== TAB: STATUS ==================== -->
+    <div id="t2jTabStatus" class="t2j-tab-content hidden" role="tabpanel">
+        <div class="t2j-sectionHeader">
+            <h2 class="sectionTitle" data-t2j-p3="statusTitle">Status</h2>
+            <div class="t2j-sectionTools">
+                <button type="button" is="emby-button" class="button-flat" id="t2jStatusRefreshBtn"><span class="material-icons t2j-btn-icon" aria-hidden="true">refresh</span><span data-t2j-p3="refresh">Refresh</span></button>
+            </div>
+        </div>
+        <div id="t2jStatusMsg" class="fieldDescription hidden" role="status"></div>
+        <div class="t2j-st-cards" id="t2jStatusCards"></div>
+        <div id="t2jStatusWarnings"></div>
+
+        <div class="verticalSection">
+            <h2 class="sectionTitle" data-t2j-p3="runsTitle">Last runs</h2>
+            <div id="t2jStatusRuns"></div>
+        </div>
+
+        <div class="verticalSection" id="t2jEpisodesStatus">
+            <h2 class="sectionTitle" data-t2j-ep="title">New episodes</h2>
+            <div style="display:flex;align-items:center;gap:1em;flex-wrap:wrap;margin:.4em 0 .8em;">
+                <button is="emby-button" type="button" class="raised" id="t2jEpisodesCheckBtn"><span data-t2j-ep="check">Check now</span></button>
+                <span class="fieldDescription" id="t2jEpisodesNote"></span>
+            </div>
+            <div id="t2jEpisodesList"></div>
+            <h3 class="sectionTitle" style="margin-top:1.2em;font-size:1.05em;" data-t2j-ep="moviesTitle">Placeholder movies</h3>
+            <div id="t2jMoviesList"></div>
+        </div>
+    </div>
+
+    <!-- ==================== TAB: REQUESTS ==================== -->
+    <div id="t2jTabRequests" class="t2j-tab-content hidden" role="tabpanel">
+        <div class="t2j-sectionHeader">
+            <h2 class="sectionTitle" data-t2j-p3="requestsTitle">Requests</h2>
+            <div class="t2j-sectionTools">
+                <div class="selectContainer">
+                    <select is="emby-select" id="t2jRequestsFilter" label="Show">
+                        <option value="open" data-t2j-p3="rqFilterOpen">Open</option>
+                        <option value="pending" data-t2j-p3="rqFilterPending">Waiting for approval</option>
+                        <option value="all" data-t2j-p3="rqFilterAll">All</option>
+                    </select>
+                </div>
+                <button type="button" is="emby-button" class="button-flat" id="t2jRequestsRefreshBtn"><span class="material-icons t2j-btn-icon" aria-hidden="true">refresh</span><span data-t2j-p3="refresh">Refresh</span></button>
+            </div>
+        </div>
+        <div class="fieldDescription" data-t2j-p3="requestsDesc">Users ask for titles they want to watch. An approved movie gets a placeholder and the verified automatic pick; an approved series becomes a placeholder that the new-episode check searches for. Nothing is ever removed from the library by a request.</div>
+        <div id="t2jRequestsMsg" class="fieldDescription hidden" role="status"></div>
+        <div class="paperList" id="t2jRequestsList"></div>
+    </div>
+
     <!-- ==================== TAB: SETTINGS ==================== -->
     <div id="t2jTabSettings" class="t2j-tab-content hidden" role="tabpanel">
         <div id="cfgLoadError" class="fieldDescription t2j-error hidden" role="alert"></div>
@@ -352,13 +433,65 @@
                 <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgAutoEpisodesPlaceholdersCheck"><span data-t2j-ep="placeholders">Also find releases for series that are only placeholders</span></label>
                 <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgAutoMoviesPlaceholdersCheck" checked><span data-t2j-ep="moviePlaceholders">Find releases for movies that are only placeholders</span></label>
 
-                <div style="display:flex;align-items:center;gap:1em;flex-wrap:wrap;margin:.8em 0;">
-                    <button is="emby-button" type="button" class="raised" id="t2jEpisodesCheckBtn"><span data-t2j-ep="check">Check now</span></button>
-                    <span class="fieldDescription" id="t2jEpisodesNote"></span>
+                <div class="fieldDescription" data-t2j-p3="episodesMoved">What the checks found and the "Check now" button are on the Status tab.</div>
+            </div>
+
+            <!-- Requests -->
+            <div class="verticalSection" id="t2jRequestsSettings">
+                <h2 class="sectionTitle" data-t2j-p3="requestsTitle">Requests</h2>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgRequestsEnabledCheck" checked><span data-t2j-p3="rqEnabled">Users can ask for titles ("I want to watch")</span></label>
+                <div class="fieldDescription checkboxFieldDescription" data-t2j-p3="rqEnabledSub">Users who may not search the trackers look titles up on TMDb on the Jellyfin search page and send a request.</div>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgRequestsAutoApproveCheck"><span data-t2j-p3="rqAutoApprove">Approve requests automatically</span></label>
+                <div class="fieldDescription checkboxFieldDescription" data-t2j-p3="rqAutoApproveSub">Otherwise a request waits on the Requests tab until you approve it. Your own requests are always approved.</div>
+                <div class="t2j-fieldRow">
+                    <div class="inputContainer" style="flex:1 1 12em;max-width:16em;margin-bottom:0;">
+                        <input is="emby-input" type="number" min="0" max="1000" step="1" id="cfgRequestsLimitInput" label="Requests per user">
+                    </div>
+                    <div class="inputContainer" style="flex:1 1 12em;max-width:16em;margin-bottom:0;">
+                        <input is="emby-input" type="number" min="1" max="365" step="1" id="cfgRequestsDaysInput" label="Within (days)">
+                    </div>
                 </div>
-                <div id="t2jEpisodesList" style="max-height:26em;overflow:auto;"></div>
-                <h3 class="sectionTitle" style="margin-top:1.2em;font-size:1.05em;" data-t2j-ep="moviesTitle">Placeholder movies</h3>
-                <div id="t2jMoviesList" style="max-height:20em;overflow:auto;"></div>
+                <div class="fieldDescription" data-t2j-p3="rqLimitSub">0 = no limit. Administrators have no limit.</div>
+            </div>
+
+            <!-- Quality profile (shown only when the server supports it) -->
+            <div class="verticalSection hidden" id="t2jQualitySettings">
+                <h2 class="sectionTitle" data-t2j-p3="qTitle">Quality and audio profile</h2>
+                <div class="fieldDescription" data-t2j-p3="qDesc">Used by the automatic pick of new episodes, placeholder movies and requests.</div>
+                <div class="t2j-fieldRow">
+                    <div class="selectContainer">
+                        <select is="emby-select" id="cfgQualityUkrSelect" label="Ukrainian audio">
+                            <option value="required" data-t2j-p3="qUkrRequired">Required</option>
+                            <option value="preferred" data-t2j-p3="qUkrPreferred">Preferred</option>
+                            <option value="any" data-t2j-p3="qUkrAny">Does not matter</option>
+                        </select>
+                    </div>
+                    <div class="selectContainer">
+                        <select is="emby-select" id="cfgQualityResSelect" label="Maximum resolution">
+                            <option value="0" data-t2j-p3="qResAny">No limit</option>
+                            <option value="2160">2160p</option>
+                            <option value="1080">1080p</option>
+                            <option value="720">720p</option>
+                        </select>
+                    </div>
+                    <div class="selectContainer">
+                        <select is="emby-select" id="cfgQualityHdrSelect" label="HDR / Dolby Vision">
+                            <option value="any" data-t2j-p3="qHdrAny">Does not matter</option>
+                            <option value="prefer" data-t2j-p3="qHdrPrefer">Prefer</option>
+                            <option value="avoid" data-t2j-p3="qHdrAvoid">Avoid</option>
+                        </select>
+                    </div>
+                </div>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgQualityDvCheck"><span data-t2j-p3="qDv">Skip Dolby Vision without an HDR10 layer (TVs and projectors without DV)</span></label>
+                <div class="t2j-fieldRow">
+                    <div class="inputContainer" style="flex:1 1 10em;max-width:14em;margin-bottom:0;"><input is="emby-input" type="number" min="0" step="100" id="cfgQualityMinMovieInput" label="Movie at least (MB)"></div>
+                    <div class="inputContainer" style="flex:1 1 10em;max-width:14em;margin-bottom:0;"><input is="emby-input" type="number" min="0" step="100" id="cfgQualityMaxMovieInput" label="Movie at most (MB)"></div>
+                    <div class="inputContainer" style="flex:1 1 10em;max-width:14em;margin-bottom:0;"><input is="emby-input" type="number" min="0" step="100" id="cfgQualityMaxEpisodeInput" label="Episode at most (MB)"></div>
+                </div>
+                <div class="fieldDescription" data-t2j-p3="qSizeSub">0 = no limit.</div>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgUkrUpgradeCheck"><span data-t2j-p3="qUkrUpgrade">Add a Ukrainian-audio version once one appears (the old version stays)</span></label>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgPrewarmCheck"><span data-t2j-p3="qPrewarm">Warm up the next episode while one is playing</span></label>
+                <div class="inputContainer" style="max-width:16em;"><input is="emby-input" type="number" min="0" step="16" id="cfgPrewarmMbInput" label="Warm-up size (MB)"></div>
             </div>
 
             <!-- Indexers -->
@@ -1407,6 +1540,7 @@
         if (phBulkText) phBulkText.placeholder = t.bulkPlaceholder;
 
         renderPresets();
+        t2jP3Apply(page);
         translateCategoryRows(t);
         updateCategorySelects();
         renderHeaderStatus();
@@ -1424,6 +1558,10 @@
                 renderPhResults();
                 renderPhBulk();
             }
+        } else if (window.t2jState.currentTab === 'status') {
+            t2jStatusLoad(page);
+        } else if (window.t2jState.currentTab === 'requests') {
+            t2jRequestsRender(page);
         }
     }
     window.t2jApplyTranslations = applyTranslations;
@@ -1443,7 +1581,7 @@
             running: 'Checking…', none: 'No series checked yet. The first check runs on schedule or with the button.',
             series: 'Series', state: 'State', missing: 'Missing', added: 'Last added', next: 'Next check', watch: 'Watch',
             unsaved: 'Save the settings to apply.', failed: 'Check failed: ',
-            states: { complete: 'up to date', missing: 'waiting for a release', added: 'added', placeholder: 'placeholder', disabled: 'off', no_id: 'no id', error: 'error' }
+            states: { complete: 'up to date', missing: 'waiting for a release', added: 'added', placeholder: 'placeholder', disabled: 'off', no_id: 'no id', error: 'error', duplicate: 'in several folders' }
         },
         uk: {
             title: 'Нові серії', enabled: 'Додавати нові серії автоматично',
@@ -1458,7 +1596,7 @@
             running: 'Перевіряю…', none: 'Серіали ще не перевірялись. Перша перевірка пройде за розкладом або з кнопки.',
             series: 'Серіал', state: 'Стан', missing: 'Бракує', added: 'Додано востаннє', next: 'Наступна перевірка', watch: 'Стежити',
             unsaved: 'Збережіть налаштування, щоб застосувати.', failed: 'Перевірка не вдалася: ',
-            states: { complete: 'усе є', missing: 'чекає роздачі', added: 'додано', placeholder: 'заглушка', disabled: 'вимкнено', no_id: 'немає id', error: 'помилка' }
+            states: { complete: 'усе є', missing: 'чекає роздачі', added: 'додано', placeholder: 'заглушка', disabled: 'вимкнено', no_id: 'немає id', error: 'помилка', duplicate: 'у кількох теках' }
         }
     };
     function t2jEpText() { return T2J_EP_TEXT[getLang()] || T2J_EP_TEXT.en; }
@@ -1469,6 +1607,157 @@
         return isNaN(d) ? '—' : d.toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
     }
 
+    // ---- Status tab, requests tab and the new settings (texts kept apart from I18N) ----------------------------
+    var T2J_P3_TEXT = {
+        en: {
+            tabStatus: 'Status', tabRequests: 'Requests', statusTitle: 'Status', refresh: 'Refresh', runsTitle: 'Last runs',
+            requestsTitle: 'Requests', rqFilterOpen: 'Open', rqFilterPending: 'Waiting for approval', rqFilterAll: 'All', rqFilterLabel: 'Show',
+            requestsDesc: 'Users ask for titles they want to watch. An approved movie gets a placeholder and the verified automatic pick; an approved series becomes a placeholder that the new-episode check searches for. Nothing is ever removed from the library by a request.',
+            episodesMoved: 'What the checks found and the "Check now" button are on the Status tab.',
+            rqEnabled: 'Users can ask for titles ("I want to watch")',
+            rqEnabledSub: 'Users who may not search the trackers look titles up on TMDb on the Jellyfin search page and send a request.',
+            rqAutoApprove: 'Approve requests automatically',
+            rqAutoApproveSub: 'Otherwise a request waits on the Requests tab until you approve it. Your own requests are always approved.',
+            rqLimit: 'Requests per user', rqDays: 'Within (days)', rqLimitSub: '0 = no limit. Administrators have no limit.',
+            qTitle: 'Quality and audio profile', qDesc: 'Used by the automatic pick of new episodes, placeholder movies and requests.',
+            qUkr: 'Ukrainian audio', qUkrRequired: 'Required', qUkrPreferred: 'Preferred', qUkrAny: 'Does not matter',
+            qRes: 'Maximum resolution', qResAny: 'No limit', qHdr: 'HDR / Dolby Vision', qHdrAny: 'Does not matter', qHdrPrefer: 'Prefer', qHdrAvoid: 'Avoid',
+            qDv: 'Skip Dolby Vision without an HDR10 layer (TVs and projectors without DV)',
+            qMinMovie: 'Movie at least (MB)', qMaxMovie: 'Movie at most (MB)', qMaxEpisode: 'Episode at most (MB)', qSizeSub: '0 = no limit.',
+            qUkrUpgrade: 'Add a Ukrainian-audio version once one appears (the old version stays)',
+            qPrewarm: 'Warm up the next episode while one is playing', qPrewarmMb: 'Warm-up size (MB)',
+            torrServer: 'TorrServer', online: 'connected', offline: 'not reachable', torrents: 'torrents', version: 'version',
+            storage: 'Disk', free: 'free', of: 'of', uses: { cache: 'cache', media: 'library', data: 'Jellyfin data' },
+            cache: 'TorrServer cache', cacheBudget: 'limit per torrent', cacheUsed: 'in the cache folder', cacheUnknown: 'size not known (folder not visible to Jellyfin or too large to count quickly)', cacheMemory: 'kept in memory',
+            backlog: 'Waiting', seriesMissing: 'series wait for episodes', seriesPlaceholder: 'series placeholders', seriesError: 'series with a problem',
+            moviesWaiting: 'movie placeholders wait for a release', moviesError: 'movie placeholders with a problem', requestsPending: 'requests wait for approval', requestsOpen: 'approved requests not ready yet',
+            warnEpisodesOff: 'New episodes are not added automatically (Settings, New episodes).',
+            warnMoviesOff: 'Movie placeholders are not searched for automatically (Settings, New episodes).',
+            warnSyncOff: 'The scheduled library sync is off.',
+            warnSeriesPlaceholders: 'Series placeholders are only searched for when someone requested them (Settings, New episodes).',
+            noRuns: 'No runs recorded yet.', kinds: { sync: 'Library sync', episodes: 'New episodes', movies: 'Placeholder movies', request: 'Request' },
+            outcomes: { running: 'running', ok: 'done', failed: 'failed', cancelled: 'cancelled', skipped: 'skipped' },
+            triggers: { schedule: 'scheduled', manual: 'by hand' },
+            counts: { checked: 'checked', searched: 'searched', added: 'added', synced: 'synced', failed: 'failed', waiting: 'waiting', removed: 'removed' },
+            colJob: 'Job', colStarted: 'Started', colTook: 'Took', colResult: 'Result',
+            loadFailed: 'Could not load: ', candidates: 'Why ({n} candidates)', rejected: 'rejected', picked: 'taken', acceptable: 'acceptable',
+            noRequests: 'No requests.', approve: 'Approve', retry: 'Start again', reject: 'Reject', remove: 'Remove',
+            rejectPrompt: 'Why is it rejected? (the user sees this; optional)', removeConfirm: 'Remove this request? The library is not touched.',
+            requestedBy: 'requested by', alsoBy: '+{n} more', approvedBy: 'approved by', rejectedBy: 'rejected by',
+            rqStates: { pending: 'Waiting for approval', rejected: 'Rejected', searching: 'Looking for a release', ready: 'Ready', not_found: 'No release yet', error: 'Problem' },
+            nextCheck: 'next check', open: 'Open', savedWatch: 'Saved.', kindMovie: 'Movie', kindSeries: 'Series'
+        },
+        uk: {
+            tabStatus: 'Стан', tabRequests: 'Запити', statusTitle: 'Стан', refresh: 'Оновити', runsTitle: 'Останні прогони',
+            requestsTitle: 'Запити', rqFilterOpen: 'Відкриті', rqFilterPending: 'Чекають схвалення', rqFilterAll: 'Усі', rqFilterLabel: 'Показати',
+            requestsDesc: 'Користувачі просять те, що хочуть подивитися. Схвалений фільм отримує заглушку й перевірений автопідбір; схвалений серіал стає заглушкою, для якої шукає перевірка нових серій. Запит ніколи нічого не видаляє з медіатеки.',
+            episodesMoved: 'Що знайшли перевірки, і кнопка «Перевірити зараз» — на вкладці «Стан».',
+            rqEnabled: 'Користувачі можуть просити фільми й серіали («Хочу подивитися»)',
+            rqEnabledSub: 'Користувачі, яким не можна шукати на трекерах, знаходять назву в TMDb на сторінці пошуку Jellyfin і надсилають запит.',
+            rqAutoApprove: 'Схвалювати запити автоматично',
+            rqAutoApproveSub: 'Інакше запит чекає на вкладці «Запити», доки ви його не схвалите. Ваші власні запити схвалюються одразу.',
+            rqLimit: 'Запитів на користувача', rqDays: 'За (днів)', rqLimitSub: '0 = без обмеження. Для адміністраторів обмеження немає.',
+            qTitle: 'Профіль якості й озвучки', qDesc: 'Діє в автопідборі нових серій, фільмів-заглушок і запитів.',
+            qUkr: 'Українська озвучка', qUkrRequired: 'Обов\'язково', qUkrPreferred: 'Бажано', qUkrAny: 'Байдуже',
+            qRes: 'Максимальна роздільність', qResAny: 'Без межі', qHdr: 'HDR / Dolby Vision', qHdrAny: 'Байдуже', qHdrPrefer: 'Віддавати перевагу', qHdrAvoid: 'Уникати',
+            qDv: 'Пропускати Dolby Vision без шару HDR10 (ТВ і проєктори без DV)',
+            qMinMovie: 'Фільм щонайменше (МБ)', qMaxMovie: 'Фільм щонайбільше (МБ)', qMaxEpisode: 'Серія щонайбільше (МБ)', qSizeSub: '0 = без межі.',
+            qUkrUpgrade: 'Додавати версію з українською озвучкою, щойно вона з\'явиться (стара версія лишається)',
+            qPrewarm: 'Прогрівати наступну серію, поки дивляться поточну', qPrewarmMb: 'Обсяг прогріву (МБ)',
+            torrServer: 'TorrServer', online: 'підключено', offline: 'недоступний', torrents: 'торентів', version: 'версія',
+            storage: 'Диск', free: 'вільно', of: 'з', uses: { cache: 'кеш', media: 'медіатека', data: 'дані Jellyfin' },
+            cache: 'Кеш TorrServer', cacheBudget: 'ліміт на торент', cacheUsed: 'у теці кешу', cacheUnknown: 'розмір невідомий (тека не видна Jellyfin або завелика для швидкого підрахунку)', cacheMemory: 'у пам\'яті',
+            backlog: 'Чекає', seriesMissing: 'серіалів чекають серій', seriesPlaceholder: 'серіалів-заглушок', seriesError: 'серіалів з проблемою',
+            moviesWaiting: 'фільмів-заглушок чекають роздачі', moviesError: 'фільмів-заглушок з проблемою', requestsPending: 'запитів чекають схвалення', requestsOpen: 'схвалених запитів ще не готові',
+            warnEpisodesOff: 'Нові серії не додаються автоматично (Налаштування → Нові серії).',
+            warnMoviesOff: 'Для фільмів-заглушок роздачі не шукаються автоматично (Налаштування → Нові серії).',
+            warnSyncOff: 'Планова синхронізація медіатеки вимкнена.',
+            warnSeriesPlaceholders: 'Для серіалів-заглушок роздачі шукаються, лише якщо їх запитали (Налаштування → Нові серії).',
+            noRuns: 'Прогонів ще не було.', kinds: { sync: 'Синхронізація', episodes: 'Нові серії', movies: 'Фільми-заглушки', request: 'Запит' },
+            outcomes: { running: 'триває', ok: 'готово', failed: 'помилка', cancelled: 'скасовано', skipped: 'пропущено' },
+            triggers: { schedule: 'за розкладом', manual: 'вручну' },
+            counts: { checked: 'перевірено', searched: 'шукали', added: 'додано', synced: 'синхронізовано', failed: 'помилок', waiting: 'чекають', removed: 'прибрано' },
+            colJob: 'Завдання', colStarted: 'Початок', colTook: 'Тривало', colResult: 'Результат',
+            loadFailed: 'Не вдалося завантажити: ', candidates: 'Чому ({n} кандидатів)', rejected: 'відхилено', picked: 'взято', acceptable: 'підходить',
+            noRequests: 'Запитів немає.', approve: 'Схвалити', retry: 'Почати знову', reject: 'Відхилити', remove: 'Прибрати',
+            rejectPrompt: 'Чому відхилено? (побачить користувач; необов\'язково)', removeConfirm: 'Прибрати цей запит? Медіатека не зміниться.',
+            requestedBy: 'запит від', alsoBy: '+{n} ще', approvedBy: 'схвалив', rejectedBy: 'відхилив',
+            rqStates: { pending: 'Чекає схвалення', rejected: 'Відхилено', searching: 'Шукаю роздачу', ready: 'Готово', not_found: 'Немає роздачі', error: 'Проблема' },
+            nextCheck: 'наступна перевірка', open: 'Відкрити', savedWatch: 'Збережено.', kindMovie: 'Фільм', kindSeries: 'Серіал'
+        }
+    };
+    function p3Text() { return T2J_P3_TEXT[getLang()] || T2J_P3_TEXT.en; }
+
+    // Rejection codes of the automatic pick (see the server's PickCandidateDto), as short words.
+    var T2J_REJECTIONS = {
+        en: { not_freeleech: 'not freeleech', no_seeders: 'no seeders', id_conflict: 'another id', id_missing: 'no IMDb/TMDb id', not_single_movie: 'not a single movie', title_or_year_mismatch: 'title or year differ', unsafe_files: 'unsafe files', ambiguous_files: 'not exactly one video file', file_title_mismatch: 'file name differs', metadata_unavailable: '.torrent not downloaded', hash_mismatch: 'hash mismatch', torrent_already_present: 'torrent already present', no_ukrainian: 'no Ukrainian audio', resolution_too_high: 'resolution above the limit', too_large: 'too large', too_small: 'too small', dv_without_hdr: 'DV without HDR10', title_mismatch: 'no id, title not exact', wrong_season: 'another season', nothing_new: 'nothing new', no_wanted_episodes: 'no wanted episodes', already_held: 'already held', other_release: 'other release (off)', no_torrent_file: 'magnet only', torrserver_rejected: 'TorrServer refused it', torrserver_unavailable: 'TorrServer not reachable', write_failed: 'write failed', file_metadata_mismatch: 'files differ from the .torrent', intake_superseded: 'superseded', recovery_pending: 'recovery pending' },
+        uk: { not_freeleech: 'не freeleech', no_seeders: 'немає сідів', id_conflict: 'інший id', id_missing: 'без IMDb/TMDb id', not_single_movie: 'не один фільм', title_or_year_mismatch: 'назва чи рік не збігаються', unsafe_files: 'небезпечні файли', ambiguous_files: 'не рівно один відеофайл', file_title_mismatch: 'назва файлу не збігається', metadata_unavailable: '.torrent не завантажився', hash_mismatch: 'хеш не збігається', torrent_already_present: 'торент уже є', no_ukrainian: 'без української озвучки', resolution_too_high: 'роздільність понад межу', too_large: 'завеликий', too_small: 'замалий', dv_without_hdr: 'DV без HDR10', title_mismatch: 'без id, назва не точна', wrong_season: 'інший сезон', nothing_new: 'немає нових серій', no_wanted_episodes: 'немає потрібних серій', already_held: 'уже є', other_release: 'інший реліз (вимкнено)', no_torrent_file: 'лише magnet', torrserver_rejected: 'TorrServer не прийняв', torrserver_unavailable: 'TorrServer недоступний', write_failed: 'не вдалося записати', file_metadata_mismatch: 'файли не збігаються з .torrent', intake_superseded: 'перебито іншим додаванням', recovery_pending: 'чекає відновлення' }
+    };
+    function rejectionWord(code) {
+        var map = T2J_REJECTIONS[getLang()] || T2J_REJECTIONS.en;
+        return map[code] || code || '';
+    }
+
+    // Texts of the elements marked data-t2j-p3 and the labels of the new inputs and selects.
+    function t2jP3Apply(page) {
+        if (!page) return;
+        var t = p3Text();
+        page.querySelectorAll('[data-t2j-p3]').forEach(function (el) {
+            var text = t[el.getAttribute('data-t2j-p3')];
+            if (typeof text === 'string') el.textContent = text;
+        });
+        var labels = {
+            cfgRequestsLimitInput: t.rqLimit, cfgRequestsDaysInput: t.rqDays, t2jRequestsFilter: t.rqFilterLabel,
+            cfgQualityUkrSelect: t.qUkr, cfgQualityResSelect: t.qRes, cfgQualityHdrSelect: t.qHdr,
+            cfgQualityMinMovieInput: t.qMinMovie, cfgQualityMaxMovieInput: t.qMaxMovie, cfgQualityMaxEpisodeInput: t.qMaxEpisode,
+            cfgPrewarmMbInput: t.qPrewarmMb
+        };
+        Object.keys(labels).forEach(function (id) {
+            var el = page.querySelector('#' + id);
+            if (el) setFieldLabel(el, labels[id]);
+        });
+    }
+
+    function t2jFmtBytes(bytes) {
+        var n = Number(bytes);
+        if (!isFinite(n) || n <= 0) return '0 B';
+        var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        var i = 0;
+        while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+        return (i >= 3 ? n.toFixed(1) : String(Math.round(n))) + ' ' + units[i];
+    }
+
+    function t2jDuration(from, to) {
+        var a = new Date(from).getTime(), b = to ? new Date(to).getTime() : Date.now();
+        if (!isFinite(a) || !isFinite(b) || b < a) return '—';
+        var s = Math.round((b - a) / 1000);
+        if (s < 60) return s + ' s';
+        var m = Math.floor(s / 60);
+        if (m < 60) return m + ' min ' + (s % 60) + ' s';
+        return Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+    }
+
+    // "Why (N candidates)": the rejection counts and the candidates of the last automatic check, folded.
+    function t2jWhyDetails(entry) {
+        var list = Array.isArray(entry.Candidates) ? entry.Candidates : [];
+        var counts = entry.RejectionCounts && typeof entry.RejectionCounts === 'object' ? entry.RejectionCounts : null;
+        if (!list.length && !(counts && Object.keys(counts).length)) return '';
+        var t = p3Text();
+        var html = '<details class="t2j-why-details"><summary>' + escapeHtml(fmt(t.candidates, { n: list.length })) + '</summary>';
+        if (counts && Object.keys(counts).length) {
+            html += '<div class="fieldDescription">' + Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; })
+                .map(function (k) { return escapeHtml(rejectionWord(k) + ': ' + counts[k]); }).join(' · ') + '</div>';
+        }
+        if (list.length) {
+            html += '<ul>' + list.slice(0, 12).map(function (c) {
+                var verdict = c.Picked ? t.picked : c.Rejection ? rejectionWord(c.Rejection) + (c.RejectionDetail ? ' (' + c.RejectionDetail + ')' : '') : t.acceptable;
+                var bits = [c.Indexer, c.Size ? t2jFmtBytes(c.Size) : '', (parseInt(c.Seeders, 10) || 0) + ' ↑', c.IsFreeleech ? 'freeleech' : ''].filter(Boolean).join(' · ');
+                return '<li><span' + (c.Rejection ? ' class="t2j-error"' : '') + '>' + escapeHtml(verdict) + '</span> — ' + escapeHtml(c.Title || '') + ' <span class="fieldDescription">' + escapeHtml(bits) + '</span></li>';
+            }).join('') + '</ul>';
+        }
+        return html + '</details>';
+    }
+
     function t2jEpisodesRender(page, data) {
         var t = t2jEpText();
         var list = page.querySelector('#t2jEpisodesList');
@@ -1476,7 +1765,7 @@
         var button = page.querySelector('#t2jEpisodesCheckBtn');
         if (!list) return;
         if (button) button.disabled = !!data.running;
-        if (note) note.textContent = data.running ? t.running : '';
+        if (note && (data.running || note.textContent === t.running)) note.textContent = data.running ? t.running : '';
         var series = data.series || [];
         if (!series.length) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.none) + '</div>'; return; }
         var disabled = (window.t2jState && window.t2jState.episodesDisabled) || [];
@@ -1484,19 +1773,20 @@
             var id = s.TmdbId == null ? '' : String(s.TmdbId);
             var watched = id && disabled.indexOf(id) < 0;
             var stateText = t.states[s.State] || s.State || '';
-            var detail = s.Message ? '<div class="fieldDescription" style="margin:0;">' + escapeHtml(s.Message) + '</div>' : '';
-            var added = s.LastAdded ? escapeHtml(s.LastAdded) + '<div class="fieldDescription" style="margin:0;">' + t2jEpDate(s.LastAddedUtc) + '</div>' : '—';
+            var detail = s.Message ? '<div class="fieldDescription">' + escapeHtml(s.Message) + '</div>' : '';
+            var added = s.LastAdded ? escapeHtml(s.LastAdded) + '<div class="fieldDescription">' + t2jEpDate(s.LastAddedUtc) + '</div>' : '—';
             var toggle = id ? '<input type="checkbox" data-t2j-ep-watch="' + escapeHtml(id) + '"' + (watched ? ' checked' : '') + ' aria-label="' + escapeHtml(t.watch + ': ' + s.Name) + '">' : '';
-            return '<tr><td style="padding:.35em .6em .35em 0;">' + toggle + '</td>' +
-                '<td style="padding:.35em .6em;">' + escapeHtml(s.Name) + '</td>' +
-                '<td style="padding:.35em .6em;">' + escapeHtml(stateText) + detail + '</td>' +
-                '<td style="padding:.35em .6em;">' + escapeHtml((s.Missing || []).join(', ') || '—') + '</td>' +
-                '<td style="padding:.35em .6em;">' + added + '</td>' +
-                '<td style="padding:.35em 0 .35em .6em;white-space:nowrap;">' + t2jEpDate(s.NextCheckUtc) + '</td></tr>';
+            var name = s.ItemId ? '<a is="emby-linkbutton" class="button-link" href="#/details?id=' + encodeURIComponent(s.ItemId) + '">' + escapeHtml(s.Name) + '</a>' : escapeHtml(s.Name);
+            return '<tr><td>' + toggle + '</td>' +
+                '<td data-label="' + escapeHtml(t.series) + '">' + name + '</td>' +
+                '<td data-label="' + escapeHtml(t.state) + '">' + escapeHtml(stateText) + detail + t2jWhyDetails(s) + '</td>' +
+                '<td data-label="' + escapeHtml(t.missing) + '">' + escapeHtml((s.Missing || []).join(', ') || '—') + '</td>' +
+                '<td data-label="' + escapeHtml(t.added) + '">' + added + '</td>' +
+                '<td data-label="' + escapeHtml(t.next) + '" style="white-space:nowrap;">' + t2jEpDate(s.NextCheckUtc) + '</td></tr>';
         }).join('');
-        list.innerHTML = '<table style="width:100%;border-collapse:collapse;text-align:left;font-size:.92em;"><thead><tr>' +
-            ['', t.series, t.state, t.missing, t.added, t.next].map(function (h) { return '<th style="padding:.35em .6em;opacity:.7;font-weight:500;">' + escapeHtml(h) + '</th>'; }).join('') +
-            '</tr></thead><tbody>' + rows + '</tbody></table>';
+        list.innerHTML = '<div class="t2j-table-wrap"><table class="t2j-table"><thead><tr>' +
+            ['', t.series, t.state, t.missing, t.added, t.next].map(function (h) { return '<th>' + escapeHtml(h) + '</th>'; }).join('') +
+            '</tr></thead><tbody>' + rows + '</tbody></table></div>';
     }
 
     function t2jMoviesRender(page, data) {
@@ -1507,14 +1797,14 @@
         if (!movies.length) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.moviesNone) + '</div>'; return; }
         var rows = movies.map(function (m) {
             var stateText = (t.movieStates && t.movieStates[m.State]) || m.State || '';
-            var detail = m.Message ? '<div class="fieldDescription" style="margin:0;">' + escapeHtml(m.Message) + '</div>' : '';
-            return '<tr><td style="padding:.35em .6em .35em 0;">' + escapeHtml(m.Name) + '</td>' +
-                '<td style="padding:.35em .6em;">' + escapeHtml(stateText) + detail + '</td>' +
-                '<td style="padding:.35em 0 .35em .6em;white-space:nowrap;">' + t2jEpDate(m.State === 'added' ? m.AddedUtc : m.NextCheckUtc) + '</td></tr>';
+            var detail = m.Message ? '<div class="fieldDescription">' + escapeHtml(m.Message) + '</div>' : '';
+            return '<tr><td data-label="' + escapeHtml(t.movie) + '">' + escapeHtml(m.Name) + '</td>' +
+                '<td data-label="' + escapeHtml(t.state) + '">' + escapeHtml(stateText) + detail + t2jWhyDetails(m) + '</td>' +
+                '<td data-label="' + escapeHtml(t.next) + '" style="white-space:nowrap;">' + t2jEpDate(m.State === 'added' ? m.AddedUtc : m.NextCheckUtc) + '</td></tr>';
         }).join('');
-        list.innerHTML = '<table style="width:100%;border-collapse:collapse;text-align:left;font-size:.92em;"><thead><tr>' +
-            [t.movie, t.state, t.next].map(function (h) { return '<th style="padding:.35em .6em;opacity:.7;font-weight:500;">' + escapeHtml(h) + '</th>'; }).join('') +
-            '</tr></thead><tbody>' + rows + '</tbody></table>';
+        list.innerHTML = '<div class="t2j-table-wrap"><table class="t2j-table"><thead><tr>' +
+            [t.movie, t.state, t.next].map(function (h) { return '<th>' + escapeHtml(h) + '</th>'; }).join('') +
+            '</tr></thead><tbody>' + rows + '</tbody></table></div>';
     }
 
     async function t2jEpisodesLoad(page) {
@@ -1528,12 +1818,28 @@
         } catch (e) { console.error(e); return null; }
     }
 
+    // The "watch" toggles of the series list save at once (a partial settings save of the one list).
+    async function t2jSaveWatchList(page) {
+        var note = page.querySelector('#t2jEpisodesNote');
+        try {
+            var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Settings'), {
+                method: 'POST',
+                headers: getAuthHeaders(),
+                body: JSON.stringify({ AutoEpisodesDisabledSeries: window.t2jState.episodesDisabled || [] })
+            });
+            if (!res.ok) throw new Error(await readHttpError(res));
+            if (window.t2jState.config) window.t2jState.config.AutoEpisodesDisabledSeries = (window.t2jState.episodesDisabled || []).slice();
+            if (note) note.textContent = p3Text().savedWatch;
+        } catch (e) {
+            showToast(t2jEpText().failed + e.message);
+        }
+    }
+
     function t2jEpisodesInit(page) {
         var t = t2jEpText();
         page.querySelectorAll('[data-t2j-ep]').forEach(function (el) { var text = t[el.getAttribute('data-t2j-ep')]; if (text) el.textContent = text; });
         var interval = page.querySelector('#cfgAutoEpisodesIntervalInput');
         if (interval) { interval.setAttribute('label', t.interval); var label = interval.parentElement && interval.parentElement.querySelector('label'); if (label) label.textContent = t.interval; }
-        t2jEpisodesLoad(page);
         if (page.dataset.t2jEpBound) return;
         page.dataset.t2jEpBound = '1';
         var button = page.querySelector('#t2jEpisodesCheckBtn');
@@ -1546,10 +1852,15 @@
                 var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Episodes/Check'), { method: 'POST', headers: getAuthHeaders() });
                 if (!res.ok && res.status !== 409) { showToast(text.failed + (await readHttpError(res))); button.disabled = false; if (note) note.textContent = ''; return; }
             } catch (e) { showToast(text.failed + e.message); button.disabled = false; if (note) note.textContent = ''; return; }
+            // Followed while the Status tab is on screen (every 4 s, at most 10 minutes).
             var polls = 0;
             var timer = setInterval(async function () {
+                if (window.t2jState.currentTab !== 'status' || document.hidden) return;
                 var data = await t2jEpisodesLoad(page);
-                if (++polls > 150 || (data && !data.running)) clearInterval(timer);
+                if (++polls > 150 || (data && !data.running)) {
+                    clearInterval(timer);
+                    t2jStatusLoad(page);
+                }
             }, 4000);
         });
         var list = page.querySelector('#t2jEpisodesList');
@@ -1560,11 +1871,239 @@
             var disabled = (window.t2jState.episodesDisabled || []).filter(function (x) { return x !== id; });
             if (!box.checked) disabled.push(id);
             window.t2jState.episodesDisabled = disabled;
-            var note = page.querySelector('#t2jEpisodesNote');
-            if (note) note.textContent = t2jEpText().unsaved;
+            t2jSaveWatchList(page);
         });
     }
+
+    // ---- Status tab ---------------------------------------------------------------------------------------------
+
+    function t2jStatusMsg(page, text) {
+        var box = page.querySelector('#t2jStatusMsg');
+        if (!box) return;
+        box.textContent = text || '';
+        box.classList.toggle('hidden', !text);
+    }
+
+    async function t2jStatusLoad(page) {
+        page = page || getPage();
+        if (!page) return;
+        t2jEpisodesInit(page);
+        // The watch toggles need the stored list of series that are not watched.
+        if (!window.t2jState.episodesDisabled && !window.t2jState.config) {
+            try {
+                var cfgRes = await fetch(getApiUrl('Plugins/Torr2Jelly/Settings'), { headers: getAuthHeaders() });
+                if (cfgRes.ok) {
+                    var cfg = await cfgRes.json();
+                    window.t2jState.episodesDisabled = (cfg.AutoEpisodesDisabledSeries || []).map(String);
+                }
+            } catch (e) { }
+        }
+        t2jEpisodesLoad(page);
+        try {
+            var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Overview'), { headers: getAuthHeaders() });
+            if (!res.ok) throw new Error(await readHttpError(res));
+            var data = await res.json();
+            t2jStatusMsg(page, '');
+            t2jStatusRender(page, data);
+            t2jSetRequestsBadge(page, data.RequestsPending);
+        } catch (e) {
+            t2jStatusMsg(page, p3Text().loadFailed + e.message);
+        }
+    }
+
+    function t2jBarClass(ratio) {
+        return ratio >= 0.95 ? ' is-bad' : ratio >= 0.85 ? ' is-warn' : '';
+    }
+
+    function t2jStatusRender(page, data) {
+        var t = p3Text();
+        var cards = page.querySelector('#t2jStatusCards');
+        if (cards) {
+            var ts = data.TorrServer || {};
+            var html = '<div class="t2j-st-card"><h3><span class="t2j-dot ' + (ts.Online ? 'is-ok' : 'is-error') + '"></span>' + escapeHtml(t.torrServer) + '</h3>'
+                + '<div class="fieldDescription">' + escapeHtml(ts.Online ? t.online : t.offline) + (ts.Version ? ' · ' + escapeHtml(t.version + ' ' + ts.Version) : '') + '</div>'
+                + (ts.ActiveTorrents != null ? '<div class="fieldDescription">' + escapeHtml(ts.ActiveTorrents + ' ' + t.torrents) + '</div>' : '')
+                + (!ts.Online && ts.Message ? '<div class="fieldDescription t2j-error">' + escapeHtml(ts.Message) + '</div>' : '')
+                + '</div>';
+
+            (data.Storage || []).forEach(function (d) {
+                var total = Number(d.TotalBytes) || 0, free = Number(d.FreeBytes) || 0;
+                var ratio = total > 0 ? (total - free) / total : 0;
+                var uses = (d.Uses || []).map(function (u) { return (t.uses && t.uses[u]) || u; }).join(', ');
+                html += '<div class="t2j-st-card"><h3>' + escapeHtml(t.storage + ': ' + uses) + '</h3>'
+                    + '<div class="t2j-st-bar' + t2jBarClass(ratio) + '" role="img" aria-label="' + Math.round(ratio * 100) + '%"><span style="width:' + Math.min(100, Math.round(ratio * 100)) + '%"></span></div>'
+                    + '<div class="fieldDescription">' + escapeHtml(t2jFmtBytes(free) + ' ' + t.free + ' ' + t.of + ' ' + t2jFmtBytes(total)) + '</div>'
+                    + '<div class="fieldDescription" title="' + escapeHtml(d.Path) + '">' + escapeHtml(d.Path) + '</div></div>';
+            });
+
+            var c = data.Cache || {};
+            var cacheLines = '';
+            if (!c.UseDiskCache) cacheLines += '<div class="fieldDescription">' + escapeHtml(t.cacheMemory) + '</div>';
+            if (c.BudgetMb) cacheLines += '<div class="fieldDescription">' + escapeHtml(t.cacheBudget + ': ' + t2jFmtBytes(c.BudgetMb * 1048576)) + '</div>';
+            if (c.Path) {
+                cacheLines += c.UsedBytes != null
+                    ? '<div class="fieldDescription">' + escapeHtml(t2jFmtBytes(c.UsedBytes) + ' ' + t.cacheUsed) + '</div>'
+                    : '<div class="fieldDescription">' + escapeHtml(t.cacheUnknown) + '</div>';
+                cacheLines += '<div class="fieldDescription" title="' + escapeHtml(c.Path) + '">' + escapeHtml(c.Path) + '</div>';
+            }
+            html += '<div class="t2j-st-card"><h3>' + escapeHtml(t.cache) + '</h3>' + cacheLines + '</div>';
+
+            var series = data.Series || {}, movies = data.Movies || {};
+            var backlog = [
+                [series.missing, t.seriesMissing], [series.placeholder, t.seriesPlaceholder], [(series.error || 0) + (series.no_id || 0) + (series.duplicate || 0), t.seriesError],
+                [movies.waiting, t.moviesWaiting], [(movies.error || 0) + (movies.no_id || 0), t.moviesError],
+                [data.RequestsPending, t.requestsPending], [data.RequestsOpen, t.requestsOpen]
+            ].filter(function (p) { return p[0] > 0; });
+            html += '<div class="t2j-st-card"><h3>' + escapeHtml(t.backlog) + '</h3>'
+                + (backlog.length ? backlog.map(function (p) { return '<div class="fieldDescription">' + escapeHtml(p[0] + ' ' + p[1]) + '</div>'; }).join('') : '<div class="fieldDescription">—</div>')
+                + '</div>';
+            cards.innerHTML = html;
+        }
+
+        var warnings = page.querySelector('#t2jStatusWarnings');
+        if (warnings) {
+            var w = [];
+            if (data.AutoSyncTorrents === false) w.push(t.warnSyncOff);
+            if (data.AutoEpisodesEnabled === false) w.push(t.warnEpisodesOff);
+            if (data.AutoMoviesFillPlaceholders === false) w.push(t.warnMoviesOff);
+            if (data.AutoEpisodesFillPlaceholders === false && (data.Series || {}).placeholder > 0) w.push(t.warnSeriesPlaceholders);
+            warnings.innerHTML = w.map(function (x) { return '<div class="fieldDescription t2j-st-warn">' + escapeHtml(x) + '</div>'; }).join('');
+        }
+
+        var runs = page.querySelector('#t2jStatusRuns');
+        if (runs) {
+            var list = data.Runs || [];
+            if (!list.length) {
+                runs.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.noRuns) + '</div>';
+            } else {
+                runs.innerHTML = '<div class="t2j-table-wrap"><table class="t2j-table"><thead><tr>'
+                    + [t.colJob, t.colStarted, t.colTook, t.colResult].map(function (h) { return '<th>' + escapeHtml(h) + '</th>'; }).join('')
+                    + '</tr></thead><tbody>' + list.map(function (r) {
+                        var counts = r.Counts || {};
+                        var countText = Object.keys(counts).filter(function (k) { return counts[k] > 0; })
+                            .map(function (k) { return ((t.counts && t.counts[k]) || k) + ' ' + counts[k]; }).join(' · ');
+                        var outcome = (t.outcomes && t.outcomes[r.Outcome]) || r.Outcome;
+                        var bad = r.Outcome === 'failed';
+                        return '<tr><td data-label="' + escapeHtml(t.colJob) + '">' + escapeHtml((t.kinds && t.kinds[r.Kind]) || r.Kind)
+                            + '<div class="fieldDescription">' + escapeHtml((t.triggers && t.triggers[r.Trigger]) || r.Trigger || '') + '</div></td>'
+                            + '<td data-label="' + escapeHtml(t.colStarted) + '" style="white-space:nowrap;">' + t2jEpDate(r.StartedUtc) + '</td>'
+                            + '<td data-label="' + escapeHtml(t.colTook) + '" style="white-space:nowrap;">' + escapeHtml(t2jDuration(r.StartedUtc, r.FinishedUtc)) + '</td>'
+                            + '<td data-label="' + escapeHtml(t.colResult) + '"><span' + (bad ? ' class="t2j-error"' : '') + '>' + escapeHtml(outcome) + (r.Error ? ': ' + escapeHtml(r.Error) : '') + '</span>'
+                            + (countText ? '<div class="fieldDescription">' + escapeHtml(countText) + '</div>' : '')
+                            + (r.Summary ? '<div class="fieldDescription">' + escapeHtml(r.Summary) + '</div>' : '') + '</td></tr>';
+                    }).join('') + '</tbody></table></div>';
+            }
+        }
+    }
+
+    // ---- Requests tab -------------------------------------------------------------------------------------------
+
+    function t2jSetRequestsBadge(page, count) {
+        var badge = page && page.querySelector('#t2jRequestsBadge');
+        if (badge) badge.textContent = count > 0 ? String(count) : '';
+    }
+
+    async function t2jRequestsBadgeLoad(page) {
+        try {
+            var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Requests/Config'), { headers: getAuthHeaders() });
+            if (!res.ok) return;
+            var cfg = await res.json();
+            t2jSetRequestsBadge(page, cfg.PendingForAdmin);
+        } catch (e) { }
+    }
+
+    async function t2jRequestsLoad(page) {
+        page = page || getPage();
+        if (!page) return;
+        var msg = page.querySelector('#t2jRequestsMsg');
+        try {
+            var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Requests?all=true'), { headers: getAuthHeaders() });
+            if (!res.ok) throw new Error(await readHttpError(res));
+            window.t2jState.requests = await res.json();
+            if (msg) msg.classList.add('hidden');
+            t2jRequestsRender(page);
+        } catch (e) {
+            if (msg) { msg.textContent = p3Text().loadFailed + e.message; msg.classList.remove('hidden'); }
+        }
+    }
+
+    function t2jRequestsRender(page) {
+        var list = page.querySelector('#t2jRequestsList');
+        if (!list) return;
+        var t = p3Text();
+        var filter = (page.querySelector('#t2jRequestsFilter') || {}).value || 'open';
+        var all = window.t2jState.requests || [];
+        t2jSetRequestsBadge(page, all.filter(function (r) { return r.State === 'pending'; }).length);
+        var shown = all.filter(function (r) {
+            if (filter === 'pending') return r.State === 'pending';
+            if (filter === 'open') return r.State !== 'ready' && r.State !== 'rejected';
+            return true;
+        });
+        if (!shown.length) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.noRequests) + '</div>'; return; }
+        list.innerHTML = shown.map(function (r) {
+            var poster = /^https:\/\/image\.tmdb\.org\/t\/p\/[A-Za-z0-9_\/.\-]+$/.test(String(r.PosterUrl || ''))
+                ? '<div class="listItemImage t2j-rq-poster" style="background-image:url(\'' + escapeHtml(r.PosterUrl) + '\')" aria-hidden="true"></div>'
+                : mi(r.Kind === 'series' ? 'tv' : 'movie', 'listItemIcon');
+            var heading = (r.Title || '') + (r.Year ? ' (' + r.Year + ')' : '');
+            var who = [t.requestedBy + ' ' + (r.UserName || '?') + (r.Requesters > 1 ? ' ' + fmt(t.alsoBy, { n: r.Requesters - 1 }) : ''), t2jEpDate(r.CreatedUtc)];
+            if (r.DecidedBy && r.Status === 'approved') who.push(t.approvedBy + ' ' + r.DecidedBy);
+            if (r.DecidedBy && r.Status === 'rejected') who.push(t.rejectedBy + ' ' + r.DecidedBy);
+            var detail = [];
+            if (r.Message) detail.push(r.Message);
+            else if (r.Reason && r.State !== 'ready') detail.push(r.Reason);
+            if (r.Note) detail.push(r.Note);
+            if (r.NextCheckUtc && r.State === 'not_found') detail.push(t.nextCheck + ' ' + t2jEpDate(r.NextCheckUtc));
+            var actions = '';
+            if (r.ItemId) actions += '<a is="emby-linkbutton" class="paper-icon-button-light" href="#/details?id=' + encodeURIComponent(r.ItemId) + '" title="' + escapeHtml(t.open) + '" aria-label="' + escapeHtml(t.open) + '">' + mi('open_in_new') + '</a>';
+            if (r.State === 'pending' || r.State === 'rejected') actions += '<button type="button" is="paper-icon-button-light" class="paper-icon-button-light" data-rq="approve" data-id="' + escapeHtml(r.Id) + '" title="' + escapeHtml(t.approve) + '" aria-label="' + escapeHtml(t.approve) + '">' + mi('check') + '</button>';
+            if (r.State === 'error') actions += '<button type="button" is="paper-icon-button-light" class="paper-icon-button-light" data-rq="approve" data-id="' + escapeHtml(r.Id) + '" title="' + escapeHtml(t.retry) + '" aria-label="' + escapeHtml(t.retry) + '">' + mi('replay') + '</button>';
+            if (r.State === 'pending') actions += '<button type="button" is="paper-icon-button-light" class="paper-icon-button-light" data-rq="reject" data-id="' + escapeHtml(r.Id) + '" title="' + escapeHtml(t.reject) + '" aria-label="' + escapeHtml(t.reject) + '">' + mi('block') + '</button>';
+            actions += '<button type="button" is="paper-icon-button-light" class="paper-icon-button-light" data-rq="remove" data-id="' + escapeHtml(r.Id) + '" title="' + escapeHtml(t.remove) + '" aria-label="' + escapeHtml(t.remove) + '">' + mi('delete') + '</button>';
+            var stateText = (t.rqStates && t.rqStates[r.State]) || r.State;
+            var chipCls = r.State === 'ready' ? '' : r.State === 'error' || r.State === 'rejected' ? ' t2j-error' : ' t2j-chip-gold';
+            return '<div class="listItem listItem-border t2j-rq-row">' + poster
+                + '<div class="listItemBody">'
+                + '<div class="listItemBodyText" title="' + escapeHtml(heading) + '">' + escapeHtml(heading) + '</div>'
+                + '<div class="listItemBodyText secondary t2j-meta"><span>' + escapeHtml(r.Kind === 'series' ? t.kindSeries : t.kindMovie) + '</span>'
+                + '<div class="mediaInfoItem mediaInfoText' + chipCls + '">' + escapeHtml(stateText) + '</div></div>'
+                + (detail.length ? '<div class="listItemBodyText secondary" style="white-space:normal;">' + escapeHtml(detail.join(' · ')) + '</div>' : '')
+                + '<div class="listItemBodyText secondary" style="white-space:normal;">' + escapeHtml(who.join(' · ')) + '</div>'
+                + '</div><div class="t2j-rq-actions">' + actions + '</div></div>';
+        }).join('');
+    }
+
+    async function t2jRequestAction(btn) {
+        var page = getPage();
+        var t = p3Text();
+        var act = btn.getAttribute('data-rq');
+        var id = btn.getAttribute('data-id');
+        if (!id) return;
+        var options = { method: 'POST', headers: getAuthHeaders() };
+        var path = 'Plugins/Torr2Jelly/Requests/' + encodeURIComponent(id);
+        if (act === 'approve') path += '/Approve';
+        else if (act === 'reject') {
+            var note = window.prompt(t.rejectPrompt, '');
+            if (note === null) return;
+            path += '/Reject';
+            options.body = JSON.stringify({ Note: note });
+        } else if (act === 'remove') {
+            if (!window.confirm(t.removeConfirm)) return;
+            options.method = 'DELETE';
+        } else return;
+        btn.disabled = true;
+        try {
+            var res = await fetch(getApiUrl(path), options);
+            if (!res.ok) throw new Error(await readHttpError(res));
+            await t2jRequestsLoad(page);
+        } catch (e) {
+            showToast(e.message);
+            btn.disabled = false;
+        }
+    }
+
     window.t2jEpisodesInit = t2jEpisodesInit;
+    window.t2jStatusLoad = t2jStatusLoad;
+    window.t2jRequestsLoad = t2jRequestsLoad;
 
     function getApiUrl(path) {
         if (window.ApiClient && typeof window.ApiClient.getUrl === 'function') {
@@ -1755,7 +2294,12 @@
             var matchedLib = libs.find(function (l) { return l.Name.toLowerCase() === (cat.Name || '').toLowerCase(); });
             var locations = matchedLib && matchedLib.Locations ? matchedLib.Locations : [];
 
-            html += '<div class="listItem listItem-border t2j-category-row" data-idx="' + idx + '">';
+            var prowlarrCats = Array.isArray(cat.ProwlarrCategories) ? cat.ProwlarrCategories : null;
+            if (!prowlarrCats) {
+                var storedCat = (window.t2jState.config && window.t2jState.config.Categories || []).find(function (c) { return (c.Name || '').toLowerCase() === (cat.Name || '').toLowerCase(); });
+                prowlarrCats = storedCat && Array.isArray(storedCat.ProwlarrCategories) ? storedCat.ProwlarrCategories : [];
+            }
+            html += '<div class="listItem listItem-border t2j-category-row" data-idx="' + idx + '" data-prowlarr="' + escapeHtml(prowlarrCats.join(',')) + '">';
             html += '<div class="listItemBody">';
             html += '<div class="t2j-cat-fields">';
             html += '<div class="selectContainer t2j-cat-typeWrap"><select is="emby-select" class="t2j-cat-type" label="' + escapeHtml(plain(t.catType)) + '">' +
@@ -1854,23 +2398,24 @@
                 var name = nameInput.value.trim();
                 var folder = folderInput.value.trim();
                 var type = typeSelect ? typeSelect.value : 'movie';
+                // The Prowlarr categories come with the row (data-prowlarr), not from the name: a renamed category
+                // keeps its indexer filter.
+                var prowlarr = String(row.getAttribute('data-prowlarr') || '').split(',')
+                    .map(function (x) { return parseInt(x, 10); }).filter(function (x) { return x > 0; });
                 if (name && folder) {
-                    var existing = (window.t2jState.config && window.t2jState.config.Categories)
-                        ? window.t2jState.config.Categories.find(function (c) { return c.Name.toLowerCase() === name.toLowerCase(); })
-                        : null;
                     result.push({
                         Name: name,
                         Folder: folder,
                         Type: type,
-                        ProwlarrCategories: existing && existing.ProwlarrCategories ? existing.ProwlarrCategories : [],
-                        IsDefault: defaultCheck ? !!defaultCheck.checked : (existing ? !!existing.IsDefault : false)
+                        ProwlarrCategories: prowlarr,
+                        IsDefault: defaultCheck ? !!defaultCheck.checked : false
                     });
                 } else if (keepBlank) {
                     result.push({
                         Name: name,
                         Folder: folder,
                         Type: type,
-                        ProwlarrCategories: [],
+                        ProwlarrCategories: prowlarr,
                         IsDefault: defaultCheck ? !!defaultCheck.checked : false
                     });
                 }
@@ -2097,6 +2642,23 @@
         return '<div class="mediaInfoItem mediaInfoText' + (gold ? ' t2j-chip-gold' : '') + '">' + escapeHtml(text) + '</div>';
     }
 
+    // The labels the server parsed from a release name (UKR audio, resolution, HDR / DV, source), as chips.
+    function labelChipsHtml(item) {
+        var l = item && (item.Labels || item.labels);
+        if (!l) return '';
+        function get(name) { var v = l[name]; return v === undefined ? l[name.charAt(0).toLowerCase() + name.slice(1)] : v; }
+        var html = '';
+        if (get('Ukrainian')) html += chipHtml('UKR', true);
+        else if (get('UkrainianSubtitles')) html += chipHtml('UKR sub', false);
+        if (get('Resolution')) html += chipHtml(String(get('Resolution')), false);
+        var hdr = get('Hdr');
+        if (Array.isArray(hdr)) hdr.forEach(function (h) { if (h) html += chipHtml(String(h), false); });
+        if (get('Source')) html += chipHtml(String(get('Source')), false);
+        var perEpisode = Number(get('SizePerEpisode'));
+        if (perEpisode > 0) html += chipHtml(formatBytes(perEpisode) + (getLang() === 'uk' ? ' / серія' : ' / ep.'), false);
+        return html;
+    }
+
     // Which category an add button uses: the single "Add to" picker above the results; with "Auto" a series goes
     // to the series category, a movie to the category chosen in the search form (or the first movie category).
     function resolveAddCategory(item) {
@@ -2188,10 +2750,17 @@
             html += '<span>' + escapeHtml(size) + '</span>';
             html += '<span>·</span>';
             html += '<span title="' + escapeHtml(seeders + ' ' + t.seeds + ' / ' + peers + ' ' + t.peers) + '">' + mi('arrow_upward', 't2j-ic') + seeders + '</span>';
+            html += labelChipsHtml(item);
             if (isFreeleech(item)) html += chipHtml(t.tagFreeleech, true);
             html += '</div>';
             html += '</div>';
-            html += '<button type="button" is="paper-icon-button-light" class="paper-icon-button-light t2j-add-row-btn" data-index="' + i + '" title="' + escapeHtml(t.addToLibrary) + '">' + mi('add') + '</button>';
+            // A release that is being added or was added keeps that state through re-renders (sort, "Show all"):
+            // no second POST for the same release.
+            var addState = (st.addStates || {})[pickResultLink(item)] || '';
+            var addIcon = addState === 'busy' ? 'hourglass_empty' : addState === 'done' ? 'check' : addState === 'error' ? 'error_outline' : 'add';
+            var addTitle = addState === 'busy' ? t.adding : addState === 'done' ? t.addedToLib : t.addToLibrary;
+            html += '<button type="button" is="paper-icon-button-light" class="paper-icon-button-light t2j-add-row-btn' + (addState === 'done' ? ' t2j-act-done' : '') + '" data-index="' + i + '"'
+                + (addState === 'busy' || addState === 'done' ? ' disabled' : '') + ' title="' + escapeHtml(addTitle) + '" aria-label="' + escapeHtml(addTitle) + '">' + mi(addIcon) + '</button>';
             html += '</div>';
         }
 
@@ -2242,6 +2811,7 @@
             var data = await res.json();
             window.t2jState.searchResults = Array.isArray(data) ? data : [];
             window.t2jState.showAll = false;
+            window.t2jState.addStates = {};
             renderSearchResults();
         } catch (err) {
             if (resultsList) resultsList.innerHTML = '';
@@ -2287,9 +2857,17 @@
             return;
         }
 
+        var states = window.t2jState.addStates || (window.t2jState.addStates = {});
+        if (states[link] === 'busy' || states[link] === 'done') return;
+        states[link] = 'busy';
         btn.disabled = true;
         setBtnIcon(btn, 'hourglass_empty');
         btn.title = t.adding;
+        // The list may be redrawn while the request runs: the final state goes to the button on screen then.
+        function finish(state) {
+            states[link] = state;
+            if (window.t2jState.addStates === states) renderSearchResults();
+        }
 
         try {
             var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Torrents'), {
@@ -2310,22 +2888,17 @@
                 var addData = await res.json().catch(function () { return null; });
                 var addLabel = isSyncPending(addData) ? t.addedPending : t.addedToLib;
                 // Stays disabled: this release is in the library now.
-                setBtnIcon(btn, 'check');
-                btn.title = t.addedToLib;
+                finish('done');
                 showToast(addLabel);
                 checkStatus();
             } else {
                 var err = await res.json().catch(function () { return {}; });
                 showToast('Error adding torrent: ' + (err.error || 'Server error'));
-                btn.disabled = false;
-                setBtnIcon(btn, 'error_outline');
-                btn.title = t.addToLibrary;
+                finish('error');
             }
         } catch (e) {
             showToast('Request failed: ' + e.message);
-            btn.disabled = false;
-            setBtnIcon(btn, 'error_outline');
-            btn.title = t.addToLibrary;
+            finish('error');
         }
     };
 
@@ -2815,6 +3388,7 @@
         var loadSeq = (window.t2jState.settingsLoadSeq || 0) + 1;
         window.t2jState.settingsLoadSeq = loadSeq;
         window.t2jState.settingsLoaded = false;
+        window.t2jState.settingsLoading = true;
         setSaveEnabled(false);
         showSettingsLoadError('');
 
@@ -2931,6 +3505,37 @@
             window.t2jState.tmdbKeyLoaded = '';
             setSecretField(cfgTmdbKeyInput, cfg.HasTmdbApiKey);
 
+            // Requests
+            var rqEnabled = page.querySelector('#cfgRequestsEnabledCheck');
+            if (rqEnabled) rqEnabled.checked = cfg.RequestsEnabled !== false;
+            var rqAuto = page.querySelector('#cfgRequestsAutoApproveCheck');
+            if (rqAuto) rqAuto.checked = cfg.RequestsAutoApprove === true;
+            var rqLimit = page.querySelector('#cfgRequestsLimitInput');
+            if (rqLimit) rqLimit.value = cfg.RequestsPerUserLimit !== undefined ? cfg.RequestsPerUserLimit : 5;
+            var rqDays = page.querySelector('#cfgRequestsDaysInput');
+            if (rqDays) rqDays.value = cfg.RequestsPerUserDays || 7;
+
+            // Quality profile: only when this server version has it (the section stays hidden otherwise and its
+            // fields are not sent).
+            var quality = page.querySelector('#t2jQualitySettings');
+            var hasQuality = cfg.QualityUkrainianAudio !== undefined;
+            if (quality) quality.classList.toggle('hidden', !hasQuality);
+            window.t2jState.hasQuality = hasQuality;
+            if (hasQuality) {
+                var setVal = function (id, v) { var el = page.querySelector(id); if (el) el.value = v; };
+                var setChk = function (id, v) { var el = page.querySelector(id); if (el) el.checked = !!v; };
+                setVal('#cfgQualityUkrSelect', cfg.QualityUkrainianAudio || 'preferred');
+                setVal('#cfgQualityResSelect', String(cfg.QualityMaxResolution || 0));
+                setVal('#cfgQualityHdrSelect', cfg.QualityHdrPreference || 'any');
+                setChk('#cfgQualityDvCheck', cfg.QualityRejectDolbyVisionWithoutHdr === true);
+                setVal('#cfgQualityMinMovieInput', cfg.QualityMinMovieSizeMb || 0);
+                setVal('#cfgQualityMaxMovieInput', cfg.QualityMaxMovieSizeMb || 0);
+                setVal('#cfgQualityMaxEpisodeInput', cfg.QualityMaxEpisodeSizeMb || 0);
+                setChk('#cfgUkrUpgradeCheck', cfg.UkrUpgradeEnabled !== false);
+                setChk('#cfgPrewarmCheck', cfg.PrewarmNextEpisodeEnabled !== false);
+                setVal('#cfgPrewarmMbInput', cfg.PrewarmMegabytes || 64);
+            }
+
             // Everything was read and applied: only now may the user save.
             window.t2jState.settingsLoaded = true;
             setSaveEnabled(true);
@@ -2942,6 +3547,8 @@
                 var tLoad = tr();
                 showSettingsLoadError(tLoad.settingsLoadFailed + ' (' + (err && err.message ? err.message : err) + ')');
             }
+        } finally {
+            if (loadSeq === window.t2jState.settingsLoadSeq) window.t2jState.settingsLoading = false;
         }
     }
     window.t2jLoadSettings = loadSettings;
@@ -3090,6 +3697,22 @@
         putBool('AutoMoviesFillPlaceholders', page.querySelector('#cfgAutoMoviesPlaceholdersCheck'));
         if (window.t2jState && Array.isArray(window.t2jState.episodesDisabled)) payload.AutoEpisodesDisabledSeries = window.t2jState.episodesDisabled;
         putSecret('TmdbApiKey', page.querySelector('#cfgTmdbKeyInput'));
+        putBool('RequestsEnabled', page.querySelector('#cfgRequestsEnabledCheck'));
+        putBool('RequestsAutoApprove', page.querySelector('#cfgRequestsAutoApproveCheck'));
+        putInt('RequestsPerUserLimit', page.querySelector('#cfgRequestsLimitInput'));
+        putInt('RequestsPerUserDays', page.querySelector('#cfgRequestsDaysInput'));
+        if (window.t2jState.hasQuality) {
+            putStr('QualityUkrainianAudio', page.querySelector('#cfgQualityUkrSelect'));
+            putInt('QualityMaxResolution', page.querySelector('#cfgQualityResSelect'));
+            putStr('QualityHdrPreference', page.querySelector('#cfgQualityHdrSelect'));
+            putBool('QualityRejectDolbyVisionWithoutHdr', page.querySelector('#cfgQualityDvCheck'));
+            putInt('QualityMinMovieSizeMb', page.querySelector('#cfgQualityMinMovieInput'));
+            putInt('QualityMaxMovieSizeMb', page.querySelector('#cfgQualityMaxMovieInput'));
+            putInt('QualityMaxEpisodeSizeMb', page.querySelector('#cfgQualityMaxEpisodeInput'));
+            putBool('UkrUpgradeEnabled', page.querySelector('#cfgUkrUpgradeCheck'));
+            putBool('PrewarmNextEpisodeEnabled', page.querySelector('#cfgPrewarmCheck'));
+            putInt('PrewarmMegabytes', page.querySelector('#cfgPrewarmMbInput'));
+        }
         if (trackerCardCount > 0) {
             payload.DisabledTrackers = disabledTrackers;
             payload.TrackerRules = trackerRules;
@@ -3930,10 +4553,22 @@
             if (d) d.classList.remove('hidden');
             loadTorrents(true);
             startPolling();
+        } else if (tab === 'status') {
+            var sv = page.querySelector('#t2jTabStatus');
+            if (sv) sv.classList.remove('hidden');
+            t2jStatusLoad(page);
+            stopPolling();
+        } else if (tab === 'requests') {
+            var rq = page.querySelector('#t2jTabRequests');
+            if (rq) rq.classList.remove('hidden');
+            t2jRequestsLoad(page);
+            stopPolling();
         } else if (tab === 'settings') {
             var st = page.querySelector('#t2jTabSettings');
             if (st) st.classList.remove('hidden');
-            loadSettings();
+            // Loaded once (at start and after a save): switching tabs must not wipe edits that were not saved yet,
+            // nor ask the server (and Prowlarr) again. Only a load that failed or never ran is retried.
+            if (!window.t2jState.settingsLoaded && !window.t2jState.settingsLoading) loadSettings();
             stopPolling();
         }
     };
@@ -4009,6 +4644,15 @@
             on(q(sel), 'change', function () { this.setAttribute('data-user', '1'); });
         });
 
+        // Status and requests
+        on(q('#t2jStatusRefreshBtn'), 'click', function () { t2jStatusLoad(view); });
+        on(q('#t2jRequestsRefreshBtn'), 'click', function () { t2jRequestsLoad(view); });
+        on(q('#t2jRequestsFilter'), 'change', function () { t2jRequestsRender(view); });
+        on(q('#t2jRequestsList'), 'click', function (e) {
+            var btn = e.target.closest ? e.target.closest('[data-rq]') : null;
+            if (btn && !btn.disabled) t2jRequestAction(btn);
+        });
+
         // Torrents
         on(q('#refreshTorrentsBtn'), 'click', function () { loadTorrents(true); });
         on(q('#scanLibraryBtn'), 'click', function () { window.t2jScanLibrary(); });
@@ -4080,6 +4724,7 @@
         checkStatus();
         loadLibraries();
         loadSettings();
+        t2jRequestsBadgeLoad(view);
     }
     window.initTorr2Jelly = initTorr2Jelly;
     window.t2jBoot = function () {

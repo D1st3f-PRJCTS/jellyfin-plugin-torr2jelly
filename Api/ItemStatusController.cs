@@ -157,6 +157,7 @@ public sealed class ItemStatusController : ControllerBase
         }
 
         result["Kind"] = kind;
+        result["TmdbId"] = tmdb;
         result["Watch"] = watch == null ? null : Sanitize(JsonSerializer.SerializeToNode(watch, watch.GetType()), isAdmin);
 
         var user = RequestsController.CurrentUser(User);

@@ -68,6 +68,9 @@ public sealed class RunJournal
             {
                 records.RemoveRange(MaxRecords, records.Count - MaxRecords);
             }
+
+            // Written at once: a run cut short by a crash then shows up as interrupted after the restart.
+            Save();
         }
 
         return new RunScope(this, record);
@@ -179,7 +182,7 @@ public sealed class RunJournal
         try
         {
             var temp = _path + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(Load().Where(r => r.Outcome != "running").ToList()));
+            File.WriteAllText(temp, JsonSerializer.Serialize(Load()));
             File.Move(temp, _path, overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

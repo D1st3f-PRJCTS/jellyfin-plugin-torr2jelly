@@ -14,7 +14,6 @@
 
     var disposed = false;
     var bindToken = {}; // marks the DOM nodes this copy of the script has already hooked (a newer copy re-hooks them)
-    var pollTimer = null;
     var currentQuery = '';
     var debounceTimer = null;
     var abortController = null;
@@ -25,6 +24,7 @@
     var SEARCH_PAGE_SIZE = 8;
     var _searchCategory = { query: '', value: '' };
     var _searchShowAll = false;
+    var _searchAdds = {}; // release link -> 'busy' | 'done' | 'error' for the current query; survives re-renders
 
     // Language: explicit override (set on the Torr2Jelly admin page) wins; otherwise default to
     // Ukrainian when the Jellyfin UI language or the browser language is Ukrainian, else English.
@@ -371,7 +371,7 @@
     }
 
     // Cached "is the current user a Jellyfin administrator" lookup (per user id). Failures are retried
-    // at most every 30 s so the 400 ms page watcher can't hammer the server.
+    // at most every 30 s so the page watcher can't hammer the server.
     var _adminState = { userId: null, value: null, pending: false, failedAt: 0 };
     function getCurrentUserIdSafe() {
         try {
@@ -616,22 +616,35 @@
         return def ? def.Name : (typed.length > 0 ? typed[0].Name : '');
     }
 
-    // The configured categories (admin settings), read once; falls back to the Jellyfin libraries list.
-    var _phCats = null;
-    async function getPlaceholderCategories() {
-        if (_phCats && _phCats.length > 0) return _phCats;
+    // The configured Torr2Jelly categories (names and types only, GET Categories): the server files a release only
+    // under one of these names, so they, not the Jellyfin libraries, are what "Add to" offers. Read once per user.
+    var _cats = { user: null, list: null };
+    async function getCategories() {
+        var uid = getCurrentUserIdSafe();
+        if (_cats.user === uid && _cats.list && _cats.list.length > 0) return _cats.list;
         try {
-            var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Settings'), { headers: getAuthHeaders() });
+            var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Categories'), { headers: getAuthHeaders() });
             if (res.ok) {
-                var cfg = await res.json();
-                if (cfg && Array.isArray(cfg.Categories) && cfg.Categories.length > 0) {
-                    _phCats = cfg.Categories;
-                    return _phCats;
+                var list = await res.json();
+                if (Array.isArray(list) && list.length > 0) {
+                    _cats = {
+                        user: uid,
+                        list: list.map(function (c) {
+                            return { Name: c.Name || c.name || '', Type: c.Type || c.type || 'movie', IsDefault: !!(c.IsDefault || c.isDefault) };
+                        }).filter(function (c) { return c.Name; })
+                    };
+                    return _cats.list;
                 }
             }
         } catch (e) { }
-        var libs = await getAvailableLibraries();
-        return libs.map(function (l) { return { Name: l.Name, Type: l.Type, IsDefault: false }; });
+        return [
+            { Name: 'Movies', Type: 'movie', IsDefault: true },
+            { Name: 'Shows', Type: 'show', IsDefault: true }
+        ];
+    }
+
+    function getPlaceholderCategories() {
+        return getCategories();
     }
 
     // ==========================================
@@ -646,6 +659,26 @@
     // The one release attribute besides size and seeders that is shown: a single accent-colour Freeleech chip.
     function freeleechChipHtml(item, i18n) {
         return isFreeleech(item) ? chipHtml(i18n.freeleechBadge, true) : '';
+    }
+
+    // The labels the server parsed from the release (Labels: Ukrainian audio, resolution, HDR / DV, source), as
+    // chips in a fixed order. Nothing when the server sent none.
+    function labelChipsHtml(item) {
+        var l = item && (item.Labels || item.labels);
+        if (!l) return '';
+        function get(name) { var v = l[name]; return v === undefined ? l[name.charAt(0).toLowerCase() + name.slice(1)] : v; }
+        var html = '';
+        if (get('Ukrainian')) html += chipHtml('UKR', true);
+        else if (get('UkrainianSubtitles')) html += chipHtml('UKR sub', false);
+        if (get('Resolution')) html += chipHtml(String(get('Resolution')), false);
+        var hdr = get('Hdr');
+        if (Array.isArray(hdr)) {
+            hdr.forEach(function (h) { if (h) html += chipHtml(String(h), false); });
+        }
+        if (get('Source')) html += chipHtml(String(get('Source')), false);
+        var perEpisode = formatSize(get('SizePerEpisode'));
+        if (perEpisode) html += chipHtml(perEpisode + (getLang() === 'uk' ? ' / серія' : ' / ep.'), false);
+        return html;
     }
 
     // Trailing icon button of a row. data-icon is the idle icon; data-act says what a click does.
@@ -690,8 +723,9 @@
     }
 
     // A release as a native list row: leading movie/tv icon, title, "indexer · size · seeders" + chips, trailing actions.
-    // leadIconOverride fixes the icon where the context already says what the release is (the series dialog).
-    function releaseRowHtml(item, idx, i18n, actionsHtml, extraChipsHtml, leadIconOverride) {
+    // leadIconOverride fixes the icon where the context already says what the release is (the series dialog);
+    // extraBodyHtml is one more line under the chips (a candidate's rejection reason).
+    function releaseRowHtml(item, idx, i18n, actionsHtml, extraChipsHtml, leadIconOverride, extraBodyHtml) {
         var title = item.Title || '';
         var size = item.SizeFormatted || '';
         var seeds = parseInt(item.Seeders, 10) || 0;
@@ -707,7 +741,8 @@
             + iconHtml(leadIcon, 'listItemIcon listItemIcon-transparent')
             + '<div class="listItemBody t2j-body">'
             + '<div class="listItemBodyText t2j-title" title="' + escapeHtml(title) + '">' + escapeHtml(title) + '</div>'
-            + '<div class="listItemBodyText secondary t2j-meta">' + meta + freeleechChipHtml(item, i18n) + (extraChipsHtml || '') + '</div>'
+            + '<div class="listItemBodyText secondary t2j-meta">' + meta + labelChipsHtml(item) + freeleechChipHtml(item, i18n) + (extraChipsHtml || '') + '</div>'
+            + (extraBodyHtml || '')
             + '</div>'
             + '<div class="t2j-actions">' + actionsHtml + '</div>'
             + '</div>';
@@ -720,6 +755,7 @@
     // Cancels any in-flight search and invalidates its request id so a late response can never render.
     function cancelPendingSearch() {
         clearTimeout(debounceTimer);
+        if (requests) requests.resetSearch();
         searchRequestId++;
         if (abortController) {
             try { abortController.abort(); } catch (e) { }
@@ -773,6 +809,11 @@
             cancelPendingSearch();
             removeResultsContainer();
             return;
+        }
+
+        // "I want to watch" (TMDb, never the trackers) for users who cannot search the trackers themselves.
+        if (requests) {
+            try { requests.search(query); } catch (e) { console.warn('[Torr2Jelly] Requests search failed', e); }
         }
 
         var caps = await getCaps();
@@ -892,40 +933,6 @@
         renderSectionMessage(i18n.searching + ' "' + query + '"...', false);
     }
 
-    var _t2jCachedLibs = null;
-    async function getAvailableLibraries() {
-        if (_t2jCachedLibs && _t2jCachedLibs.length > 0) return _t2jCachedLibs;
-        try {
-            var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Libraries'), { headers: getAuthHeaders() });
-            if (res.ok) {
-                var libs = await res.json();
-                if (Array.isArray(libs) && libs.length > 0) {
-                    _t2jCachedLibs = libs;
-                    return _t2jCachedLibs;
-                }
-            }
-        } catch (e) {}
-        return [
-            { Name: 'Movies', Type: 'movie' },
-            { Name: 'Shows', Type: 'show' },
-            { Name: 'Cartoons', Type: 'movie' }
-        ];
-    }
-
-    // The library to preselect for movies or shows: one whose type AND name say so wins, then either one
-    // (so "Movies" beats a movie-type "Cartoons" that merely sorts first).
-    function pickLibrary(libs, wantShow) {
-        function typeMatches(l) {
-            var t = (l.Type || '').toLowerCase();
-            return wantShow ? (t === 'show' || t === 'tvshows') : t === 'movie';
-        }
-        function nameMatches(l) {
-            var n = (l.Name || '').toLowerCase();
-            return wantShow ? (n.indexOf('show') !== -1 || n.indexOf('серіал') !== -1) : (n.indexOf('movie') !== -1 || n.indexOf('фільм') !== -1);
-        }
-        return libs.find(function (l) { return typeMatches(l) && nameMatches(l); })
-            || libs.find(function (l) { return typeMatches(l) || nameMatches(l); });
-    }
 
     async function renderSearchResults(query, results, requestId) {
         var i18n = getI18n();
@@ -965,29 +972,27 @@
         window._t2jLastQuery = query;
         window._t2jLastResults = results;
 
-        var libs = await getAvailableLibraries();
-        // A newer search (or leaving the page) may have happened while the library list was loading.
+        var libs = await getCategories();
+        // A newer search (or leaving the page) may have happened while the category list was loading.
         if (requestId !== undefined && requestId !== searchRequestId) return;
-
-        var showLib = pickLibrary(libs, true);
-        var movieLib = pickLibrary(libs, false);
 
         // One category for the whole section. Its default follows the majority of the results (movies win a tie),
         // and a choice the user made sticks for the rest of this query.
         if (_searchCategory.query !== query) {
             _searchCategory = { query: query, value: '' };
             _searchShowAll = false;
+            _searchAdds = {};
         }
         var showCount = 0;
         results.forEach(function (r) { if (isShowTitle(r.Title)) showCount++; });
         var autoIsShow = showCount > (results.length - showCount);
-        var autoLibName = autoIsShow ? (showLib ? showLib.Name : 'Shows') : (movieLib ? movieLib.Name : 'Movies');
+        var autoLibName = pickCategoryName(libs, autoIsShow ? 'series' : 'movie') || (autoIsShow ? 'Shows' : 'Movies');
         var targetLibName = _searchCategory.value || autoLibName;
 
         var catOptionsHtml = '';
         var matched = false;
         libs.forEach(function (lib) {
-            var libName = typeof lib === 'string' ? lib : (lib.Name || '');
+            var libName = lib.Name || '';
             var isSelected = (libName === targetLibName);
             if (isSelected) matched = true;
             catOptionsHtml += '<option value="' + escapeHtml(libName) + '"' + (isSelected ? ' selected' : '') + '>' + escapeHtml(libName) + '</option>';
@@ -1034,6 +1039,7 @@
         container.innerHTML = sectionHeadHtml(i18n, toolsHtml) + bodyHtml;
         // Admins: the flat "Not on trackers? Add a placeholder" button (or the open block) under the releases.
         maybeAttachPlaceholder(query, requestId, false);
+        applySearchAddStates(list, i18n);
 
         if (focusedId) {
             var refocus = document.getElementById(focusedId);
@@ -1069,6 +1075,19 @@
         }
     }
 
+    // Brings the Add buttons on screen in line with what happened to their releases: a re-render ("Show all", a late
+    // admin check) must neither re-enable a running add (a second POST) nor drop a check mark.
+    function applySearchAddStates(list, i18n) {
+        var section = document.getElementById('t2j-search-section');
+        if (!section) return;
+        section.querySelectorAll('.t2j-act[data-act="add"]').forEach(function (btn) {
+            var item = list[parseInt(btn.getAttribute('data-idx'), 10)];
+            var state = item ? _searchAdds[pickLink(item)] : null;
+            if (!state || btn.getAttribute('data-state') === state) return;
+            setActState(btn, state, state === 'busy' ? i18n.adding : state === 'done' ? i18n.added : i18n.serverError);
+        });
+    }
+
     // Adds one search result to the library in the section's selected category.
     async function addSearchResult(btn, item, i18n) {
         var link = pickLink(item);
@@ -1077,13 +1096,16 @@
         var tmdbId = parseInt(item.TmdbId, 10) || 0;
 
         if (!link) return;
-        if (isActLocked(btn)) return;
+        if (isActLocked(btn) || _searchAdds[link] === 'busy' || _searchAdds[link] === 'done') return;
+        var adds = _searchAdds; // a new query replaces the map; a late answer must not touch the new one
+        var results = window._t2jLastResults || [];
 
         // Pick selected category from dropdown, fallback to auto-detection
         var catSelect = document.getElementById('t2j-cat-select');
         var isShow = isShowTitle(itemTitle);
         var category = (catSelect && catSelect.value) ? catSelect.value : (isShow ? 'Shows' : 'Movies');
 
+        adds[link] = 'busy';
         setActState(btn, 'busy', i18n.adding);
 
         try {
@@ -1104,29 +1126,25 @@
 
             if (res.ok) {
                 var pending = await isAddedPending(res);
-                setActState(btn, 'done', i18n.added);
+                adds[link] = 'done';
                 showToast('"' + itemTitle + '" ' + (pending ? i18n.addedPendingToast : i18n.addedToast), true);
 
-                // No separate library scan here: the add request above uses SyncNow, which already
-                // writes the .strm files and notifies Jellyfin about the changed path.
-
-                // After 2.5 seconds, refresh page or re-trigger search
-                setTimeout(function () {
-                    if (window.location.hash.indexOf('/search') !== -1) {
-                        var searchInput = document.querySelector('#searchPage input.emby-input');
-                        if (searchInput) {
-                            searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-                        }
-                    }
-                }, 2500);
+                // No separate library scan and no new tracker search here: the add request above uses SyncNow,
+                // which already writes the .strm files and notifies Jellyfin about the changed path.
             } else {
                 var errMsg = await readErrorMessage(res, i18n);
-                setActState(btn, 'error', i18n.serverError);
+                adds[link] = 'error';
                 showToast(authErrorMessage(res.status, i18n) ? errMsg : (i18n.failedResponse + ': ' + errMsg), false);
             }
         } catch (e) {
-            setActState(btn, 'error', i18n.serverError);
+            adds[link] = 'error';
             showToast(i18n.connError + ': ' + e.message, false);
+        }
+
+        // The section may have been redrawn meanwhile: update whatever button is on screen now.
+        if (adds === _searchAdds) applySearchAddStates(results, i18n);
+        if (document.body.contains(btn) && btn.getAttribute('data-state') !== adds[link]) {
+            setActState(btn, adds[link], adds[link] === 'done' ? i18n.added : i18n.serverError);
         }
     }
 
@@ -1370,6 +1388,29 @@
         });
     }
 
+    // Jellyfin appends its own result sections as they load (and redraws them per query): one observer on the results
+    // container keeps the Torr2Jelly sections below them, instead of a timer re-checking the page.
+    var _resultsObserver = null;
+    var _resultsObserved = null;
+    function watchSearchResults(searchPage) {
+        var results = searchPage.querySelector('.searchResults');
+        if (!results || results === _resultsObserved) return;
+        if (_resultsObserver) {
+            try { _resultsObserver.disconnect(); } catch (e) { }
+        }
+        _resultsObserved = results;
+        _resultsObserver = new MutationObserver(function () {
+            if (disposed) return;
+            ['t2j-search-section', 't2j-req-section'].forEach(function (id) {
+                var el = document.getElementById(id);
+                if (el && el.parentNode === results && el.nextElementSibling && !/^t2j-/.test(el.nextElementSibling.id || '')) {
+                    results.appendChild(el);
+                }
+            });
+        });
+        _resultsObserver.observe(results, { childList: true });
+    }
+
     // Observer and query sync
     var _onSearchPage = false;
     function checkSearchPage() {
@@ -1386,6 +1427,7 @@
             return;
         }
         _onSearchPage = true;
+        watchSearchResults(searchPage);
 
         var searchInput = searchPage.querySelector('input.emby-input') ||
                           searchPage.querySelector('input[type="search"]') ||
@@ -2550,17 +2592,30 @@
                     var currentKind = getStreamsButtonKind(currentId);
                     if (currentKind) injectStreamsButton(currentPage, curContainer, currentId, currentKind);
                 }
+                // Jellyfin redrew the buttons (item update): the status panel goes back under them.
+                if (requests && currentId) {
+                    try { requests.checkItem(currentPage, currentId); } catch (e) { }
+                }
             });
             _buttonsObserver.observe(buttonsContainer, { childList: true });
         }
     }
 
     function checkItemDetailPage() {
-        var page = getActiveItemDetailPage();
-        if (!page) return;
+        var onDetails = /[#\/]details\b/i.test(window.location.hash || '') || /\/details\b/i.test(window.location.pathname || '');
+        var page = onDetails ? getActiveItemDetailPage() : null;
+        if (!page) {
+            if (requests) requests.leaveItem();
+            return;
+        }
 
         var itemId = getActiveItemId(page);
         if (!itemId) return;
+
+        // "Why is it not here" for every user (the server answers 204 when there is nothing to explain).
+        if (requests) {
+            try { requests.checkItem(page, itemId); } catch (e) { console.warn('[Torr2Jelly] Item status failed', e); }
+        }
 
         var allContainers = page.querySelectorAll('.mainDetailButtons');
         if (allContainers.length === 0) return;
@@ -2614,13 +2669,65 @@
         closeOther: function () { closeStreamsDialog(true); }
     }) : null; } catch (error) { console.warn('[Torr2Jelly] Discovery initialization failed', error); }
 
+    var requests = null;
+    try { requests = typeof window._t2jCreateRequests === 'function' ? window._t2jCreateRequests({
+        escape: escapeHtml, lang: getLang, auth: getAuthHeaders, url: getApiUrl, icon: iconHtml,
+        user: getCurrentUserIdSafe, toast: showToast, setAct: setActState, formatSize: formatSize, pickLink: pickLink,
+        actionButton: actionButtonHtml,
+        releaseRow: function (item, idx, actionsHtml, extraChipsHtml, leadIcon, extraBodyHtml) {
+            return releaseRowHtml(item, idx, getI18n(), actionsHtml, extraChipsHtml, leadIcon, extraBodyHtml);
+        },
+        itemPage: function () { return getActiveItemDetailPage(); },
+        itemId: function (page) { return getActiveItemId(page); },
+        // "Search by hand": the series dialog, or the movie dialog on its "Find releases" tab.
+        openItemDialog: function (kind, itemId, triggerEl) {
+            openItemDialog(kind === 'series' ? 'series' : 'movie', itemId, triggerEl);
+            if (kind !== 'series') {
+                var tab = document.getElementById('t2j-tab-search');
+                if (tab) tab.click();
+            }
+        },
+        refreshItem: function (itemId) {
+            refreshStreamsButtonCount(itemId);
+            if (window.ApiClient && window.ApiClient.getItem) {
+                window.ApiClient.getItem(window.ApiClient.getCurrentUserId(), itemId).then(function (updItem) {
+                    if (window.Events && typeof window.Events.trigger === 'function') {
+                        window.Events.trigger(window.ApiClient, 'itemupdate', [updItem]);
+                    }
+                    scheduleChecks();
+                }).catch(function () { });
+            }
+        }
+    }) : null; } catch (error) { console.warn('[Torr2Jelly] Requests initialization failed', error); }
+
     function checkAllPages() {
         if (disposed) return;
         if (discovery) {
             try { discovery.check(); } catch (error) { console.warn('[Torr2Jelly] Discovery update failed', error); }
         }
+        if (requests) {
+            try { requests.check(); } catch (error) { console.warn('[Torr2Jelly] Requests update failed', error); }
+        }
         checkSearchPage();
         checkItemDetailPage();
+    }
+
+    // No polling: the pages are checked when Jellyfin shows a view or the route changes, in a short burst that
+    // covers views which finish rendering a moment later (the item page's buttons, the home page's libraries).
+    // TV browsers and phones then do no work at all while nothing changes.
+    var burstTimers = [];
+    function scheduleChecks() {
+        if (disposed) return;
+        burstTimers.forEach(clearTimeout);
+        burstTimers = [0, 150, 400, 900, 1800, 3500, 7000].map(function (delay) {
+            return setTimeout(function () {
+                if (!disposed && !document.hidden) checkAllPages();
+            }, delay);
+        });
+    }
+
+    function onVisibilityChange() {
+        if (!document.hidden) scheduleChecks();
     }
 
     function onHashChange() {
@@ -2632,32 +2739,34 @@
         if ((window.location.hash || '').indexOf('/search') === -1) {
             resetSearchState();
         }
-        setTimeout(checkAllPages, 50);
-        setTimeout(checkAllPages, 250);
-        setTimeout(checkAllPages, 600);
+        scheduleChecks();
     }
 
-    document.addEventListener('viewshow', checkAllPages);
-    document.addEventListener('pageshow', checkAllPages);
+    document.addEventListener('viewshow', scheduleChecks);
+    document.addEventListener('pageshow', scheduleChecks);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('hashchange', onHashChange);
-    window.addEventListener('popstate', checkAllPages);
-    pollTimer = setInterval(function () { if (!document.hidden) checkAllPages(); }, 400);
-    setTimeout(checkAllPages, 100);
-    setTimeout(checkAllPages, 500);
+    window.addEventListener('popstate', scheduleChecks);
+    scheduleChecks();
 
     // Lets a newer copy of this script take over (see the top of the file).
     window._t2jSearchDispose = function () {
         disposed = true;
         if (discovery) discovery.dispose();
-        clearInterval(pollTimer);
+        if (requests) requests.dispose();
+        burstTimers.forEach(clearTimeout);
         clearTimeout(debounceTimer);
         cancelPendingSearch();
-        document.removeEventListener('viewshow', checkAllPages);
-        document.removeEventListener('pageshow', checkAllPages);
+        document.removeEventListener('viewshow', scheduleChecks);
+        document.removeEventListener('pageshow', scheduleChecks);
+        document.removeEventListener('visibilitychange', onVisibilityChange);
         window.removeEventListener('hashchange', onHashChange);
-        window.removeEventListener('popstate', checkAllPages);
+        window.removeEventListener('popstate', scheduleChecks);
         if (_buttonsObserver) {
             try { _buttonsObserver.disconnect(); } catch (e) { }
+        }
+        if (_resultsObserver) {
+            try { _resultsObserver.disconnect(); } catch (e) { }
         }
         closeStreamsDialog(true);
         removeResultsContainer();

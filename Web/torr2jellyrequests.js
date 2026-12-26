@@ -1,0 +1,819 @@
+// Loaded before the search integration, which hands over its helpers. Three parts:
+//  - "I want to watch": a TMDb search on the Jellyfin search page for users who cannot search the trackers, and a
+//    request button per title;
+//  - "My requests" on the home page (only when the user has any);
+//  - "Why is it not here" on the page of a movie or series that has no stream (yet): state, last and next check,
+//    the candidates of the last check and why each was rejected, and the actions (take this one, search by hand,
+//    check now) for administrators.
+// Everything is loaded on demand (when such a page is shown), cached briefly and never polled in the background.
+window._t2jCreateRequests = function (host) {
+    'use strict';
+    var esc = host.escape;
+    var stopped = false;
+    var configCache = null;      // { user, at, promise }
+    var searchSeq = 0, searchAbort = null, searchQuery = '', searchStates = {};
+    var homeSection = null, homeCache = null, homeLoading = false, homeShowAll = false;
+    var why = { itemId: null, at: 0, data: null, loading: false, seq: 0, panel: null, polling: 0, takeStates: {}, showAll: false };
+
+    function t(uk, en) { return host.lang() === 'uk' ? uk : en; }
+    function icon(name, cls) { return host.icon(name, cls); }
+
+    // The host serialises PascalCase, but accept camelCase too (older proxies, other clients).
+    function normalize(value) {
+        if (Array.isArray(value)) return value.map(normalize);
+        if (!value || typeof value !== 'object') return value;
+        var result = {};
+        Object.keys(value).forEach(function (key) { result[key.charAt(0).toUpperCase() + key.slice(1)] = normalize(value[key]); });
+        return result;
+    }
+
+    async function api(path, options) {
+        options = options || {};
+        options.headers = host.auth();
+        var res = await fetch(host.url('Plugins/Torr2Jelly/' + path), options);
+        if (res.status === 204) return null;
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok) {
+            var error = new Error((data && (data.error || data.Error)) || ('HTTP ' + res.status));
+            error.status = res.status;
+            error.code = (data && (data.code || data.Code)) || '';
+            throw error;
+        }
+        return normalize(data);
+    }
+
+    var style = document.createElement('style');
+    style.id = 't2j-requests-styles';
+    // Layout glue only; colours are Jellyfin theme variables with Jellyfin's own defaults.
+    style.textContent = `
+        .t2j-req-section, .t2j-myreq { margin-bottom: 1.5em; }
+        .t2j-req-row .listItemBody, .t2j-why-cand .listItemBody { min-width: 0; }
+        .t2j-req-poster { flex-shrink: 0; width: 2.6em; height: 3.9em; margin: 0 0 0 .9em; background-size: cover; background-position: center; background-repeat: no-repeat; border-radius: 2px; }
+        .t2j-req-chip-ok { color: var(--jf-palette-success-main, #66bb6a); border-color: var(--jf-palette-success-main, #66bb6a); }
+        .t2j-req-chip-warn { color: var(--jf-palette-warning-main, #ffa726); border-color: var(--jf-palette-warning-main, #ffa726); }
+        .t2j-req-chip-bad { color: var(--jf-palette-error-main, #c62828); border-color: var(--jf-palette-error-main, #c62828); }
+        .t2j-req-msg { white-space: normal; overflow-wrap: anywhere; }
+        .t2j-req-open { cursor: pointer; }
+        .t2j-req-open:hover .t2j-title, .t2j-req-open:focus-visible .t2j-title { text-decoration: underline; }
+        .t2j-why { margin: 1em 0 1.5em; max-width: 60em; }
+        .t2j-why > .sectionTitle { margin: 0 0 .4em; }
+        .t2j-why-lines { display: flex; flex-direction: column; gap: .25em; }
+        .t2j-why-lines .fieldDescription { margin: 0; padding: 0; white-space: normal; overflow-wrap: anywhere; }
+        .t2j-why-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; margin: .7em 0 .3em; }
+        .t2j-why-actions .emby-button { margin: 0; }
+        .t2j-why-actions .t2j-btn-icon { margin-inline-end: .4em; }
+        .t2j-why-counts { display: flex; flex-wrap: wrap; gap: .25em .5em; margin: .5em 0 0; }
+        .t2j-why-counts .mediaInfoItem { margin: 0; }
+        .t2j-why-reject { color: var(--jf-palette-error-main, #ef5350); }
+        .t2j-why-cand .t2j-why-reason { white-space: normal; overflow-wrap: anywhere; }
+        @media (max-width: 30em) {
+            .t2j-why-actions .emby-button { flex: 1 1 100%; justify-content: center; }
+        }
+    `;
+    document.head.appendChild(style);
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Texts
+    // ------------------------------------------------------------------------------------------------------------
+
+    function stateText(state) {
+        switch (state) {
+            case 'pending': return t('Чекає схвалення', 'Waiting for approval');
+            case 'rejected': return t('Відхилено', 'Rejected');
+            case 'searching': return t('Шукаю роздачу', 'Looking for a release');
+            case 'ready': return t('Готово', 'Ready');
+            case 'not_found': return t('Немає роздачі', 'No release yet');
+            case 'error': return t('Проблема', 'Problem');
+            default: return state || '';
+        }
+    }
+
+    function stateChipClass(state) {
+        if (state === 'ready') return 't2j-req-chip-ok';
+        if (state === 'not_found' || state === 'pending') return 't2j-req-chip-warn';
+        if (state === 'error' || state === 'rejected') return 't2j-req-chip-bad';
+        return 't2j-chip-primary';
+    }
+
+    function reasonText(code) {
+        var map = {
+            no_verified_release: t('на трекерах немає роздачі, що точно є цим фільмом', 'no tracker release is verifiably this movie'),
+            no_verified_files: t('роздачі знайдено, але жодна не містить рівно один файл фільму', 'releases were found, but none holds exactly one movie file'),
+            metadata_unavailable: t('не вдалося завантажити .torrent роздачі', 'the .torrent could not be downloaded'),
+            search_failed: t('пошук на трекерах не вдався', 'the tracker search failed'),
+            torrserver_unavailable: t('TorrServer недоступний', 'TorrServer is not reachable'),
+            write_failed: t('не вдалося записати файли', 'the files could not be written'),
+            category_unavailable: t('у налаштуваннях немає категорії для цього типу', 'no category of this type is configured'),
+            tmdb_key_missing: t('немає ключа TMDb', 'no TMDb key'),
+            tmdb_key_invalid: t('TMDb відхилив ключ', 'TMDb rejected the key'),
+            tmdb_failed: t('TMDb недоступний', 'TMDb is not reachable'),
+            discovery_busy: t('сервер зайнятий, спробуйте пізніше', 'the server is busy, try again later'),
+            discovery_timeout: t('пошук тривав задовго', 'the search took too long'),
+            start_failed: t('не вдалося почати пошук', 'the search could not start'),
+            not_started: t('пошук не почався; схваліть ще раз', 'the search did not start; approve it again'),
+            missing: t('серії вийшли, роздачі ще немає', 'episodes have aired, no release yet'),
+            placeholder: t('серіал лише заглушкою', 'the series is only a placeholder'),
+            duplicate: t('серіал лежить у кількох теках', 'the series is in several folders'),
+            no_id: t('немає id TMDb/IMDb', 'no TMDb/IMDb id'),
+            disabled: t('стеження вимкнено', 'watching is off'),
+            error: t('помилка перевірки', 'the check failed')
+        };
+        return map[code] || code || '';
+    }
+
+    function rejectionText(code) {
+        var map = {
+            not_freeleech: t('не freeleech', 'not freeleech'),
+            no_seeders: t('немає сідів', 'no seeders'),
+            id_conflict: t('інший id', 'another id'),
+            id_missing: t('без IMDb/TMDb id', 'no IMDb/TMDb id'),
+            not_single_movie: t('не один фільм', 'not a single movie'),
+            title_or_year_mismatch: t('назва чи рік не збігаються', 'title or year differ'),
+            unsafe_files: t('небезпечні файли', 'unsafe files'),
+            ambiguous_files: t('не рівно один відеофайл', 'not exactly one video file'),
+            file_title_mismatch: t('назва файлу не збігається', 'file name differs'),
+            metadata_unavailable: t('.torrent не завантажився', '.torrent not downloaded'),
+            hash_mismatch: t('хеш не збігається', 'hash mismatch'),
+            torrent_already_present: t('торент уже є', 'torrent already present'),
+            no_ukrainian: t('без української озвучки', 'no Ukrainian audio'),
+            resolution_too_high: t('роздільність понад межу', 'resolution above the limit'),
+            too_large: t('завеликий', 'too large'),
+            too_small: t('замалий', 'too small'),
+            dv_without_hdr: t('DV без HDR10', 'DV without HDR10'),
+            title_mismatch: t('без id, назва не збігається точно', 'no id, title not exact'),
+            wrong_season: t('інший сезон', 'another season'),
+            nothing_new: t('немає нових серій', 'nothing new'),
+            no_wanted_episodes: t('немає потрібних серій', 'no wanted episodes'),
+            already_held: t('уже в TorrServer чи бібліотеці', 'already in TorrServer or the library'),
+            other_release: t('інший реліз (вимкнено)', 'other release (off)'),
+            no_torrent_file: t('лише magnet, нема чим перевірити', 'magnet only, nothing to verify'),
+            torrserver_rejected: t('TorrServer не прийняв', 'TorrServer refused it'),
+            torrserver_unavailable: t('TorrServer недоступний', 'TorrServer not reachable'),
+            write_failed: t('не вдалося записати', 'write failed'),
+            file_metadata_mismatch: t('файли не збігаються з .torrent', 'files differ from the .torrent'),
+            intake_superseded: t('перебито іншим додаванням', 'superseded by another add'),
+            recovery_pending: t('чекає відновлення', 'recovery pending')
+        };
+        return map[code] || code || '';
+    }
+
+    function errorText(error) {
+        var code = error && error.code;
+        if (code === 'quota_exceeded') return t('Ліміт запитів вичерпано. Спробуйте пізніше.', 'Request limit reached. Try again later.');
+        if (code === 'requests_disabled') return t('Запити вимкнено.', 'Requests are turned off.');
+        if (code === 'in_library') return t('Це вже є в медіатеці.', 'This is already in the library.');
+        if (code === 'tmdb_key_missing') return t('Адміністратор ще не додав ключ TMDb.', 'The administrator has not added a TMDb key yet.');
+        if (code === 'tmdb_key_invalid' || code === 'tmdb_failed') return reasonText(code);
+        if (error && error.status === 401) return t('Потрібно знову увійти в Jellyfin.', 'Please sign in to Jellyfin again.');
+        if (error && error.status === 403) return t('Недостатньо прав для цієї дії.', 'You do not have permission to do this.');
+        return (error && error.message) || t('Не вдалося виконати запит', 'The request failed');
+    }
+
+    function fmtDate(value) {
+        if (!value) return '';
+        var d = new Date(value);
+        if (isNaN(d)) return '';
+        try { return d.toLocaleString(host.lang() === 'uk' ? 'uk-UA' : undefined, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); }
+        catch (e) { return d.toLocaleString(); }
+    }
+
+    function kindText(kind) { return kind === 'series' ? t('Серіал', 'Series') : t('Фільм', 'Movie'); }
+
+    function chip(text, cls) { return '<div class="mediaInfoItem mediaInfoText' + (cls ? ' ' + cls : '') + '">' + esc(text) + '</div>'; }
+
+    function posterHtml(url, kind) {
+        var safe = /^https:\/\/image\.tmdb\.org\/t\/p\/[A-Za-z0-9_\/.\-]+$/.test(String(url || '')) ? url : '';
+        return safe
+            ? '<div class="listItemImage t2j-req-poster" style="background-image:url(\'' + esc(safe) + '\')" aria-hidden="true"></div>'
+            : icon(kind === 'series' ? 'tv' : 'movie', 'listItemIcon listItemIcon-transparent');
+    }
+
+    function openItem(itemId) {
+        if (!itemId) return;
+        window.location.hash = '#/details?id=' + encodeURIComponent(itemId);
+    }
+
+    // "Немає роздачі · наступна перевірка 27.12 10:00" and the like: the state with what explains it.
+    function stateDetail(r) {
+        var parts = [];
+        if (r.State === 'not_found' || r.State === 'error') {
+            var why = r.Message || reasonText(r.Reason);
+            if (why) parts.push(why);
+            if (r.NextCheckUtc) parts.push(t('наступна перевірка ', 'next check ') + fmtDate(r.NextCheckUtc));
+        } else if (r.State === 'rejected' && r.Note) {
+            parts.push(r.Note);
+        } else if (r.State === 'searching') {
+            parts.push(t('з\'явиться автоматично, щойно знайдеться перевірена роздача', 'it appears by itself once a verified release is found'));
+        }
+        return parts.join(' · ');
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Configuration (per user, two minutes)
+    // ------------------------------------------------------------------------------------------------------------
+
+    function getConfig(force) {
+        var uid = host.user();
+        if (!uid) return Promise.resolve(null);
+        var now = Date.now();
+        if (!force && configCache && configCache.user === uid && now - configCache.at < 120000) return configCache.promise;
+        var entry = { user: uid, at: now, promise: null };
+        entry.promise = api('Requests/Config').catch(function () { if (configCache === entry) configCache = null; return null; });
+        configCache = entry;
+        return entry.promise;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Search page: "I want to watch"
+    // ------------------------------------------------------------------------------------------------------------
+
+    function searchTarget() {
+        var page = document.getElementById('searchPage') || document.querySelector('.searchPage');
+        if (!page || page.classList.contains('hide')) return null;
+        var results = page.querySelector('.searchResults');
+        if (results) return results;
+        var empty = page.querySelector('.noItemsMessage');
+        return empty ? empty.parentNode : page;
+    }
+
+    function removeSearchSection() {
+        var el = document.getElementById('t2j-req-section');
+        if (el) el.remove();
+    }
+
+    function resetSearch() {
+        searchSeq++;
+        if (searchAbort) { try { searchAbort.abort(); } catch (e) { } searchAbort = null; }
+        searchQuery = '';
+        searchStates = {};
+        removeSearchSection();
+    }
+
+    function ensureSearchSection() {
+        var target = searchTarget();
+        if (!target) return null;
+        var section = document.getElementById('t2j-req-section');
+        if (!section) {
+            section = document.createElement('div');
+            section.id = 't2j-req-section';
+            section.className = 'verticalSection t2j-req-section';
+        }
+        // Below Jellyfin's own result sections and below the tracker section.
+        if (section.parentNode !== target || section.nextElementSibling) target.appendChild(section);
+        return section;
+    }
+
+    function sectionHtml(title, hint, body) {
+        return '<div class="padded-left padded-right">'
+            + '<h2 class="sectionTitle sectionTitle-cards">' + esc(title) + '</h2>'
+            + (hint ? '<div class="fieldDescription">' + esc(hint) + '</div>' : '')
+            + body + '</div>';
+    }
+
+    function stateLine(text, isError) {
+        return '<div class="fieldDescription t2j-state' + (isError ? ' t2j-state-error' : '') + '" role="status">' + esc(text) + '</div>';
+    }
+
+    // Starts (or replaces) the TMDb search for the search page. Only for users who may not search the trackers
+    // themselves and only when requests are on; administrators keep their own placeholder block.
+    async function search(query) {
+        query = String(query || '').trim();
+        var mySeq = ++searchSeq;
+        if (query.length < 2) { resetSearch(); return; }
+        var config = await getConfig();
+        if (mySeq !== searchSeq || stopped) return;
+        if (!config || !config.Enabled || config.IsAdmin) { removeSearchSection(); return; }
+        if (query !== searchQuery) { searchQuery = query; searchStates = {}; }
+
+        var section = ensureSearchSection();
+        if (!section) return;
+        var title = t('Хочу подивитися', 'I want to watch');
+        var hint = t('Знайдіть фільм чи серіал і попросіть його додати. Він з\'явиться в медіатеці сам, щойно знайдеться роздача.',
+            'Find a movie or series and ask for it. It shows up in the library by itself once a release is found.');
+        section.innerHTML = sectionHtml(title, hint, stateLine(t('Шукаємо в TMDb…', 'Searching TMDb…'), false));
+
+        if (searchAbort) { try { searchAbort.abort(); } catch (e) { } }
+        var abort = searchAbort = new AbortController();
+        var results;
+        try {
+            results = await api('Requests/Search?query=' + encodeURIComponent(query), { signal: abort.signal }) || [];
+        } catch (error) {
+            if (error.name === 'AbortError' || mySeq !== searchSeq) return;
+            section.innerHTML = sectionHtml(title, '', stateLine(errorText(error), true));
+            return;
+        }
+        if (mySeq !== searchSeq || stopped) return;
+        renderSearch(section, results, config, title, hint);
+    }
+
+    function quotaLine(config) {
+        if (!config || !config.Limit) return '';
+        var left = Math.max(0, config.Limit - (config.Used || 0));
+        return t('Залишилось запитів: ' + left + ' з ' + config.Limit + ' за ' + config.Days + ' дн.',
+            'Requests left: ' + left + ' of ' + config.Limit + ' per ' + config.Days + ' days');
+    }
+
+    function renderSearch(section, results, config, title, hint) {
+        if (!results.length) {
+            section.innerHTML = sectionHtml(title, hint, stateLine(t('У TMDb нічого не знайдено', 'Nothing found on TMDb'), false));
+            return;
+        }
+        var rows = results.map(function (r, idx) { return searchRowHtml(r, idx); }).join('');
+        var quota = quotaLine(config);
+        section.innerHTML = sectionHtml(title, hint + (quota ? ' ' + quota : ''), '<div class="paperList t2j-list">' + rows + '</div>');
+        var list = section.querySelector('.t2j-list');
+        list.addEventListener('click', function (e) {
+            var btn = e.target.closest ? e.target.closest('[data-act]') : null;
+            var row = e.target.closest ? e.target.closest('[data-idx]') : null;
+            var item = row ? results[parseInt(row.getAttribute('data-idx'), 10)] : null;
+            if (!item) return;
+            if (btn && btn.getAttribute('data-act') === 'request') { request(btn, item, config); return; }
+            if (item.ItemId && (!btn || btn.getAttribute('data-act') === 'open')) openItem(item.ItemId);
+        });
+        list.addEventListener('keydown', function (e) {
+            if (e.key !== 'Enter') return;
+            var row = e.target.classList && e.target.classList.contains('t2j-req-open') ? e.target : null;
+            var item = row ? results[parseInt(row.getAttribute('data-idx'), 10)] : null;
+            if (item && item.ItemId) openItem(item.ItemId);
+        });
+    }
+
+    function searchRowHtml(r, idx) {
+        var heading = (r.Title || r.OriginalTitle || '') + (r.Year ? ' (' + r.Year + ')' : '');
+        var sep = '<span aria-hidden="true">&middot;</span>';
+        var meta = '<span>' + esc(kindText(r.Kind)) + '</span>';
+        if (r.OriginalTitle && r.OriginalTitle !== r.Title) meta += sep + '<span class="t2j-ellipsis">' + esc(r.OriginalTitle) + '</span>';
+        var state = searchStates[r.Kind + ':' + r.TmdbId] || r.RequestState || '';
+        var action;
+        if (r.InLibraryAs === 'stream') {
+            meta += chip(t('У медіатеці', 'In library'), 't2j-req-chip-ok');
+            action = r.ItemId ? actionHtml('open', 'play_arrow', t('Відкрити', 'Open')) : '';
+        } else if (state) {
+            meta += chip(stateText(state), stateChipClass(state));
+            action = r.ItemId ? actionHtml('open', 'open_in_new', t('Відкрити', 'Open')) : actionHtml('done', 'check', t('Запитано', 'Requested'), 'done');
+        } else {
+            if (r.InLibraryAs === 'placeholder') meta += chip(t('Заглушка', 'Placeholder'), 't2j-req-chip-warn');
+            action = actionHtml('request', 'bookmark_add', t('Хочу подивитися', 'I want to watch'));
+        }
+        var openable = !!r.ItemId;
+        return '<div class="listItem listItem-border t2j-row t2j-req-row' + (openable ? ' t2j-req-open' : '') + '" data-idx="' + idx + '"' + (openable ? ' tabindex="0"' : '') + ' data-action="none">'
+            + posterHtml(r.PosterUrl, r.Kind)
+            + '<div class="listItemBody t2j-body">'
+            + '<div class="listItemBodyText t2j-title" title="' + esc(heading) + '">' + esc(heading) + '</div>'
+            + '<div class="listItemBodyText secondary t2j-meta">' + meta + '</div>'
+            + (r.Overview ? '<div class="listItemBodyText secondary t2j-ph-overview">' + esc(r.Overview) + '</div>' : '')
+            + '</div>'
+            + '<div class="t2j-actions">' + action + '</div>'
+            + '</div>';
+    }
+
+    function actionHtml(act, iconName, title, state) {
+        return '<button is="paper-icon-button-light" type="button" class="listItemButton paper-icon-button-light t2j-act' + (state === 'done' ? ' t2j-act-done' : '') + '"'
+            + ' data-act="' + act + '" data-icon="' + iconName + '" data-title0="' + esc(title) + '"' + (state ? ' data-state="' + state + '"' : '')
+            + ' title="' + esc(title) + '" aria-label="' + esc(title) + '">' + icon(iconName) + '</button>';
+    }
+
+    async function request(btn, item, config) {
+        var key = item.Kind + ':' + item.TmdbId;
+        if (searchStates[key] === 'busy' || btn.getAttribute('data-state') === 'busy') return;
+        searchStates[key] = 'busy';
+        host.setAct(btn, 'busy', t('Надсилаємо…', 'Sending…'));
+        try {
+            var view = await api('Requests', { method: 'POST', body: JSON.stringify({ Kind: item.Kind, TmdbId: item.TmdbId, PosterUrl: item.PosterUrl || null }) });
+            searchStates[key] = (view && view.State) || 'pending';
+            item.RequestState = searchStates[key];
+            if (view && view.ItemId) item.ItemId = view.ItemId;
+            host.setAct(btn, 'done', stateText(searchStates[key]));
+            host.toast(view && view.State === 'pending'
+                ? t('Запит надіслано. Чекає схвалення адміністратора.', 'Request sent. It waits for the administrator.')
+                : t('Запит прийнято: шукаємо роздачу.', 'Request accepted: looking for a release.'), true);
+            homeCache = null;
+            getConfig(true);
+        } catch (error) {
+            delete searchStates[key];
+            if (error.code === 'in_library') {
+                item.InLibraryAs = 'stream';
+                host.setAct(btn, 'done', t('У медіатеці', 'In library'));
+            } else {
+                host.setAct(btn, 'error', errorText(error));
+            }
+            host.toast(errorText(error), false);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Home page: "My requests"
+    // ------------------------------------------------------------------------------------------------------------
+
+    function homeView() {
+        var route = window.location.hash || '';
+        if (route && !/^(?:#\/?(?:home(?:\.html)?|index(?:\.html)?)?(?:\?|$))/.test(route)) return null;
+        var home = document.querySelector('.homePage:not(.hide), #indexPage:not(.hide)');
+        return home && !home.closest('.hide') ? home : null;
+    }
+
+    function placeHome(home) {
+        var container = home.querySelector('.homeSectionsContainer, .sections, .pageContent') || home;
+        var anchor = container.querySelector('.t2j-discovery');
+        if (anchor) {
+            if (homeSection.nextElementSibling !== anchor || homeSection.parentNode !== container) container.insertBefore(homeSection, anchor);
+            return;
+        }
+        var folders = container.querySelector('[data-type="CollectionFolder"], [data-type="UserView"]');
+        while (folders && folders.parentElement !== container) folders = folders.parentElement;
+        var before = folders ? folders.nextElementSibling : container.firstElementChild;
+        if (before !== homeSection) container.insertBefore(homeSection, before);
+    }
+
+    function removeHome() {
+        if (homeSection) homeSection.remove();
+        homeSection = null;
+    }
+
+    function checkHome() {
+        var home = homeView();
+        if (!home || !host.user()) { removeHome(); return; }
+        var fresh = homeCache && homeCache.user === host.user() && Date.now() - homeCache.at < 60000;
+        if (fresh) { renderHome(home, homeCache.list); return; }
+        if (homeLoading) return;
+        homeLoading = true;
+        var uid = host.user();
+        api('Requests').then(function (list) {
+            homeCache = { user: uid, at: Date.now(), list: list || [] };
+            var current = homeView();
+            if (current && !stopped) renderHome(current, homeCache.list);
+        }).catch(function () {
+            homeCache = { user: uid, at: Date.now(), list: [] };
+        }).then(function () { homeLoading = false; });
+    }
+
+    function renderHome(home, list) {
+        // Only the requests that still matter: open ones, and those that became ready in the last two weeks.
+        var cutoff = Date.now() - 14 * 86400000;
+        var shown = (list || []).filter(function (r) {
+            return r.State !== 'ready' || !r.DecidedUtc || new Date(r.DecidedUtc).getTime() > cutoff;
+        });
+        if (!shown.length) { removeHome(); return; }
+        if (!homeSection || !document.body.contains(homeSection)) {
+            homeSection = document.createElement('div');
+            homeSection.className = 'verticalSection t2j-myreq';
+        }
+        placeHome(home);
+        var visible = homeShowAll ? shown : shown.slice(0, 5);
+        var rows = visible.map(function (r, idx) {
+            var heading = (r.Title || '') + (r.Year ? ' (' + r.Year + ')' : '');
+            var detail = stateDetail(r);
+            var actions = '';
+            if (r.ItemId) actions += actionHtml('open', r.State === 'ready' ? 'play_arrow' : 'open_in_new', t('Відкрити', 'Open'));
+            if (r.State === 'pending' || r.State === 'rejected') actions += actionHtml('withdraw', 'close', r.State === 'pending' ? t('Скасувати запит', 'Withdraw') : t('Прибрати', 'Remove'));
+            return '<div class="listItem listItem-border t2j-row t2j-req-row' + (r.ItemId ? ' t2j-req-open' : '') + '" data-idx="' + idx + '"' + (r.ItemId ? ' tabindex="0"' : '') + ' data-action="none">'
+                + posterHtml(r.PosterUrl, r.Kind)
+                + '<div class="listItemBody t2j-body">'
+                + '<div class="listItemBodyText t2j-title" title="' + esc(heading) + '">' + esc(heading) + '</div>'
+                + '<div class="listItemBodyText secondary t2j-meta"><span>' + esc(kindText(r.Kind)) + '</span>' + chip(stateText(r.State), stateChipClass(r.State)) + '</div>'
+                + (detail ? '<div class="listItemBodyText secondary t2j-req-msg">' + esc(detail) + '</div>' : '')
+                + '</div>'
+                + '<div class="t2j-actions">' + actions + '</div>'
+                + '</div>';
+        }).join('');
+        var more = shown.length > visible.length
+            ? '<button is="emby-button" type="button" class="button-flat emby-button t2j-more" data-more="1"><span>' + esc(t('Показати всі', 'Show all') + ' (' + shown.length + ')') + '</span></button>'
+            : '';
+        homeSection.innerHTML = '<div class="padded-left padded-right">'
+            + '<h2 class="sectionTitle sectionTitle-cards">' + esc(t('Мої запити', 'My requests')) + '</h2>'
+            + '<div class="paperList t2j-list">' + rows + '</div>' + more + '</div>';
+        var listEl = homeSection.querySelector('.t2j-list');
+        listEl.addEventListener('click', function (e) {
+            var btn = e.target.closest ? e.target.closest('[data-act]') : null;
+            var row = e.target.closest ? e.target.closest('[data-idx]') : null;
+            var r = row ? visible[parseInt(row.getAttribute('data-idx'), 10)] : null;
+            if (!r) return;
+            if (btn && btn.getAttribute('data-act') === 'withdraw') { withdraw(btn, r); return; }
+            if (r.ItemId) openItem(r.ItemId);
+        });
+        listEl.addEventListener('keydown', function (e) {
+            if (e.key !== 'Enter' || !e.target.classList || !e.target.classList.contains('t2j-req-open')) return;
+            var r = visible[parseInt(e.target.getAttribute('data-idx'), 10)];
+            if (r && r.ItemId) openItem(r.ItemId);
+        });
+        var moreBtn = homeSection.querySelector('[data-more]');
+        if (moreBtn) moreBtn.addEventListener('click', function () { homeShowAll = true; renderHome(home, list); });
+    }
+
+    async function withdraw(btn, r) {
+        if (btn.getAttribute('data-state') === 'busy') return;
+        host.setAct(btn, 'busy');
+        try {
+            await api('Requests/' + encodeURIComponent(r.Id), { method: 'DELETE' });
+            homeCache = null;
+            getConfig(true);
+            checkHome();
+        } catch (error) {
+            host.setAct(btn, 'error', errorText(error));
+            host.toast(errorText(error), false);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Item page: "Why is it not here"
+    // ------------------------------------------------------------------------------------------------------------
+
+    function removeWhy() {
+        if (why.panel) why.panel.remove();
+        why.panel = null;
+    }
+
+    // Called by the page watcher for the item page on screen. One request per item and minute; a 204 means there is
+    // nothing to explain and nothing is shown.
+    function checkItem(page, itemId) {
+        if (!page || !itemId) { removeWhy(); return; }
+        if (why.itemId !== itemId) {
+            removeWhy();
+            why = { itemId: itemId, at: 0, data: null, loading: false, seq: why.seq + 1, panel: null, polling: 0, takeStates: {}, showAll: false };
+        }
+        if (!why.loading && Date.now() - why.at > 60000) loadWhy(itemId);
+        else if (why.data) renderWhy(page);
+    }
+
+    async function loadWhy(itemId) {
+        var mySeq = why.seq;
+        why.loading = true;
+        try {
+            var data = await api('Items/' + encodeURIComponent(itemId) + '/Availability');
+            if (mySeq !== why.seq || stopped) return;
+            why.data = data;
+        } catch (error) {
+            if (mySeq !== why.seq) return;
+            why.data = null;
+        } finally {
+            if (mySeq === why.seq) { why.loading = false; why.at = Date.now(); }
+        }
+        var page = host.itemPage();
+        if (page && host.itemId(page) === itemId) renderWhy(page);
+    }
+
+    function anchorFor(page) {
+        var buttons = page.querySelectorAll('.mainDetailButtons');
+        for (var i = 0; i < buttons.length; i++) {
+            if (buttons[i].offsetParent !== null) return buttons[i];
+        }
+        return buttons[0] || null;
+    }
+
+    function renderWhy(page) {
+        var data = why.data;
+        if (!data) { removeWhy(); return; }
+        var anchor = anchorFor(page);
+        if (!anchor || !anchor.parentNode) return;
+        if (!why.panel || !document.body.contains(why.panel)) {
+            why.panel = document.createElement('div');
+            why.panel.className = 'verticalSection t2j-why';
+            why.panel.setAttribute('role', 'region');
+        }
+        if (why.panel.previousElementSibling !== anchor) anchor.parentNode.insertBefore(why.panel, anchor.nextSibling);
+        why.panel.setAttribute('aria-label', t('Чому немає', 'Why it is not here'));
+
+        var w = data.Watch || null;
+        var lines = [];
+        var isSeries = data.Kind === 'series';
+        if (data.IsPlaceholder) {
+            lines.push(isSeries
+                ? t('Серіал поки лише заглушкою: серій ще немає.', 'The series is only a placeholder: no episodes yet.')
+                : t('Фільм поки лише заглушкою: роздачі ще немає.', 'The movie is only a placeholder: no release yet.'));
+        }
+        if (isSeries && data.MissingCount > 0 && w && w.Missing && w.Missing.length) {
+            var missing = w.Missing.slice(0, 8).join(', ') + (w.Missing.length > 8 ? '…' : '');
+            lines.push(t('Бракує серій (' + data.MissingCount + '): ', 'Missing episodes (' + data.MissingCount + '): ') + missing);
+        }
+        if (w && w.Message) lines.push(w.Message);
+        var times = [];
+        if (w && w.LastCheckedUtc) times.push(t('остання перевірка ', 'last check ') + fmtDate(w.LastCheckedUtc));
+        if (w && w.NextCheckUtc) times.push(t('наступна ', 'next ') + fmtDate(w.NextCheckUtc));
+        if (w && (w.WaitingSinceUtc || w.MissingSinceUtc)) times.unshift(t('чекаємо з ', 'waiting since ') + fmtDate(w.WaitingSinceUtc || w.MissingSinceUtc));
+        if (times.length) lines.push(times.join(' · '));
+        if (!w) {
+            lines.push(data.AutoSearch
+                ? t('Автоматична перевірка ще не дивилась на нього; вона пройде за розкладом.', 'The automatic check has not looked at it yet; it runs on schedule.')
+                : t('Автоматичний пошук для нього вимкнено в налаштуваннях Torr2Jelly.', 'Automatic search is off for it in the Torr2Jelly settings.'));
+        } else if (data.AutoSearch === false && data.IsAdmin) {
+            lines.push(t('Автоматичний пошук вимкнено в налаштуваннях Torr2Jelly.', 'Automatic search is off in the Torr2Jelly settings.'));
+        }
+        var req = data.Request;
+        if (req) {
+            var who = req.Mine ? t('ваш запит', 'your request') : (req.UserName ? t('запит від ', 'requested by ') + req.UserName : t('запит', 'request'));
+            lines.push(who.charAt(0).toUpperCase() + who.slice(1) + ': ' + stateText(req.State).toLowerCase() + (req.Note ? ' · ' + req.Note : ''));
+        }
+
+        var html = '<h2 class="sectionTitle">' + esc(t('Чому немає', 'Why it is not here')) + '</h2>'
+            + '<div class="t2j-why-lines">' + lines.map(function (l) { return '<div class="fieldDescription">' + esc(l) + '</div>'; }).join('') + '</div>';
+
+        var actions = '';
+        if (data.IsAdmin) {
+            var running = data.Running || why.polling > 0;
+            actions += buttonHtml('check', running ? 'hourglass_empty' : 'refresh', running ? t('Перевіряю…', 'Checking…') : t('Перевірити зараз', 'Check now'), 'raised', running);
+            actions += buttonHtml('manual', 'search', t('Шукати вручну', 'Search by hand'), 'button-flat');
+        } else if (!req && data.IsPlaceholder && data.TmdbId) {
+            actions += buttonHtml('request', 'bookmark_add', t('Хочу подивитися', 'I want to watch'), 'raised');
+        }
+        if (actions) html += '<div class="t2j-why-actions">' + actions + '</div>';
+
+        if (data.IsAdmin && w) html += candidatesHtml(w, isSeries);
+        why.panel.innerHTML = html;
+        bindWhy(page, data);
+    }
+
+    function buttonHtml(act, iconName, text, cls, disabled) {
+        return '<button is="emby-button" type="button" class="emby-button ' + cls + '" data-why="' + act + '"' + (disabled ? ' disabled' : '') + '>'
+            + icon(iconName, 't2j-btn-icon') + '<span>' + esc(text) + '</span></button>';
+    }
+
+    function candidatesHtml(w, isSeries) {
+        var list = Array.isArray(w.Candidates) ? w.Candidates : [];
+        var counts = w.RejectionCounts && typeof w.RejectionCounts === 'object' ? w.RejectionCounts : null;
+        var html = '';
+        if (counts && Object.keys(counts).length) {
+            // Keys keep the server's codes (normalize() capitalised them): undo that for the lookup.
+            html += '<div class="t2j-why-counts">' + Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; }).map(function (k) {
+                var code = k.charAt(0).toLowerCase() + k.slice(1);
+                return chip(rejectionText(code) + ': ' + counts[k], 't2j-why-reject');
+            }).join('') + '</div>';
+        }
+        if (!list.length) return html;
+        var visible = why.showAll ? list : list.slice(0, 6);
+        html += '<h3 class="sectionTitle" style="font-size:1.05em;margin:1em 0 .3em;">' + esc(t('Кандидати останньої перевірки', 'Candidates of the last check'))
+            + (w.LastCandidatesUtc ? ' <span class="secondaryText">· ' + esc(fmtDate(w.LastCandidatesUtc)) + '</span>' : '') + '</h3>';
+        html += '<div class="paperList t2j-list">' + visible.map(function (c, idx) {
+            var item = {
+                Title: c.Title, Indexer: c.Indexer, Seeders: c.Seeders, IsFreeleech: c.IsFreeleech, Labels: c.Labels,
+                SizeFormatted: host.formatSize(c.Size)
+            };
+            var extra = '';
+            if (c.Picked) extra += chip(t('взято', 'taken'), 't2j-req-chip-ok');
+            else if (!c.Rejection) extra += chip(t('підходить', 'acceptable'), 't2j-chip-primary');
+            if (typeof c.Score === 'number') extra += chip(t('бал ', 'score ') + (Math.round(c.Score * 10) / 10), '');
+            var reason = c.Rejection ? '<div class="listItemBodyText secondary t2j-why-reason t2j-why-reject">' + esc(rejectionText(c.Rejection) + (c.RejectionDetail ? ': ' + c.RejectionDetail : '')) + '</div>' : '';
+            var act = host.pickLink(c) && !c.Picked ? host.actionButton('take', idx, 'add', t('Взяти цей', 'Take this one')) : '';
+            return host.releaseRow(item, idx, act, extra, isSeries ? 'tv' : 'movie', reason);
+        }).join('') + '</div>';
+        if (list.length > visible.length) {
+            html += '<button is="emby-button" type="button" class="button-flat emby-button t2j-more" data-why="more"><span>' + esc(t('Показати всі', 'Show all') + ' (' + list.length + ')') + '</span></button>';
+        }
+        return html;
+    }
+
+    function bindWhy(page, data) {
+        var panel = why.panel;
+        panel.querySelectorAll('[data-why]').forEach(function (btn) {
+            btn.addEventListener('click', function () {
+                var act = btn.getAttribute('data-why');
+                if (act === 'check') checkNow(btn);
+                else if (act === 'manual') host.openItemDialog(data.Kind, data.ItemId, btn);
+                else if (act === 'request') requestFromItem(btn, data);
+                else if (act === 'more') { why.showAll = true; renderWhy(page); }
+            });
+        });
+        var list = panel.querySelector('.t2j-list');
+        if (list) {
+            // Bring take buttons in line with what happened to them (a re-render keeps a busy/done state).
+            list.querySelectorAll('.t2j-act[data-act="take"]').forEach(function (btn) {
+                var c = currentCandidates()[parseInt(btn.getAttribute('data-idx'), 10)];
+                var state = c ? why.takeStates[host.pickLink(c)] : null;
+                if (state) host.setAct(btn, state, state === 'done' ? t('Додано', 'Added') : (state === 'busy' ? t('Додаємо…', 'Adding…') : ''));
+            });
+            list.addEventListener('click', function (e) {
+                var btn = e.target.closest ? e.target.closest('.t2j-act[data-act="take"]') : null;
+                if (!btn) return;
+                var c = currentCandidates()[parseInt(btn.getAttribute('data-idx'), 10)];
+                if (c) take(btn, c, data);
+            });
+        }
+    }
+
+    function currentCandidates() {
+        var w = why.data && why.data.Watch;
+        return w && Array.isArray(w.Candidates) ? w.Candidates : [];
+    }
+
+    async function checkNow(btn) {
+        if (!why.data) return;
+        var itemId = why.data.ItemId, mySeq = why.seq;
+        btn.disabled = true;
+        try {
+            var res = await fetch(host.url('Plugins/Torr2Jelly/Episodes/Check?itemId=' + encodeURIComponent(itemId)), { method: 'POST', headers: host.auth() });
+            if (!res.ok && res.status !== 409) {
+                var body = await res.json().catch(function () { return {}; });
+                host.toast((body && body.error) || ('HTTP ' + res.status), false);
+                btn.disabled = false;
+                return;
+            }
+            if (res.status === 409) host.toast(t('Перевірка вже йде; дочекаємось її.', 'A check is already running; waiting for it.'), true);
+        } catch (e) {
+            host.toast(e.message, false);
+            btn.disabled = false;
+            return;
+        }
+        // Follow the check until it is done (every 4 s, at most 4 minutes, only while this item is on screen).
+        why.polling = 1;
+        var page = host.itemPage();
+        if (page) renderWhy(page);
+        for (var i = 0; i < 60 && mySeq === why.seq && !stopped; i++) {
+            await new Promise(function (resolve) { setTimeout(resolve, 4000); });
+            if (mySeq !== why.seq || stopped || !why.panel || !document.body.contains(why.panel)) break;
+            try {
+                var data = await api('Items/' + encodeURIComponent(itemId) + '/Availability');
+                if (mySeq !== why.seq) return;
+                why.data = data;
+                why.at = Date.now();
+                if (!data || !data.Running) break;
+            } catch (e) { break; }
+        }
+        if (mySeq !== why.seq) return;
+        why.polling = 0;
+        page = host.itemPage();
+        if (!why.data) {
+            removeWhy();
+            host.toast(t('Готово: роздачу додано.', 'Done: a release was added.'), true);
+            host.refreshItem(itemId);
+        } else if (page) {
+            renderWhy(page);
+        }
+    }
+
+    async function take(btn, c, data) {
+        var link = host.pickLink(c);
+        if (!link || why.takeStates[link] === 'busy' || why.takeStates[link] === 'done') return;
+        if (c.Rejection && !window.confirm(t('Цю роздачу відхилено: ', 'This release was rejected: ') + rejectionText(c.Rejection)
+            + (c.RejectionDetail ? ' (' + c.RejectionDetail + ')' : '') + '.\n' + t('Все одно взяти?', 'Take it anyway?') + '\n\n' + c.Title)) return;
+        why.takeStates[link] = 'busy';
+        host.setAct(btn, 'busy', t('Додаємо…', 'Adding…'));
+        var isSeries = data.Kind === 'series';
+        var path = 'Items/' + encodeURIComponent(data.ItemId) + (isSeries ? '/SeriesTorrent' : '/AlternateStream');
+        var body = isSeries
+            ? { Link: link, TorrentTitle: c.Title || '' }
+            : { Link: link, Tracker: c.Indexer || 'Torrent', Seeders: parseInt(c.Seeders, 10) || 0, TorrentTitle: c.Title || '', ReplaceExisting: false };
+        try {
+            var result = await api(path, { method: 'POST', body: JSON.stringify(body) });
+            var failed = isSeries && result && result.Success === false && !result.Pending;
+            why.takeStates[link] = failed ? 'error' : 'done';
+            host.setAct(btn, why.takeStates[link], failed ? (result.Message || '') : t('Додано', 'Added'));
+            host.toast(failed ? (result.Message || t('Не вдалося додати', 'Could not add it'))
+                : (isSeries && result && result.Pending ? t('Торент додано; серії з\'являться за кілька хвилин.', 'Torrent added; the episodes follow in a few minutes.')
+                    : t('Роздачу додано.', 'Release added.')), !failed);
+            if (!failed) { why.at = 0; host.refreshItem(data.ItemId); }
+        } catch (error) {
+            why.takeStates[link] = 'error';
+            host.setAct(btn, 'error', errorText(error));
+            host.toast(errorText(error), false);
+        }
+    }
+
+    async function requestFromItem(btn, data) {
+        btn.disabled = true;
+        try {
+            var view = await api('Requests', { method: 'POST', body: JSON.stringify({ Kind: data.Kind, TmdbId: data.TmdbId }) });
+            data.Request = view;
+            host.toast(view && view.State === 'pending'
+                ? t('Запит надіслано. Чекає схвалення адміністратора.', 'Request sent. It waits for the administrator.')
+                : t('Запит прийнято: шукаємо роздачу.', 'Request accepted: looking for a release.'), true);
+            homeCache = null;
+            getConfig(true);
+        } catch (error) {
+            host.toast(errorText(error), false);
+            btn.disabled = false;
+        }
+        var page = host.itemPage();
+        if (page) renderWhy(page);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Lifecycle
+    // ------------------------------------------------------------------------------------------------------------
+
+    function check() {
+        if (stopped) return;
+        checkHome();
+        // The search section follows the search page; it is dropped as soon as that page is gone.
+        if (!searchTarget()) { if (searchQuery) resetSearch(); }
+        else {
+            var section = document.getElementById('t2j-req-section');
+            if (section) ensureSearchSection();
+        }
+    }
+
+    function dispose() {
+        stopped = true;
+        resetSearch();
+        removeHome();
+        removeWhy();
+        if (style.parentNode) style.parentNode.removeChild(style);
+    }
+
+    return {
+        check: check,
+        search: search,
+        resetSearch: resetSearch,
+        checkItem: checkItem,
+        leaveItem: function () { removeWhy(); why.itemId = null; why.seq++; },
+        dispose: dispose
+    };
+};

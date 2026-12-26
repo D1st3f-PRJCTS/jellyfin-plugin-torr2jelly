@@ -419,11 +419,22 @@ public class Torr2JellyApiController : ControllerBase
             return null;
         }
 
+        // The discovery and requests modules define factories the search integration calls, so they come first.
         using var reader = new StreamReader(stream);
-        using var discovery = assembly.GetManifestResourceStream($"{typeof(Plugin).Namespace}.Web.torr2jellydiscovery.js");
-        using var discoveryReader = discovery == null ? null : new StreamReader(discovery);
-        _searchScript = (discoveryReader?.ReadToEnd() ?? string.Empty) + "\n" + reader.ReadToEnd();
+        _searchScript = ReadModule(assembly, "torr2jellydiscovery.js") + "\n" + ReadModule(assembly, "torr2jellyrequests.js") + "\n" + reader.ReadToEnd();
         return _searchScript;
+    }
+
+    private static string ReadModule(System.Reflection.Assembly assembly, string name)
+    {
+        using var module = assembly.GetManifestResourceStream($"{typeof(Plugin).Namespace}.Web.{name}");
+        if (module == null)
+        {
+            return string.Empty;
+        }
+
+        using var moduleReader = new StreamReader(module);
+        return moduleReader.ReadToEnd();
     }
 
     // The dry run the admin was shown last: the confirmed clean-up may only delete files from it.

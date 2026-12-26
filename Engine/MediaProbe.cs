@@ -599,38 +599,64 @@ public sealed class MediaProbeService : IHostedService, IDisposable
         }
     }
 
-    /// <summary>Why a new file must not be probed right now, or null when it may.</summary>
+    /// <summary>Why a new file must not be probed right now, or null when it may (see <see cref="AddTimeVeto"/>).</summary>
     private async Task<string?> AddTimeVetoAsync(BaseItem item, PendingProbe pending, CancellationToken ct)
     {
-        if (_cache.IsBackedOff(pending.Hash, pending.Index, DateTime.UtcNow))
+        var probed = _addProbes.TryGetValue(pending.Hash, out var counter) ? counter.Count : 0;
+        var backedOff = _cache.IsBackedOff(pending.Hash, pending.Index, DateTime.UtcNow);
+        if (backedOff || probed >= MaxAddProbesPerTorrent)
+        {
+            return AddTimeVeto(pending.Hash, pending.ActiveAtWrite, backedOff, probed, new HashSet<string>(), new HashSet<string>(), null);
+        }
+
+        var hashes = VersionHashes(item, pending.Hash);
+        var playing = PlayingHashes();
+        var stats = hashes.Overlaps(playing) ? null : await GetTorrentStatsAsync(ct, force: false, mustContain: hashes);
+        return AddTimeVeto(pending.Hash, pending.ActiveAtWrite, backedOff, probed, hashes, playing, stats);
+    }
+
+    /// <summary>
+    /// The rules for probing a just-written file: not after a failed probe still in its back-off, not beyond
+    /// <see cref="MaxAddProbesPerTorrent"/> files of the torrent, not while any torrent its refresh opens
+    /// (<paramref name="hashes"/>) is being played, only when its own torrent was active when the file was written or
+    /// is active now, and only when the torrents of its other versions are active. Null when the probe may run.
+    /// </summary>
+    internal static string? AddTimeVeto(
+        string ownHash,
+        bool activeAtWrite,
+        bool backedOff,
+        int probedForTorrent,
+        ISet<string> hashes,
+        ISet<string> playing,
+        IReadOnlyDictionary<string, int>? stats)
+    {
+        if (backedOff)
         {
             return "an earlier probe of it failed";
         }
 
-        if (_addProbes.TryGetValue(pending.Hash, out var counter) && counter.Count >= MaxAddProbesPerTorrent)
+        if (probedForTorrent >= MaxAddProbesPerTorrent)
         {
             return $"{MaxAddProbesPerTorrent} files of its torrent were probed already";
         }
 
-        var hashes = VersionHashes(item, pending.Hash);
-        if (hashes.Overlaps(PlayingHashes()))
+        if (hashes.Overlaps(playing))
         {
             return "its torrent is being played";
         }
 
-        var stats = await GetTorrentStatsAsync(ct, force: false, mustContain: hashes);
         if (stats == null)
         {
             return "TorrServer is unreachable";
         }
 
         bool Active(string hash) => stats.TryGetValue(hash, out var stat) && IsActiveStat(stat);
-        if (!pending.ActiveAtWrite && !Active(pending.Hash))
+        if (!activeAtWrite && !Active(ownHash))
         {
             return "its torrent was not active when the file was written";
         }
 
-        return hashes.Any(h => !string.Equals(h, pending.Hash, StringComparison.OrdinalIgnoreCase) && !Active(h))
+        return hashes.Any(h => !string.Equals(h, ownHash, StringComparison.OrdinalIgnoreCase) && !Active(h))
             ? "the torrent of another version is not active"
             : null;
     }

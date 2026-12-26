@@ -13,7 +13,7 @@ namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 /// twice in a row (<see cref="Classify"/>);</item>
 /// <item>the release's page lists another .torrent: another info-hash, or another size (<see cref="Observe"/>);</item>
 /// <item>the release's page is gone from the search, three times over two days, while the indexer answered;</item>
-/// <item>nobody seeds it for a week.</item>
+/// <item>nobody seeds it for a week, as the tracker answers the engine's announce probes.</item>
 /// </list>
 /// One weak signal never makes a torrent stale: a missing page needs a second signal.
 /// </summary>
@@ -102,7 +102,8 @@ public static class StaleSignals
     /// <summary>What a torrent's trackers answered, summed up.</summary>
     /// <param name="Verdict">The strongest verdict of a tracker (<see cref="Classify"/>); null when one answered fine or none said anything about the torrent.</param>
     /// <param name="Fails">Failed announces in a row of the tracker with that verdict.</param>
-    public sealed record TrackerSummary(string? Verdict, int Fails, string? Message, DateTime? AtUtc, bool AnyOk);
+    /// <param name="OkSeeders">The seeders the trackers that answered fine reported (null when none did).</param>
+    public sealed record TrackerSummary(string? Verdict, int Fails, string? Message, DateTime? AtUtc, bool AnyOk, int? OkSeeders = null);
 
     /// <summary>Null when there is nothing to say (no tracker answered yet).</summary>
     public static TrackerSummary? Summarize(IReadOnlyList<TorrTrackerStatus>? trackers)
@@ -118,7 +119,7 @@ public static class StaleSignals
         // One tracker that still knows the torrent is enough: it is announced somewhere.
         if (answered.Any(t => t.Ok))
         {
-            return new TrackerSummary(null, 0, null, at, true);
+            return new TrackerSummary(null, 0, null, at, true, answered.Where(t => t.Ok).Max(t => t.Seeders));
         }
 
         var classified = answered.Select(t => (Tracker: t, Verdict: Classify(t.Error))).Where(x => x.Verdict != null).ToList();
@@ -445,7 +446,8 @@ public static class StaleSignals
             signals.Add(SignalMissing);
         }
 
-        var noSeeders = (entry.ZeroSeedersSinceUtc is { } zero && now - zero >= NoSeedersFor) || (entry.MissingCount > 0 && entry.LastSeenSeeders == 0);
+        // Seeders as the trackers themselves answered the engine's announces: a search listing's 0 often means "unknown".
+        var noSeeders = entry.ZeroSeedersSinceUtc is { } zero && now - zero >= NoSeedersFor;
         if (noSeeders)
         {
             signals.Add(SignalNoSeeders);

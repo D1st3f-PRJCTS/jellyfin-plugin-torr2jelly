@@ -130,6 +130,7 @@ public sealed class StaleReleaseService
 {
     private const int MaxCandidates = 5;
     private const int MaxProbesPerRun = 10;
+    private const int MaxNameSearchesPerGroup = 2;
     private static readonly TimeSpan RetryStale = TimeSpan.FromHours(24);
     private static readonly TimeSpan RetrySoon = TimeSpan.FromHours(1);
     private static readonly TimeSpan RetryWatched = TimeSpan.FromDays(7);
@@ -520,6 +521,12 @@ public sealed class StaleReleaseService
         entry.TrackerFails = summary.Verdict == null ? 0 : summary.Fails;
         entry.TrackerMessage = summary.AnyOk ? null : summary.Message;
         entry.TrackerAtUtc = summary.AtUtc;
+
+        // Nobody seeding, as the trackers answered the announce: from when it was first said, until a seeder shows.
+        if (summary.OkSeeders is { } seeders)
+        {
+            entry.ZeroSeedersSinceUtc = seeders == 0 ? entry.ZeroSeedersSinceUtc ?? summary.AtUtc : null;
+        }
     }
 
     private async Task ProbeAsync(IReadOnlyDictionary<string, Target> targets, IReadOnlySet<string> playing, string? only, StaleRunReport report, DateTime now, CancellationToken ct)
@@ -616,6 +623,42 @@ public sealed class StaleReleaseService
 
         // A release that stopped being freeleech is still listed: the pages are looked for among every listing.
         var listed = TorrentSearchService.MergeDistinct(results, notFree);
+
+        // A page the title's search did not show is looked for once more by its own release name (at most twice a group),
+        // so that "gone" means gone rather than "not among the first answers".
+        var byName = 0;
+        foreach (var (_, target) in group)
+        {
+            var origin = _origins.Get(target.Hash);
+            var name = origin?.Topics.Select(t => t.Title).FirstOrDefault(t => !string.IsNullOrWhiteSpace(t));
+            if (byName >= MaxNameSearchesPerGroup || origin == null || name == null)
+            {
+                continue;
+            }
+
+            var first = StaleSignals.Observe(origin, target.Hash, listed);
+            if (first.Seen > 0 || first.Replaced > 0 || first.Missing + first.Inconclusive == 0)
+            {
+                continue;
+            }
+
+            if (SearchDelay > TimeSpan.Zero)
+            {
+                await Task.Delay(SearchDelay, ct);
+            }
+
+            using (var drops = SearchDropScope.Begin())
+            {
+                var named = await _search.SearchForItemAsync(new MediaSearchIds(target.IsSeries, null, null, null), new[] { NameQuery(name) }, null, true, ct);
+                results = TorrentSearchService.MergeDistinct(results, named);
+                notFree = TorrentSearchService.MergeDistinct(notFree, drops.NotFreeleech);
+                listed = TorrentSearchService.MergeDistinct(listed, named, drops.NotFreeleech);
+            }
+
+            byName++;
+            report.Searched++;
+        }
+
         var now = Clock();
         foreach (var (entry, target) in group)
         {
@@ -719,7 +762,6 @@ public sealed class StaleReleaseService
             entry.ReuploadSize = null;
             entry.LastSeenUtc = now;
             entry.LastSeenSeeders = seen.SeenSeeders;
-            entry.ZeroSeedersSinceUtc = seen.SeenSeeders == 0 ? entry.ZeroSeedersSinceUtc ?? now : null;
             return;
         }
 
@@ -1600,6 +1642,13 @@ public sealed class StaleReleaseService
         seasonMap != null && episode.Season > 0 && seasonMap.TryGetValue(episode.Season, out var mapped) ? (mapped, episode.Episode) : episode;
 
     private static string Tag((int Season, int Episode) e) => $"S{e.Season:D2}E{e.Episode:D2}";
+
+    // A release name as a search query: letters and digits only, at most 100 characters.
+    internal static string NameQuery(string name)
+    {
+        var words = string.Join(' ', new string(name.Select(c => char.IsLetterOrDigit(c) ? c : ' ').ToArray()).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return words.Length <= 100 ? words : words[..100].TrimEnd();
+    }
 
     private static bool PathEquals(string? a, string? b) =>
         a != null && b != null && string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), StringComparison.Ordinal);

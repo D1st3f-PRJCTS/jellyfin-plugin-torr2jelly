@@ -212,9 +212,9 @@ public class ProwlarrSearchProvider : ITorrentSearchProvider
     }
 
     /// <summary>
-    /// Prowlarr reads ids from tokens inside the query text (<c>{ImdbId:tt0133093}</c>, <c>{TvdbId:121361}</c>,
+    /// Prowlarr reads ids from tokens inside the query text (<c>{ImdbId:tt0700603}</c>, <c>{TvdbId:121361}</c>,
     /// <c>{TmdbId:603}</c>) of a <c>movie</c> / <c>tvsearch</c> request and only asks indexers that support the id.
-    /// The plain text <c>tt0133093</c> is searched as a release name and finds nothing.
+    /// The plain text <c>tt0700603</c> is searched as a release name and finds nothing.
     /// </summary>
     internal static string? BuildIdQuery(MediaSearchIds ids)
     {

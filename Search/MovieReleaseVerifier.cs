@@ -90,7 +90,7 @@ public static class MovieReleaseVerifier
             if (prefix.Split(new[] { '/', '|' }).Any(p => aliases.Contains(Normalize(p))))
             {
                 // Another year after the release year is a pack/remake conflict, not a quality hint. The same year again
-                // ("Матриця (1999) / The Matrix (1999)") is the other title's.
+                // ("Сагайдак (1999) / The Quiver (1999)") is the other title's.
                 var later = Regex.Matches(title[(yearMatch.Index + 4)..], @"(?<![\dx])(?:18|19|20)[0-9]{2}(?![\dx])", RegexOptions.IgnoreCase, RegexTimeout);
                 if (later.Any(m => m.Value != year)) return false;
                 return true;

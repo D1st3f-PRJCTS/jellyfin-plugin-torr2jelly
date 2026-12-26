@@ -225,7 +225,7 @@ public static partial class TitleCleaner
         }
 
         // 6. Handle dual titles separated by "/" or "|"
-        // e.g. "Матриця: Воскресіння / The Matrix Resurrections"
+        // e.g. "Сагайдак: Повернення / The Quiver Returns"
         string cleanTitle = text;
         string? originalTitle = null;
 

@@ -64,7 +64,7 @@ public class TorrentSearchService
         bool isUserAdmin = true,
         CancellationToken cancellationToken = default)
     {
-        // A bare IMDb id ("tt0133093") names one title, but says nothing about its kind: ask for both.
+        // A bare IMDb id ("tt0700603") names one title, but says nothing about its kind: ask for both.
         var imdbId = MediaSearchIds.NormalizeImdb(query);
         if (imdbId != null)
         {

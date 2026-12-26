@@ -347,6 +347,7 @@ type candidate struct {
 	t      *Torrent
 	p      *piece
 	access int64
+	rank   int64
 }
 
 func (m *Manager) evictIfNeeded() {
@@ -371,38 +372,58 @@ func (m *Manager) evictIfNeeded() {
 	for _, t := range m.torrents {
 		ts = append(ts, t)
 	}
-	prot := m.protectedSnapshot()
+	hard, soft := m.protectedSnapshot()
 	m.mu.Unlock()
 
-	var cands []candidate
+	var cands, softCands []candidate
 	for _, t := range ts {
-		ranges := prot[t.hash]
+		hr, sr := hard[t.hash], soft[t.hash]
 		t.mu.Lock()
 		for idx, p := range t.pieces {
 			// Completeness is checked by evict under the piece lock.
-			if inRanges(ranges, idx) {
+			if inRanges(hr, idx) {
 				continue
 			}
-			cands = append(cands, candidate{t, p, p.access.Load()})
+			if rank, ok := softRank(sr, idx); ok {
+				softCands = append(softCands, candidate{t, p, p.access.Load(), rank})
+				continue
+			}
+			cands = append(cands, candidate{t, p, p.access.Load(), 0})
 		}
 		t.mu.Unlock()
 	}
 	sort.Slice(cands, func(i, j int) bool { return cands[i].access < cands[j].access })
+	sort.Slice(softCands, func(i, j int) bool {
+		if softCands[i].rank != softCands[j].rank {
+			return softCands[i].rank < softCands[j].rank
+		}
+		return softCands[i].access < softCands[j].access
+	})
 
-	var freed int64
+	var freed, softFreed int64
 	var count int
 	gone := map[*Torrent][]int{}
-	for _, c := range cands {
-		if freed >= need {
-			break
+	evictFrom := func(list []candidate, soft bool) {
+		for _, c := range list {
+			if freed >= need {
+				return
+			}
+			n, ok := c.t.evict(c.p)
+			if !ok {
+				continue
+			}
+			freed += n
+			if soft {
+				softFreed += n
+			}
+			count++
+			gone[c.t] = append(gone[c.t], c.p.idx)
 		}
-		n, ok := c.t.evict(c.p)
-		if !ok {
-			continue
-		}
-		freed += n
-		count++
-		gone[c.t] = append(gone[c.t], c.p.idx)
+	}
+	evictFrom(cands, false)
+	evictFrom(softCands, true)
+	if softFreed > 0 {
+		m.log.Warn("cache: evicted pieces of seeding torrents, the budget does not hold them all", "bytes", softFreed)
 	}
 	m.evictedBytes.Add(freed)
 	m.evictedPieces.Add(int64(count))
@@ -720,16 +741,30 @@ func (t *Torrent) hashMatches(p *piece, want []byte) (bool, error) {
 	return string(h.Sum(nil)) == string(want), nil
 }
 
-// Protection keeps pieces of a torrent from eviction while a stream needs them.
+// Protection keeps pieces of a torrent from eviction: while a stream needs them (hard: never
+// evicted), or while the torrent seeds (soft: evicted only when everything else is gone, the
+// lowest rank first).
 type Protection struct {
 	m      *Manager
 	hash   metainfo.Hash
+	soft   bool
+	rank   int64
 	mu     sync.Mutex
 	ranges [][2]int // [begin, end) piece indexes
 }
 
 func (m *Manager) Protect(h metainfo.Hash) *Protection {
 	p := &Protection{m: m, hash: h}
+	m.mu.Lock()
+	m.protects[p] = struct{}{}
+	m.mu.Unlock()
+	return p
+}
+
+// ProtectSoft keeps pieces unless the budget cannot be met otherwise; among soft protections the
+// lowest rank goes first (the seeding window that ends first).
+func (m *Manager) ProtectSoft(h metainfo.Hash, rank int64) *Protection {
+	p := &Protection{m: m, hash: h, soft: true, rank: rank}
 	m.mu.Lock()
 	m.protects[p] = struct{}{}
 	m.mu.Unlock()
@@ -749,15 +784,38 @@ func (p *Protection) Release() {
 	p.m.mu.Unlock()
 }
 
+type softRange struct {
+	r    [2]int
+	rank int64
+}
+
 // protectedSnapshot is called with m.mu held.
-func (m *Manager) protectedSnapshot() map[metainfo.Hash][][2]int {
-	out := map[metainfo.Hash][][2]int{}
+func (m *Manager) protectedSnapshot() (hard map[metainfo.Hash][][2]int, soft map[metainfo.Hash][]softRange) {
+	hard, soft = map[metainfo.Hash][][2]int{}, map[metainfo.Hash][]softRange{}
 	for p := range m.protects {
 		p.mu.Lock()
-		out[p.hash] = append(out[p.hash], p.ranges...)
+		if p.soft {
+			for _, r := range p.ranges {
+				soft[p.hash] = append(soft[p.hash], softRange{r, p.rank})
+			}
+		} else {
+			hard[p.hash] = append(hard[p.hash], p.ranges...)
+		}
 		p.mu.Unlock()
 	}
-	return out
+	return hard, soft
+}
+
+// softRank is the lowest rank of the soft ranges holding idx, and whether one does.
+func softRank(rs []softRange, idx int) (int64, bool) {
+	var rank int64
+	found := false
+	for _, r := range rs {
+		if idx >= r.r[0] && idx < r.r[1] && (!found || r.rank < rank) {
+			rank, found = r.rank, true
+		}
+	}
+	return rank, found
 }
 
 func inRanges(rs [][2]int, idx int) bool {

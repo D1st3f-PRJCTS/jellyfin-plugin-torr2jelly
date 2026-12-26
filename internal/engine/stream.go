@@ -191,6 +191,7 @@ func (s *Stream) Read(p []byte) (int, error) {
 			"peers", s.a.t.Stats().ActivePeers)
 	}
 	if n > 0 {
+		s.a.streamed.Add(int64(n))
 		s.pos += int64(n)
 		if pc := s.pieceAt(max(s.pos-1, 0)); pc != s.lastPiece {
 			s.lastPiece = pc

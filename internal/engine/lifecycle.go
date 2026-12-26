@@ -11,6 +11,7 @@ import (
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
 
+	"t2j-stream/internal/cache"
 	"t2j-stream/internal/compat"
 	"t2j-stream/internal/store"
 )
@@ -33,6 +34,11 @@ type Active struct {
 	unresolved int
 	// The last piece write failed (disk floor): data download is off until the disk has room.
 	writeBlocked bool
+	// Bytes the streams of this session read (to tell a viewing from a probe).
+	streamed atomic.Int64
+	// Keeps the seeded pieces on disk while the torrent seeds.
+	seedPin     *cache.Protection
+	seedPinRank int64
 	// Stats already added to the record's totals.
 	persistedUp, persistedDown int64
 
@@ -136,6 +142,13 @@ func (e *Engine) unloadHash(h metainfo.Hash, reason string) {
 
 // dropActive drops a torrent that was removed from e.active.
 func (e *Engine) dropActive(a *Active, reason string) {
+	e.mu.Lock()
+	pin := a.seedPin
+	a.seedPin = nil
+	e.mu.Unlock()
+	if pin != nil {
+		pin.Release()
+	}
 	ts := a.t.Stats()
 	e.droppedUp.Add(ts.BytesWrittenData.Int64())
 	e.droppedDown.Add(ts.BytesReadUsefulData.Int64())
@@ -221,7 +234,8 @@ func (e *Engine) readerClosed(a *Active) {
 	e.streams.Add(-1)
 	if last {
 		var until int64
-		if ratio, d := e.seedPolicy(e.meta(a.hashStr)); d > 0 && ratio >= 0 {
+		rec := e.meta(a.hashStr)
+		if _, d := e.seedPolicy(rec); d > 0 && e.watchedEnough(a, rec) {
 			until = now.Add(d).Unix()
 		}
 		e.updateRecord(a.hashStr, func(r *store.Record) {
@@ -231,6 +245,25 @@ func (e *Engine) readerClosed(a *Active) {
 			}
 		})
 	}
+}
+
+// watchedEnough: the torrent was really watched, not probed (ffprobe, a prefetch, a seek check):
+// streams of this session read, and the swarm gave us overall, at least min_share of the torrent
+// or min_bytes, whichever is less. Only then is seeding owed.
+func (e *Engine) watchedEnough(a *Active, rec *store.Record) bool {
+	if rec == nil {
+		return false
+	}
+	c := e.conf()
+	threshold := c.SeedMinBytes
+	if size := rec.Size; size > 0 {
+		if share := int64(float64(size) * c.SeedMinShare); share > 0 && (threshold <= 0 || share < threshold) {
+			threshold = share
+		}
+	}
+	ts := a.t.Stats()
+	downloaded := rec.Downloaded + ts.BytesReadUsefulData.Int64() - a.persistedDown
+	return a.streamed.Load() >= threshold && downloaded >= threshold
 }
 
 // housekeeping samples speeds and unloads torrents nobody needs any more.
@@ -333,12 +366,13 @@ func (e *Engine) seedOwed(a *Active, rec *store.Record, now time.Time) bool {
 
 // seedPolicy is the target ratio and the seeding time after the last reader for a torrent: the
 // first rule whose tracker host matches one of its trackers, else the defaults. Ratio 0 seeds for
-// the time only; a zero time disables seeding after viewing.
+// the time only, everywhere; seeding.enabled=false (or a zero time) turns seeding off.
 func (e *Engine) seedPolicy(rec *store.Record) (ratio float64, d time.Duration) {
-	ratio, d = e.conf().SeedRatio, e.conf().SeedTime
-	if e.conf().SeedRatio <= 0 {
-		d = 0
+	c := e.conf()
+	if !c.SeedEnabled {
+		return 0, 0
 	}
+	ratio, d = c.SeedRatio, c.SeedTime
 	if rec == nil {
 		return
 	}
@@ -370,8 +404,9 @@ func hostMatches(trackerURL, host string) bool {
 func (e *Engine) reap() {
 	now := time.Now()
 	type seeder struct {
-		a     *Active
-		until int64
+		a          *Active
+		until      int64
+		incomplete bool
 	}
 	var drop []*Active
 	var reasons []string
@@ -392,23 +427,53 @@ func (e *Engine) reap() {
 			if !a.seedOnly {
 				a.seedOnly = true
 				a.t.SetRateLimiters(nil, e.seedLimiter)
+				ratio, _ := e.seedPolicy(rec)
 				e.log.Info("torrent seeding after viewing", "hash", a.hashStr, "until", time.Unix(rec.SeedUntil, 0).UTC().Format(time.RFC3339),
-					"target_ratio", e.conf().SeedRatio)
+					"target_ratio", ratio)
 			}
-			seeders = append(seeders, seeder{a, rec.SeedUntil})
+			// What it seeds stays on disk while it seeds (unless the budget cannot hold it).
+			if a.seedPin == nil || a.seedPinRank != rec.SeedUntil {
+				if a.seedPin != nil {
+					a.seedPin.Release()
+				}
+				a.seedPin = e.cache.ProtectSoft(a.hash, rec.SeedUntil)
+				a.seedPin.Set([2]int{0, a.t.NumPieces()})
+				a.seedPinRank = rec.SeedUntil
+			}
+			seeders = append(seeders, seeder{a, rec.SeedUntil, a.t.BytesMissing() > 0})
+		}
+		if why != "seeding" && a.seedPin != nil {
+			a.seedPin.Release()
+			a.seedPin = nil
 		}
 	}
-	// Too many seeding: the ones whose deadline is nearest stop first.
-	if max := e.conf().SeedMaxActive; max > 0 && len(seeders) > max {
-		sort.Slice(seeders, func(i, j int) bool { return seeders[i].until > seeders[j].until })
-		for _, s := range seeders[max:] {
-			drop = append(drop, s.a)
+	// Too many seeding: the ones whose deadline is nearest stop first. Incomplete ones (still
+	// leeching for the trackers) have a limit of their own: trackers cap simultaneous downloads.
+	sort.Slice(seeders, func(i, j int) bool { return seeders[i].until > seeders[j].until })
+	c := e.conf()
+	kept, incomplete := 0, 0
+	for _, sd := range seeders {
+		switch {
+		case sd.incomplete && c.SeedMaxIncomplete > 0 && incomplete >= c.SeedMaxIncomplete:
+			drop = append(drop, sd.a)
+			reasons = append(reasons, "seed-limit-incomplete")
+		case c.SeedMaxActive > 0 && kept >= c.SeedMaxActive:
+			drop = append(drop, sd.a)
 			reasons = append(reasons, "seed-limit")
+		default:
+			kept++
+			if sd.incomplete {
+				incomplete++
+			}
 		}
 	}
 	for _, a := range drop {
 		delete(e.active, a.hash)
 		e.persistStats(a)
+		if a.seedPin != nil {
+			a.seedPin.Release()
+			a.seedPin = nil
+		}
 	}
 	e.mu.Unlock()
 	for i, a := range drop {
@@ -430,6 +495,9 @@ func (e *Engine) resumeSeeding() {
 		}
 		ratio, d := e.seedPolicy(&r)
 		if d <= 0 || (ratio > 0 && r.Downloaded > 0 && float64(r.Uploaded)/float64(r.Downloaded) >= ratio) {
+			continue
+		}
+		if e.conf().SeedMaxIncomplete > 0 && r.Size > 0 && e.cache.TorrentBytes(h) < r.Size && n >= e.conf().SeedMaxIncomplete {
 			continue
 		}
 		if e.conf().SeedMaxActive > 0 && n >= e.conf().SeedMaxActive {

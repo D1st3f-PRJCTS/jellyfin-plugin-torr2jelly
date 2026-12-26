@@ -314,6 +314,29 @@
                 </div>
             </div>
 
+            <!-- Playback and stream details -->
+            <div class="verticalSection" id="t2jPlaybackSection">
+                <h2 class="sectionTitle" id="cfgPlaybackTitle">Playback</h2>
+
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgRouteStreamsCheck" checked><span id="lblCfgRouteStreams">Play TorrServer streams through Jellyfin</span></label>
+                <div class="fieldDescription checkboxFieldDescription" id="lblCfgRouteStreamsSub">Clients play the file through the Jellyfin server right away instead of first trying the internal TorrServer address.</div>
+
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgProbeOnAddCheck" checked><span id="lblCfgProbeOnAdd">Read duration and tracks of new releases</span></label>
+                <div class="fieldDescription checkboxFieldDescription" id="lblCfgProbeOnAddSub">Jellyfin probes new .strm files while their torrent was just added.</div>
+
+                <div class="inputContainer">
+                    <input is="emby-input" type="number" id="cfgProbeMaxTorrentsInput" label="Backfill: torrents to wake per run" placeholder="5" min="0" max="50" step="1">
+                    <div class="fieldDescription" id="lblCfgProbeMaxTorrentsSub">Every probe of a closed torrent opens it in TorrServer.</div>
+                </div>
+
+                <div class="inputContainer">
+                    <input is="emby-input" type="number" id="cfgProbeMaxFilesInput" label="Backfill: files to probe per run" placeholder="40" min="0" max="500" step="1">
+                </div>
+
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgWriteStreamDetailsNfoCheck"><span id="lblCfgWriteStreamDetailsNfo">Write stream details into NFO files (for Kodi)</span></label>
+                <div class="fieldDescription checkboxFieldDescription" id="lblCfgWriteStreamDetailsNfoSub">Only for other programs: Jellyfin takes these from its own probe.</div>
+            </div>
+
             <!-- New episodes -->
             <div class="verticalSection" id="t2jEpisodesSection">
                 <h2 class="sectionTitle" data-t2j-ep="title">New episodes</h2>
@@ -587,6 +610,16 @@
             lblCfgDisableDht: 'Disable DHT',
             lblCfgDisablePex: 'Disable PEX (peer exchange)',
             lblCfgDhtPexSub: 'Private trackers forbid DHT and peer exchange. TorrServer can only switch them off for all torrents.',
+            cfgPlaybackTitle: 'Playback',
+            lblCfgRouteStreams: 'Play TorrServer streams through Jellyfin',
+            lblCfgRouteStreamsSub: 'Clients (Android TV and others) play the file through the Jellyfin server right away instead of first trying the internal TorrServer address. Jellyfin 10.11+: direct play without transcoding; 10.9/10.10: remux at once.',
+            lblCfgProbeOnAdd: 'Read duration and tracks of new releases',
+            lblCfgProbeOnAddSub: 'Jellyfin probes new .strm files while their torrent was just added (up to 3 files per torrent), so duration, audio and subtitle tracks show before the first playback. The nightly "Torr2Jelly Stream Details Backfill" task fills in the rest.',
+            lblCfgProbeMaxTorrents: 'Backfill: torrents to wake per run',
+            lblCfgProbeMaxTorrentsSub: 'Every probe of a closed torrent opens it in TorrServer (peers, trackers). 0 wakes none: only torrents that are open anyway are probed.',
+            lblCfgProbeMaxFiles: 'Backfill: files to probe per run',
+            lblCfgWriteStreamDetailsNfo: 'Write stream details into NFO files (for Kodi)',
+            lblCfgWriteStreamDetailsNfoSub: 'Adds runtime and streamdetails to the NFO files the plugin writes. Jellyfin takes these from its own probe, so this is only for other programs.',
             lblCfgUploadRateLimit: 'Upload limit (KiB/s):',
             lblCfgUploadRateLimitSub: 'TorrServer seeds only when this is above 0. 5120 KiB/s = 5 MiB/s.',
             lblCfgSettingsSetWarn: 'Changing these values makes TorrServer restart all its torrents (running playback stops). The plugin only applies them when they differ from TorrServer\'s current values.',
@@ -825,6 +858,16 @@
             lblCfgDisableDht: 'Вимкнути DHT',
             lblCfgDisablePex: 'Вимкнути PEX (обмін пірами)',
             lblCfgDhtPexSub: 'Приватні трекери забороняють DHT і обмін пірами. TorrServer вимикає їх лише для всіх торентів разом.',
+            cfgPlaybackTitle: 'Відтворення',
+            lblCfgRouteStreams: 'Відтворювати стріми TorrServer через Jellyfin',
+            lblCfgRouteStreamsSub: 'Клієнти (Android TV та інші) одразу граватимуть файл через сервер Jellyfin, а не пробуватимуть спершу внутрішню адресу TorrServer. Jellyfin 10.11+: пряме відтворення без перекодування; 10.9/10.10: одразу ремукс.',
+            lblCfgProbeOnAdd: 'Читати тривалість і доріжки нових релізів',
+            lblCfgProbeOnAddSub: 'Jellyfin пробує нові .strm, поки торент щойно доданий (до 3 файлів на торент), тож тривалість, озвучки й субтитри видно ще до першого перегляду. Решту заповнює нічна задача «Torr2Jelly Stream Details Backfill».',
+            lblCfgProbeMaxTorrents: 'Дозаповнення: скільки торентів будити за прогін',
+            lblCfgProbeMaxTorrentsSub: 'Кожна проба закритого торента відкриває його в TorrServer (піри, трекери). 0 — нікого не будити: пробуються лише вже відкриті торенти.',
+            lblCfgProbeMaxFiles: 'Дозаповнення: скільки файлів пробувати за прогін',
+            lblCfgWriteStreamDetailsNfo: 'Записувати доріжки в NFO (для Kodi)',
+            lblCfgWriteStreamDetailsNfoSub: 'Додає runtime і streamdetails у NFO, які пише плагін. Jellyfin бере ці дані з власної проби, тож це лише для сторонніх програм.',
             lblCfgUploadRateLimit: 'Ліміт віддачі (КіБ/с):',
             lblCfgUploadRateLimitSub: 'TorrServer роздає, лише коли значення більше 0. 5120 КіБ/с = 5 МіБ/с.',
             lblCfgSettingsSetWarn: 'Зміна цих значень змушує TorrServer перезапустити всі торенти (поточні перегляди обірвуться). Плагін застосовує їх лише тоді, коли вони відрізняються від поточних у TorrServer.',
@@ -1250,6 +1293,14 @@
             lblCfgDisableDht: t.lblCfgDisableDht,
             lblCfgDisablePex: t.lblCfgDisablePex,
             lblCfgDhtPexSub: t.lblCfgDhtPexSub,
+            cfgPlaybackTitle: t.cfgPlaybackTitle,
+            lblCfgRouteStreams: t.lblCfgRouteStreams,
+            lblCfgRouteStreamsSub: t.lblCfgRouteStreamsSub,
+            lblCfgProbeOnAdd: t.lblCfgProbeOnAdd,
+            lblCfgProbeOnAddSub: t.lblCfgProbeOnAddSub,
+            lblCfgProbeMaxTorrentsSub: t.lblCfgProbeMaxTorrentsSub,
+            lblCfgWriteStreamDetailsNfo: t.lblCfgWriteStreamDetailsNfo,
+            lblCfgWriteStreamDetailsNfoSub: t.lblCfgWriteStreamDetailsNfoSub,
             lblCfgUploadRateLimitSub: t.lblCfgUploadRateLimitSub,
             lblCfgSettingsSetWarn: t.lblCfgSettingsSetWarn,
             lblCfgUseDiskCache: t.lblCfgUseDiskCache,
@@ -1325,6 +1376,8 @@
             cfgReaderReadAHeadInput: t.lblCfgReaderReadAHead,
             cfgDisconnectTimeoutInput: t.lblCfgDisconnectTimeout,
             cfgUploadRateLimitInput: t.lblCfgUploadRateLimit,
+            cfgProbeMaxTorrentsInput: t.lblCfgProbeMaxTorrents,
+            cfgProbeMaxFilesInput: t.lblCfgProbeMaxFiles,
             cfgProwlarrUrlInput: t.lblCfgProwlarrUrl,
             cfgProwlarrKeyInput: t.lblCfgProwlarrKey,
             cfgTorznabUrlInput: t.lblCfgTorznabUrl,
@@ -2814,6 +2867,16 @@
             if (cfgDisableDhtCheck) cfgDisableDhtCheck.checked = cfg.DisableDht !== false;
             var cfgDisablePexCheck = page.querySelector('#cfgDisablePexCheck');
             if (cfgDisablePexCheck) cfgDisablePexCheck.checked = cfg.DisablePex !== false;
+            var cfgRouteStreamsCheck = page.querySelector('#cfgRouteStreamsCheck');
+            if (cfgRouteStreamsCheck) cfgRouteStreamsCheck.checked = cfg.RouteStreamsThroughJellyfin !== false;
+            var cfgProbeOnAddCheck = page.querySelector('#cfgProbeOnAddCheck');
+            if (cfgProbeOnAddCheck) cfgProbeOnAddCheck.checked = cfg.ProbeStreamsOnAdd !== false;
+            var cfgProbeMaxTorrentsInput = page.querySelector('#cfgProbeMaxTorrentsInput');
+            if (cfgProbeMaxTorrentsInput) cfgProbeMaxTorrentsInput.value = cfg.ProbeBackfillMaxTorrents !== undefined ? cfg.ProbeBackfillMaxTorrents : 5;
+            var cfgProbeMaxFilesInput = page.querySelector('#cfgProbeMaxFilesInput');
+            if (cfgProbeMaxFilesInput) cfgProbeMaxFilesInput.value = cfg.ProbeBackfillMaxFiles !== undefined ? cfg.ProbeBackfillMaxFiles : 40;
+            var cfgWriteStreamDetailsNfoCheck = page.querySelector('#cfgWriteStreamDetailsNfoCheck');
+            if (cfgWriteStreamDetailsNfoCheck) cfgWriteStreamDetailsNfoCheck.checked = !!cfg.WriteStreamDetailsNfo;
             var cfgUploadRateLimitInput = page.querySelector('#cfgUploadRateLimitInput');
             if (cfgUploadRateLimitInput) cfgUploadRateLimitInput.value = cfg.UploadRateLimitKbps !== undefined ? cfg.UploadRateLimitKbps : 5120;
             if (cfgStreamUrlInput) cfgStreamUrlInput.value = cfg.TorrServerStreamUrl || '';
@@ -3002,6 +3065,11 @@
         putBool('ManageTorrServerSettings', page.querySelector('#cfgManageTorrServerCheck'));
         putBool('DisableDht', page.querySelector('#cfgDisableDhtCheck'));
         putBool('DisablePex', page.querySelector('#cfgDisablePexCheck'));
+        putBool('RouteStreamsThroughJellyfin', page.querySelector('#cfgRouteStreamsCheck'));
+        putBool('ProbeStreamsOnAdd', page.querySelector('#cfgProbeOnAddCheck'));
+        putInt('ProbeBackfillMaxTorrents', page.querySelector('#cfgProbeMaxTorrentsInput'));
+        putInt('ProbeBackfillMaxFiles', page.querySelector('#cfgProbeMaxFilesInput'));
+        putBool('WriteStreamDetailsNfo', page.querySelector('#cfgWriteStreamDetailsNfoCheck'));
         putInt('UploadRateLimitKbps', page.querySelector('#cfgUploadRateLimitInput'));
         putStr('TorrServerStreamUrl', cfgStreamUrlInput);
         putBool('EnableProwlarr', page.querySelector('#cfgEnableProwlarrCheck'));

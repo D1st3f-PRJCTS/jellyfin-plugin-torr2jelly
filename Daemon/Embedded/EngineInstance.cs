@@ -21,6 +21,8 @@ internal sealed class EngineInstance : IDisposable
     // When the process started, to tell it from a later process that got the same pid.
     private readonly DateTime? _startTime;
     private volatile string? _lastErrorLine;
+    private volatile string? _crashLine;
+    private volatile bool _sawGoroutineDump;
     private bool _detached;
     private bool _disposed;
     private Task _drains = Task.CompletedTask;
@@ -57,6 +59,12 @@ internal sealed class EngineInstance : IDisposable
 
     /// <summary>The last line the process wrote to stderr (errors before its log file opened, e.g. a bad config).</summary>
     public string? LastErrorLine => _lastErrorLine;
+
+    /// <summary>
+    /// The first line of a Go crash (<c>panic: …</c> or <c>fatal error: …</c>) the process wrote to stderr, or null.
+    /// A Go panic exits with code 2, like a bad configuration; this tells the two apart.
+    /// </summary>
+    public string? CrashLine => _crashLine ?? (_sawGoroutineDump ? _lastErrorLine : null);
 
     public static EngineInstance Start(Process process, string baseUrl, EngineConfiguration engine, EnginePaths paths, EngineLogForwarder forwarder, bool detached, ILogger engineLogger)
     {
@@ -95,6 +103,15 @@ internal sealed class EngineInstance : IDisposable
                 if (isError)
                 {
                     _lastErrorLine = text;
+                    switch (EngineCrash.Classify(text))
+                    {
+                        case EngineCrash.Line.Start:
+                            _crashLine ??= text.Trim();
+                            break;
+                        case EngineCrash.Line.GoroutineDump:
+                            _sawGoroutineDump = true;
+                            break;
+                    }
                 }
 
                 try

@@ -24,6 +24,7 @@ public static partial class HotfixTests
     public static async Task RunAsync(Action<bool, string> check)
     {
         await OrphanGuardAsync(check);
+        await BackendNameSyncAsync(check);
         await OrphanEndpointsAsync(check);
         await NoGetAsync(check);
         await SettingsPlanAsync(check);

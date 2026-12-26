@@ -3,6 +3,7 @@ using System.Text.Json;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.Torr2Jelly.Api.Dtos;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using Jellyfin.Plugin.Torr2Jelly.Daemon.Embedded;
 using Jellyfin.Plugin.Torr2Jelly.Engine.Notifications;
 using Jellyfin.Plugin.Torr2Jelly.Search;
 using Jellyfin.Plugin.Torr2Jelly.Search.Models;
@@ -467,7 +468,7 @@ public sealed class NewEpisodesService
         if (before == null)
         {
             outcome.Transient = true;
-            outcome.Reason = "TorrServer недоступний";
+            outcome.Reason = $"{BackendNames.UkTitle()} недоступний";
             return outcome;
         }
 

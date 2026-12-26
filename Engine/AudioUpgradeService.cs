@@ -3,6 +3,7 @@ using System.Text.Json;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.Torr2Jelly.Api.Dtos;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using Jellyfin.Plugin.Torr2Jelly.Daemon.Embedded;
 using Jellyfin.Plugin.Torr2Jelly.Engine.Notifications;
 using Jellyfin.Plugin.Torr2Jelly.Search;
 using Jellyfin.Plugin.Torr2Jelly.Search.Models;
@@ -323,7 +324,7 @@ public sealed class AudioUpgradeService
             var torrents = await _torr.ListTorrentsAsync(ct);
             if (torrents == null)
             {
-                _logger.LogInformation("Preferred-audio check skipped: TorrServer is not reachable");
+                _logger.LogInformation("Preferred-audio check skipped: {Backend} is not reachable", BackendNames.En());
                 return report;
             }
 
@@ -756,7 +757,7 @@ public sealed class AudioUpgradeService
         var held = await HeldAsync(ct);
         if (held == null)
         {
-            return new Outcome { Transient = true, Reason = "TorrServer недоступний" };
+            return new Outcome { Transient = true, Reason = $"{BackendNames.UkTitle()} недоступний" };
         }
 
         bool Failed(string? hash) => hash != null && entry.FailedHashes.Contains(hash, StringComparer.OrdinalIgnoreCase);
@@ -920,7 +921,7 @@ public sealed class AudioUpgradeService
         var held = await HeldAsync(ct);
         if (held == null)
         {
-            return new Outcome { Transient = true, Reason = "TorrServer недоступний" };
+            return new Outcome { Transient = true, Reason = $"{BackendNames.UkTitle()} недоступний" };
         }
 
         bool Failed(string? hash) => hash != null && entry.FailedHashes.Contains(hash, StringComparer.OrdinalIgnoreCase);

@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using Jellyfin.Plugin.Torr2Jelly.Daemon.Embedded;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Engine;
@@ -116,7 +117,7 @@ public partial class StrmEngine
         {
             EnsureRecovered();
             var torrents = await client.ListTorrentsAsync(ct)
-                ?? throw new InvalidOperationException("TorrServer did not return its torrent list; nothing was changed.");
+                ?? throw new InvalidOperationException($"{BackendNames.EnTitle()} did not return its torrent list; nothing was changed.");
             return await FullSyncCoreAsync(torrents, progress, ct);
         }
         finally { _lock.Release(); }
@@ -135,7 +136,7 @@ public partial class StrmEngine
         {
             EnsureRecovered();
             var torrents = await client.ListTorrentsAsync(ct)
-                ?? throw new InvalidOperationException("TorrServer did not return its torrent list; nothing was changed.");
+                ?? throw new InvalidOperationException($"{BackendNames.EnTitle()} did not return its torrent list; nothing was changed.");
             var report = await FullSyncCoreAsync(torrents, null, ct);
             var roots = GetCategoryRoots();
             var plan = PlanOrphansCore(Index(GetManagedRoots(roots)), torrents, roots);
@@ -162,7 +163,7 @@ public partial class StrmEngine
         {
             EnsureRecovered();
             var torrents = await client.ListTorrentsAsync(ct)
-                ?? throw new InvalidOperationException("TorrServer did not return its torrent list; nothing was changed.");
+                ?? throw new InvalidOperationException($"{BackendNames.EnTitle()} did not return its torrent list; nothing was changed.");
             var roots = GetCategoryRoots();
             var plan = PlanOrphansCore(RebuildIndex(GetManagedRoots(roots)), torrents, roots);
             if (plan.Refused != null)

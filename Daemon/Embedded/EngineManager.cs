@@ -363,9 +363,21 @@ public sealed class EngineManager : IHostedService, IDisposable
                 _restarts++;
             }
 
-            var reason = DescribeExit(exitCode, current.LastErrorLine, engine);
-            _logger.LogWarning("The embedded engine exited unexpectedly ({Reason})", reason);
-            Fail("The engine exited: " + reason, retry: true, longWait: exitCode is 2 or 4);
+            var crash = current.CrashLine;
+            var reason = DescribeExit(exitCode, current.LastErrorLine, engine, crash);
+
+            // A crash is restarted on the short backoff (2 s, 5 s, ...); a bad configuration (code 2 without a crash)
+            // or a port in use (4) waits long, retrying it soon changes nothing.
+            Fail("The engine exited: " + reason, retry: true, longWait: crash == null && exitCode is 2 or 4);
+            if (crash != null)
+            {
+                _logger.LogError("The embedded engine crashed ({Reason}); restarting it in {Seconds:0} s", reason, (_nextAttemptUtc - DateTime.UtcNow).TotalSeconds);
+            }
+            else
+            {
+                _logger.LogWarning("The embedded engine exited unexpectedly ({Reason})", reason);
+            }
+
             return Max(_nextAttemptUtc - DateTime.UtcNow, TimeSpan.FromSeconds(1));
         }
 
@@ -431,11 +443,13 @@ public sealed class EngineManager : IHostedService, IDisposable
             _ => EngineState.Running
         };
 
-        if (state == EngineState.Running && _healthySinceUtc == null)
+        // Stable since: the process answers (running, or degraded e.g. by a VPN tunnel that is down or a full disk).
+        // After HealthyResetAfter of that the backoff starts again at 2 s, so a rare crash is restarted at once.
+        if (state is EngineState.Running or EngineState.Degraded)
         {
-            _healthySinceUtc = DateTime.UtcNow;
+            _healthySinceUtc ??= DateTime.UtcNow;
         }
-        else if (state != EngineState.Running)
+        else
         {
             _healthySinceUtc = null;
         }
@@ -690,7 +704,8 @@ public sealed class EngineManager : IHostedService, IDisposable
                     return;
                 }
 
-                throw new EngineStartException("The engine did not start: " + DescribeExit(code, instance.LastErrorLine, engine), retry: code is not 2);
+                var crash = instance.CrashLine;
+                throw new EngineStartException("The engine did not start: " + DescribeExit(code, instance.LastErrorLine, engine, crash), retry: crash != null || code is not 2);
             }
 
             var health = await _api.GetHealthAsync(instance.BaseUrl, cancellationToken);
@@ -838,8 +853,13 @@ public sealed class EngineManager : IHostedService, IDisposable
         }
     }
 
-    internal static string DescribeExit(int code, string? lastError, EngineConfiguration engine)
+    internal static string DescribeExit(int code, string? lastError, EngineConfiguration engine, string? crashLine = null)
     {
+        if (!string.IsNullOrWhiteSpace(crashLine))
+        {
+            return "the engine crashed (" + crashLine.Trim() + ")";
+        }
+
         var reason = code switch
         {
             0 => "exit code 0",

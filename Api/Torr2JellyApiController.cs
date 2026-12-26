@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Jellyfin.Plugin.Torr2Jelly.Api.Dtos;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
 using Jellyfin.Plugin.Torr2Jelly.Daemon;
+using Jellyfin.Plugin.Torr2Jelly.Daemon.Embedded;
 using Jellyfin.Plugin.Torr2Jelly.Engine;
 using Jellyfin.Plugin.Torr2Jelly.Search;
 using Jellyfin.Plugin.Torr2Jelly.Search.Models;
@@ -127,7 +128,7 @@ public class Torr2JellyApiController : ControllerBase
         var torrents = await _torrClient.ListTorrentsAsync(cancellationToken);
         if (torrents == null)
         {
-            return StatusCode(StatusCodes.Status502BadGateway, new { error = "TorrServer is not reachable or returned an error." });
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = $"{BackendNames.EnTitle()} is not reachable or returned an error." });
         }
 
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
@@ -234,7 +235,7 @@ public class Torr2JellyApiController : ControllerBase
         var torrents = await _torrClient.ListTorrentsAsync(cancellationToken);
         if (torrents == null)
         {
-            return StatusCode(StatusCodes.Status502BadGateway, new { error = "TorrServer is not reachable or returned an error." });
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = $"{BackendNames.EnTitle()} is not reachable or returned an error." });
         }
 
         var torrent = torrents.FirstOrDefault(t => TorrentHash.Equal(t.Hash, normalizedHash));

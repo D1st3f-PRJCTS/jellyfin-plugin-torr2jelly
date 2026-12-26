@@ -1148,25 +1148,34 @@ public sealed class StaleReleaseService
         {
             // In place: the old .strm plays the new torrent (same item, same watched state).
             var swapped = await _engine.ReplaceMovieStreamAsync(target.Hash, torrent, selected[0].Id, release.Title, ct, StrmEngine.AddedByStaleReplace);
+            var temporary = IsTemporaryRefusal(swapped.ErrorMessage);
             if (!swapped.Success && swapped.ErrorMessage == StrmEngine.MovieSwapSeveralFilesMessage)
             {
-                // The old torrent plays several files (a collection): the new version is added and the old one's files go,
-                // with their watched state carried over.
+                // The old torrent plays several files (a collection): the new version is added in this movie's folder and
+                // the old torrent's files here go; only this movie's own file hands its watched state on.
                 swapped = await AddVersionAsync(target, torrent, selected[0], release, ct);
                 if (swapped.Success)
                 {
-                    _guard?.CarryOver(target.Files.Select(f => (f, swapped.StrmFilePath)));
+                    if (MovieFileOf(target) is { } own)
+                    {
+                        _guard?.CarryOver(new[] { (own, swapped.StrmFilePath) });
+                    }
+
                     await _engine.DeleteStreamByHashAsync(target.Dir, target.Hash, ct);
+                }
+                else
+                {
+                    temporary = true; // the version could not be written: a disk or engine problem, tried again soon
                 }
             }
 
             if (!swapped.Success)
             {
                 // Any other refusal says something about the old placement, not about this release: no other release
-                // would fare better, so the search stops here with the reason.
+                // would fare better, so the search stops here with the reason (and comes back soon when it may pass).
                 recorder.Reject(release, "write_failed", swapped.ErrorMessage);
                 await RemoveIfUnreferencedAsync(hash, ct);
-                outcome.Transient = string.Equals(swapped.ErrorMessage, "discovery recovery pending", StringComparison.Ordinal);
+                outcome.Transient = temporary;
                 outcome.Reason = "заміну знайдено, але поставити її на місце старої не вдалося: " + swapped.ErrorMessage;
                 outcome.Stop = true;
                 return false;
@@ -1193,6 +1202,38 @@ public sealed class StaleReleaseService
         outcome.Picked = release;
         outcome.Hash = hash;
         return true;
+    }
+
+    // The refusals of ReplaceMovieStreamAsync that may pass on a later try (recovery of an interrupted write, a write error).
+    private static bool IsTemporaryRefusal(string? message) =>
+        message != null && (message.Contains("recovery pending", StringComparison.OrdinalIgnoreCase) ||
+                            message.StartsWith("Failed to write", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The .strm of the movie itself among an old torrent's files: the file of the item, else the one named like the folder.</summary>
+    private string? MovieFileOf(Target target)
+    {
+        var inFolder = target.Files.Where(f => string.Equals(Path.GetDirectoryName(Path.GetFullPath(f)), Path.GetFullPath(target.Dir).TrimEnd(Path.DirectorySeparatorChar), StringComparison.Ordinal)).ToList();
+        if (target.Library.ItemId is { } itemId)
+        {
+            foreach (var file in inFolder)
+            {
+                try
+                {
+                    if (Find(file, false)?.Id == itemId)
+                    {
+                        return file;
+                    }
+                }
+                catch (Exception)
+                {
+                    // the item is a hint
+                }
+            }
+        }
+
+        var folder = Path.GetFileName(target.Dir.TrimEnd(Path.DirectorySeparatorChar));
+        return inFolder.FirstOrDefault(f => string.Equals(Path.GetFileNameWithoutExtension(f), folder, StringComparison.OrdinalIgnoreCase))
+               ?? inFolder.FirstOrDefault(f => Path.GetFileNameWithoutExtension(f).StartsWith(folder + " - ", StringComparison.OrdinalIgnoreCase));
     }
 
     private Task<AlternateStreamResultDto> AddVersionAsync(Target target, TorrTorrent torrent, TorrTorrentFile main, TorrentSearchResult release, CancellationToken ct)

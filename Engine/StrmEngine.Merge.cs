@@ -710,8 +710,9 @@ public partial class StrmEngine
             }
 
             // What every user had on the episodes that move goes to their new items (Jellyfin alone keeps it only in some
-            // cases, see SeriesMergePlan.Warnings).
-            _watchedGuard?.CarryOver(plan.Moves.Select(m => (m.From, m.To)));
+            // cases, see SeriesMergePlan.Warnings): read now, while the old items are there, and remembered only once the
+            // merge is done; a merge that is taken back leaves nothing behind.
+            var carried = _watchedGuard?.ReadForMove(plan.Moves.Select(m => (m.From, m.To)));
 
             var before = plan.Moves.Select(m => m.Hash).Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(h => h, h => _manifest.TryGet(h, out var e) ? e : null, StringComparer.OrdinalIgnoreCase);
@@ -806,6 +807,11 @@ public partial class StrmEngine
                 _logger.LogError(ex, "Merging series folders into {Dir} failed; nothing was changed", plan.Target);
                 plan.Refused = "The merge failed and was taken back; see the Jellyfin log for details.";
                 return plan;
+            }
+
+            if (carried != null)
+            {
+                _watchedGuard!.Remember(carried);
             }
 
             _logger.LogInformation("Merged {Sources} folder(s) into {Dir}: {Moves} episode file(s) moved, {Removed} placeholder(s) removed", plan.Sources.Count, plan.Target, plan.Moves.Count, plan.Removed.Count);

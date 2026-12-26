@@ -989,6 +989,103 @@ public static class LibraryReviewTests
         now = now.AddSeconds(61);
         guarded.Process();
         check(merged.Refused == null && Data("alice", arrived.Id).Played, "carry: a merge gives the moved episode's new item the watched state it had");
+
+        // A file the plugin adds of its own at a path that waits for carried data is another file: it gets nothing
+        // (the reviewer's probe: two hours after a merge, the auto-episode check puts another torrent's S01E03 there).
+        var probeOld = new Episode { Id = Guid.NewGuid(), Path = Path.Combine(dir, "Probe Dup", "Season 01", "S01E03.strm") };
+        var probeTo = Path.Combine(dir, "Probe (2020)", "Season 01", "Probe - S01E03.strm");
+        items[probeOld.Path] = probeOld;
+        Data("alice", probeOld.Id).Played = true;
+        guarded.CarryOver(new[] { (probeOld.Path, probeTo) });
+        now = now.AddHours(2);
+        var otherTorrent = new Episode { Id = Guid.NewGuid(), Path = probeTo };
+        items[probeTo] = otherTorrent;
+        guarded.MarkFresh(new[] { probeTo });
+        guarded.Enqueue(otherTorrent);
+        now = now.AddSeconds(61);
+        guarded.Process();
+        now = now.AddMinutes(10);
+        guarded.Process();
+        check(!Data("alice", otherTorrent.Id).Played, "carry: a file the plugin adds of its own at a remembered path gets nothing carried");
+
+        // ...also when that file was registered before the move was remembered.
+        var earlyOld = new Episode { Id = Guid.NewGuid(), Path = Path.Combine(dir, "Early Dup", "S01E05.strm") };
+        var earlyTo = Path.Combine(dir, "Early (2020)", "Early - S01E05.strm");
+        items[earlyOld.Path] = earlyOld;
+        Data("alice", earlyOld.Id).Played = true;
+        var batch = guarded.ReadForMove(new[] { (earlyOld.Path, earlyTo) });
+        guarded.MarkFresh(new[] { earlyTo });
+        guarded.Remember(batch);
+        var early = new Episode { Id = Guid.NewGuid(), Path = earlyTo };
+        items[earlyTo] = early;
+        guarded.Enqueue(early);
+        now = now.AddSeconds(61);
+        guarded.Process();
+        check(batch.Count == 1 && !Data("alice", early.Id).Played, "carry: a path the plugin has just added a file to of its own is not remembered");
+
+        // Jellyfin creates the item while the plugin is not running: after the restart the first check finds it.
+        var downOld = new Episode { Id = Guid.NewGuid(), Path = Path.Combine(dir, "Down Dup", "S01E06.strm") };
+        var downTo = Path.Combine(dir, "Down (2020)", "Down - S01E06.strm");
+        items[downOld.Path] = downOld;
+        Data("bob", downOld.Id).PlaybackPositionTicks = 4_000_000_000;
+        var before = new WatchedStateGuard(library, userData, users, NullLogger<WatchedStateGuard>.Instance) { StatePath = Path.Combine(dir, "down", "watched-guard.json"), Clock = () => now };
+        before.CarryOver(new[] { (downOld.Path, downTo) });
+        items.Remove(downOld.Path);
+        var down = new Episode { Id = Guid.NewGuid(), Path = downTo };
+        items[downTo] = down; // created while the plugin was not running: no ItemAdded for it
+        var after = new WatchedStateGuard(library, userData, users, NullLogger<WatchedStateGuard>.Instance) { StatePath = Path.Combine(dir, "down", "watched-guard.json"), Clock = () => now };
+        after.Load();
+        after.Process();
+        now = now.AddSeconds(61);
+        after.Process();
+        check(Data("bob", down.Id).PlaybackPositionTicks == 4_000_000_000, "carry: an item Jellyfin created while the plugin was not running is found after the restart");
+
+        // A merge that is taken back remembers nothing.
+        using var failing = new GoldenFixture(Write(new
+        {
+            categories = new[] { new { name = "Shows", folder = "shows", type = "show" } },
+            streamBase = Base,
+            layout = new object[]
+            {
+                new { p = "shows/Phi (2017)/Season 01/Phi - S01E01.strm", h = H('5'), i = 1 },
+                new { p = "shows/Phi Dup/Season 01/Phi S01E02.strm", h = H('6'), i = 1 },
+            },
+            alternateStreams = new Dictionary<string, object>(),
+            torrents = new[] { T(H('5'), "Phi (2017) S01E01", "Shows", "Phi.S01E01.mkv"), T(H('6'), "Phi (2017) S01E02", "Shows", "Phi.S01E02.mkv") }
+        }));
+        foreach (var folder in new[] { "Phi (2017)", "Phi Dup" })
+        {
+            File.WriteAllText(Path.Combine(failing.Media, "shows", folder, "tvshow.nfo"), "<tvshow><title>Phi</title><uniqueid type=\"tmdb\">8383</uniqueid></tvshow>");
+        }
+
+        var failState = Path.Combine(dir, "failing", "watched-guard.json");
+        var failGuard = new WatchedStateGuard(library, userData, users, NullLogger<WatchedStateGuard>.Instance) { StatePath = failState, Clock = () => now };
+        var failEngine = failing.NewEngine(failGuard);
+        await failEngine.FullSyncAsync(failing.Torrents);
+        var phiTarget = Path.Combine(failing.Media, "shows", "Phi (2017)");
+        var phiPlan = failEngine.PlanSeriesMerge(phiTarget, new[] { Path.Combine(failing.Media, "shows", "Phi Dup") });
+        var phiOld = new Episode { Id = Guid.NewGuid(), Path = phiPlan.Moves.Single().From };
+        items[phiOld.Path] = phiOld;
+        Data("alice", phiOld.Id).Played = true;
+        var s01 = Path.Combine(phiTarget, "Season 01");
+        File.SetUnixFileMode(s01, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        SeriesMergePlan phiDone;
+        try
+        {
+            phiDone = await failEngine.MergeSeriesAsync(phiTarget, phiPlan.Sources, phiPlan.Token);
+        }
+        finally
+        {
+            File.SetUnixFileMode(s01, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        var later = new Episode { Id = Guid.NewGuid(), Path = phiPlan.Moves.Single().To };
+        items[later.Path] = later;
+        failGuard.Enqueue(later);
+        now = now.AddSeconds(61);
+        failGuard.Process();
+        check(phiDone.Refused != null && !File.Exists(Path.Combine(dir, "failing", "watched-carry.json")) && !Data("alice", later.Id).Played,
+            "carry: a merge that is taken back remembers nothing");
     }
 
     private static object? Saved(List<string> saved, string user)

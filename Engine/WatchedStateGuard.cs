@@ -41,6 +41,10 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
     private readonly ConcurrentDictionary<Guid, (DateTime AddedAt, DateTime SeenAt)> _queue = new();
     private readonly ConcurrentDictionary<string, CarryEntry> _carry = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid, (CarryEntry Entry, DateTime SeenAt)> _carryQueue = new();
+
+    // Set when remembered paths were restored from disk: the first check looks them up once (Jellyfin may have created
+    // their items while the plugin was not running, and then no ItemAdded comes).
+    private volatile bool _carryLookup;
     private readonly object _saveLock = new();
     private Timer? _timer;
     private int _warned;
@@ -162,6 +166,7 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
 
             var key = Normalize(path);
             _fresh[key] = now;
+            CancelCarry(key);
             try
             {
                 Enqueue(_library.FindByPath(key, false));
@@ -388,8 +393,19 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
     /// </summary>
     public int CarryOver(IEnumerable<(string From, string To)> moves)
     {
+        var batch = ReadForMove(moves);
+        Remember(batch);
+        return batch.Count;
+    }
+
+    /// <summary>
+    /// The user data of files about to move (see <see cref="CarryOver"/>), read while their items are still there. Nothing
+    /// is remembered until <see cref="Remember"/>: call that once the move is done, and drop the batch when it is taken back.
+    /// </summary>
+    public CarryBatch ReadForMove(IEnumerable<(string From, string To)> moves)
+    {
         var now = Clock();
-        var count = 0;
+        var batch = new CarryBatch();
         try
         {
             var getUserData = GetUserDataMethod() ?? throw new MissingMethodException("The user data API of this Jellyfin release is not known.");
@@ -419,23 +435,49 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
                     continue;
                 }
 
-                var entry = new CarryEntry { Path = Normalize(to), AddedAt = now, Users = carried };
-                if (_library.FindByPath(entry.Path, false) is BaseItem existing && existing is Episode or Movie && !existing.IsVirtualItem)
-                {
-                    entry.ItemId = existing.Id;
-                    _carryQueue[existing.Id] = (entry, now);
-                }
-                else
-                {
-                    _carry[entry.Path] = entry;
-                }
-
-                count++;
+                batch.Entries.Add(new CarryEntry { Path = Normalize(to), AddedAt = now, Users = carried });
             }
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Could not read the watched state of the files to move; Jellyfin keeps what it can by itself");
+        }
+
+        return batch;
+    }
+
+    /// <summary>
+    /// Remembers what <see cref="ReadForMove"/> read, once the files have moved: each new path waits for its item (an item
+    /// that is already there is queued at once). A path the plugin has just added a file to of its own (<see cref="MarkFresh"/>)
+    /// is not given anything: that file is another one.
+    /// </summary>
+    public void Remember(CarryBatch batch)
+    {
+        ArgumentNullException.ThrowIfNull(batch);
+        var now = Clock();
+        foreach (var entry in batch.Entries)
+        {
+            entry.AddedAt = now;
+            if (_fresh.ContainsKey(entry.Path!))
+            {
+                continue;
+            }
+
+            try
+            {
+                if (_library.FindByPath(entry.Path!, false) is BaseItem existing && existing is Episode or Movie && !existing.IsVirtualItem)
+                {
+                    entry.ItemId = existing.Id;
+                    _carryQueue[existing.Id] = (entry, now);
+                    continue;
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not look up {Path} in the library", entry.Path);
+            }
+
+            _carry[entry.Path!] = entry;
         }
 
         foreach (var (path, entry) in _carry.ToArray())
@@ -447,17 +489,62 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
         }
 
         SaveCarry();
-        if (count > 0)
+        if (batch.Count > 0)
         {
-            _logger.LogInformation("Remembered the watched state of {Count} file(s) that move; their new items get it back", count);
+            _logger.LogInformation("Remembered the watched state of {Count} moved file(s); their new items get it back", batch.Count);
+        }
+    }
+
+    /// <summary>The user data <see cref="ReadForMove"/> read: nothing is remembered until <see cref="Remember"/>.</summary>
+    public sealed class CarryBatch
+    {
+        internal List<CarryEntry> Entries { get; } = new();
+
+        /// <summary>How many of the files had anything to carry.</summary>
+        public int Count => Entries.Count;
+    }
+
+    // A file the plugin has just added of its own at a path waiting for carried data is another file: it gets nothing.
+    private void CancelCarry(string path)
+    {
+        var changed = _carry.TryRemove(path, out _);
+        foreach (var (id, (entry, _)) in _carryQueue.ToArray())
+        {
+            if (entry.Path != null && string.Equals(Normalize(entry.Path), path, StringComparison.Ordinal))
+            {
+                changed |= _carryQueue.TryRemove(id, out _);
+            }
         }
 
-        return count;
+        if (changed)
+        {
+            SaveCarry();
+        }
     }
 
     private void ProcessCarry(DateTime now)
     {
         var changed = false;
+        if (_carryLookup)
+        {
+            _carryLookup = false;
+            foreach (var (path, entry) in _carry.ToArray())
+            {
+                try
+                {
+                    if (_library.FindByPath(path, false) is BaseItem item && item is Episode or Movie && !item.IsVirtualItem && _carry.TryRemove(path, out _))
+                    {
+                        entry.ItemId = item.Id;
+                        _carryQueue[item.Id] = (entry, now);
+                        changed = true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogDebug(ex, "Could not look up {Path} in the library", path);
+                }
+            }
+        }
         foreach (var (id, (entry, seenAt)) in _carryQueue.ToArray())
         {
             var due = Checks.Count(c => now - seenAt >= c);
@@ -571,6 +658,7 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
                 else if (!string.IsNullOrWhiteSpace(entry.Path))
                 {
                     _carry[Normalize(entry.Path)] = entry;
+                    _carryLookup = true;
                     restored++;
                 }
             }

@@ -18,6 +18,7 @@ public static class PlaybackProbeTests
         Routing(check);
         Rewrite(check);
         Nfo(check);
+        JellyfinSaved(check);
         Targets(check);
         ProbeStatics(check);
         Cache(check);
@@ -164,6 +165,28 @@ public static class PlaybackProbeTests
         var epDoc = XDocument.Parse(ep);
         check(epDoc.Root!.Name == "episodedetails" && epDoc.Root.Element("runtime") != null && epDoc.Root.Element("fileinfo") != null, "CreateEpisodeNfo: episodedetails with runtime and fileinfo");
         check(StreamDetailsNfo.Merge(ep, d) == ep, "an episode NFO merge is idempotent");
+    }
+
+    private static void JellyfinSaved(Action<bool, string> check)
+    {
+        const string Empty = "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n<episodedetails>\n  <plot>\u0426\u0456\u043a\u0430\u0432\u0438\u0439 \u0441\u044e\u0436\u0435\u0442 &amp; \u0431\u0456\u043b\u044c\u0448\u0435</plot>\n  <title>Pilot</title>\n  <actor>\n    <name>Jane Doe</name>\n    <role>Lead</role>\n    <type>Actor</type>\n  </actor>\n  <episode>1</episode>\n  <season>1</season>\n  <fileinfo>\n    <streamdetails />\n  </fileinfo>\n</episodedetails>\n";
+        const string Saved = "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n<episodedetails>\n  <title>Pilot</title>\n  <fileinfo>\n    <streamdetails>\n      <video>\n        <codec>hevc</codec>\n        <width>1920</width>\n        <durationinseconds>3000</durationinseconds>\n      </video>\n      <audio>\n        <codec>ac3</codec>\n        <language>ukr</language>\n      </audio>\n    </streamdetails>\n  </fileinfo>\n</episodedetails>\n";
+
+        check(!StreamDetailsNfo.HasStreamDetails(MovieXml), "HasStreamDetails: false without <fileinfo>");
+        check(!StreamDetailsNfo.HasStreamDetails(Empty), "HasStreamDetails: false for Jellyfin's not-probed-yet shape");
+        check(StreamDetailsNfo.HasStreamDetails(Saved), "HasStreamDetails: true for a Jellyfin-saved shape");
+        check(StreamDetailsNfo.HasStreamDetails(StreamDetailsNfo.Merge(MovieXml, Details())), "HasStreamDetails: true for Merge output with a video");
+        var durationOnly = StreamDetailsNfo.Merge(MovieXml, new MediaProbeResult { DurationSeconds = 5400 });
+        check(durationOnly.Contains("<runtime>90</runtime>") && !StreamDetailsNfo.HasStreamDetails(durationOnly), "HasStreamDetails: false for Merge output with a duration only");
+
+        var merged = StreamDetailsNfo.Merge(Empty, Details());
+        var ok = true;
+        XDocument? doc = null;
+        try { doc = XDocument.Parse(merged); } catch { ok = false; }
+        check(ok && doc!.Root!.Name == "episodedetails", "Merge on a Jellyfin-saved episode NFO parses as XML");
+        check(ok && doc!.Root!.Elements("fileinfo").Count() == 1 && doc.Root.Element("fileinfo")!.Element("streamdetails")!.Element("video") != null && !merged.Contains("<streamdetails />"), "the empty fileinfo block is replaced, not duplicated");
+        check(ok && doc!.Root!.Element("title")!.Value == "Pilot" && doc.Root.Element("actor")!.Element("name")!.Value == "Jane Doe" && doc.Root.Element("plot")!.Value.Contains('&') && doc.Root.Element("season")!.Value == "1", "title, actor, plot and ids are preserved");
+        check(StreamDetailsNfo.Merge(merged, Details()) == merged, "merging the Jellyfin-saved episode NFO again is idempotent");
     }
 
     private static void Targets(Action<bool, string> check)

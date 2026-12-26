@@ -30,7 +30,7 @@ func New(level, format, file string) (*slog.Logger, *slog.LevelVar, io.Closer, e
 	} else {
 		h = slog.NewJSONHandler(w, opts)
 	}
-	return slog.New(h), lvl, closer, nil
+	return slog.New(NewRedacting(h)), lvl, closer, nil
 }
 
 func ParseLevel(level string) slog.Level {

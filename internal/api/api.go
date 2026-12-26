@@ -25,6 +25,7 @@ import (
 	"t2j-stream/internal/compat"
 	"t2j-stream/internal/config"
 	"t2j-stream/internal/engine"
+	"t2j-stream/internal/logging"
 )
 
 type Server struct {
@@ -69,7 +70,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func writeError(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, map[string]string{"error": msg})
+	writeJSON(w, code, map[string]string{"error": logging.Redact(msg)})
 }
 
 func (s *Server) echo(w http.ResponseWriter, _ *http.Request) {

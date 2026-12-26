@@ -289,7 +289,14 @@ public class StrmEngine
     private readonly SemaphoreSlim _lock = new(1, 1);
     private readonly AlternateStreamStore _altStore;
     private readonly DiscoveryMarkerStore _discoveryMarkers;
+    private readonly MediaProbeCache? _probeCache;
     private readonly ConcurrentDictionary<string, byte> _warnedRoots = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// A folder whose .strm or .nfo files were just written (raised from <see cref="NotifyPathChanged"/>, possibly with
+    /// the file lock held: handlers must not block). <see cref="MediaProbeService"/> probes the new files.
+    /// </summary>
+    public event Action<string>? PathChanged;
 
     public StrmEngine(
         ILogger<StrmEngine> logger,
@@ -297,9 +304,11 @@ public class StrmEngine
         ILibraryMonitor libraryMonitor,
         IApplicationPaths appPaths,
         TorrServerDaemonManager daemonManager,
-        IHttpClientFactory httpClientFactory)
+        IHttpClientFactory httpClientFactory,
+        MediaProbeCache? probeCache = null)
     {
         _logger = logger;
+        _probeCache = probeCache;
         _libraryManager = libraryManager;
         _libraryMonitor = libraryMonitor;
         _appPaths = appPaths;
@@ -1459,8 +1468,10 @@ public class StrmEngine
             changed |= await WriteTextIfChangedAsync(strmPath, streamUrl, ct);
             result.CreatedStrmFiles.Add(strmPath);
 
-            // Write Movie NFO (so Jellyfin matches reliably)
-            changed |= await WriteMovieNfoAsync(movieDir, folderName, cleanTitle, originalTitle, extractedYear, tmdbId, imdbId, createOnly: false, ct);
+            // Write Movie NFO (so Jellyfin matches reliably), with the probed stream details when there are any: the
+            // probe writes them into this same file, and leaving them out here would rewrite it on every sync.
+            changed |= await WriteMovieNfoAsync(movieDir, folderName, cleanTitle, originalTitle, extractedYear, tmdbId, imdbId, createOnly: false, ct,
+                _probeCache?.Get(hash, mainFile.Id));
         }
         else
         {
@@ -2439,6 +2450,15 @@ public class StrmEngine
 
     public void NotifyPathChanged(string folderPath)
     {
+        try
+        {
+            PathChanged?.Invoke(folderPath);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "A path change handler failed for {Path}", folderPath);
+        }
+
         try
         {
             if (!string.IsNullOrWhiteSpace(folderPath))
@@ -4746,7 +4766,8 @@ public class StrmEngine
         int? tmdbId,
         string? imdbId,
         bool createOnly,
-        CancellationToken ct)
+        CancellationToken ct,
+        MediaProbeResult? streamDetails = null)
     {
         try
         {
@@ -4755,7 +4776,7 @@ public class StrmEngine
 
             // Without ids this call must not replace an NFO that may carry them (e.g. from the original add).
             var preserveExisting = createOnly || (!tmdb.HasValue && imdb == null);
-            var nfoContent = BuildMovieNfoXml(title, originalTitle, year, tmdb, imdb);
+            var nfoContent = StreamDetailsNfo.Merge(BuildMovieNfoXml(title, originalTitle, year, tmdb, imdb), streamDetails);
 
             var changed = false;
             var movieNfoPath = Path.Combine(movieDir, "movie.nfo");

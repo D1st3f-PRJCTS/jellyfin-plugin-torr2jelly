@@ -40,6 +40,17 @@ public class PluginConfiguration : BasePluginConfiguration
     public string ExternalTorrServerUrl { get; set; } = "http://torrserver:8090";
     public string TorrServerStreamUrl { get; set; } = "http://torrserver:8090"; // URL written into .strm files for playback
 
+    // Playback: answer PlaybackInfo for TorrServer .strm items so clients take a path that works at once instead of
+    // first trying the internal TorrServer URL directly (Api/PlaybackRouting.cs).
+    public bool RouteStreamsThroughJellyfin { get; set; } = true;
+
+    // Stream details (duration, video, audio and subtitle tracks) before the first playback (Engine/MediaProbe.cs).
+    // On add: probe new .strm files while their torrent is active anyway. Backfill: the scheduled task wakes at most
+    // ProbeBackfillMaxTorrents inactive torrents and probes at most ProbeBackfillMaxFiles files per run.
+    public bool ProbeStreamsOnAdd { get; set; } = true;
+    public int ProbeBackfillMaxTorrents { get; set; } = 5;
+    public int ProbeBackfillMaxFiles { get; set; } = 40;
+
     // Torrent Cache & Performance
     // These are pushed to TorrServer only when ManageTorrServerSettings is on.
     public bool ManageTorrServerSettings { get; set; } = false;

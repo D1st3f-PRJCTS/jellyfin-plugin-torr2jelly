@@ -227,8 +227,8 @@ func TestEvictionBudgetLRUAndProtection(t *testing.T) {
 	f := mkFixture(t, n*pl, pl)
 	gn := &gone{}
 	m := newMgr(t, t.TempDir(), 80<<20, gn) // evicts used-budget+64MiB = 84 pieces
-	if m.DiskFree() < 100<<20+512<<20 {
-		t.Skipf("needs ~100 MiB written with the 256 MiB write floor to spare; %d MiB free", m.DiskFree()>>20)
+	if m.DiskFree() < 300<<20 {
+		t.Skipf("needs ~100 MiB of scratch space; %d MiB free", m.DiskFree()>>20)
 	}
 	_, piece := openT(t, m, f)
 	for i := 0; i < n; i++ {
@@ -476,7 +476,14 @@ func TestWritesRefusedWhenDiskCritical(t *testing.T) {
 	f := mkFixture(t, testPL, testPL)
 	m := newMgr(t, t.TempDir(), 1<<30, &gone{})
 	_, piece := openT(t, m, f)
-	m.diskFree.Store(1 << 20) // below the 256 MiB floor
+	// MinFree 0 never refuses writes, however little is free.
+	m.diskFree.Store(1 << 20)
+	if _, err := piece(0).WriteAt(f.data[:100], 0); err != nil {
+		t.Fatalf("with MinFree 0 a write was refused: %v", err)
+	}
+	// With a floor, writes are refused below a quarter of it.
+	m.SetMinFree(64<<20, 0)
+	m.diskFree.Store(1 << 20)
 	if _, err := piece(0).WriteAt(f.data, 0); !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("got %v", err)
 	}

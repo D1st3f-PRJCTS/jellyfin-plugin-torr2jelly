@@ -222,12 +222,6 @@ func (v *env) close() {
 	e, st := v.e, v.st
 	{
 		v.ts.Close()
-		// Engine.Close polls Client.WriteStatus while trackers announce "stopped", which trips the
-		// race detector inside anacrolix (mytimer.When vs reset). Unload everything first so Close
-		// has nothing to wait for. See the report: bug in engine.awaitStoppedAnnounces under -race.
-		for _, s := range e.List() {
-			e.Drop(s.Hash)
-		}
 		e.Close()
 		st.Close()
 	}

@@ -479,7 +479,6 @@ func TestNATPMPSilentGatewayTimesOut(t *testing.T) {
 // A key pasted on its own line (base64 ends in "=") is split at that "=" and the left part is
 // echoed as the "unknown key" name: config.go, the `unknown key %s in [Interface]/[Peer]` errors.
 func TestParseConfigBareKeyLineDoesNotLeak(t *testing.T) {
-	t.Skip("bug: ParseConfig echoes the text left of the first '=' in the unknown-key error, which for a pasted base64 key is the key itself (config.go)")
 	priv, _ := keypair(t)
 	_, err := ParseConfig("[Interface]\nPrivateKey = " + b64(priv) + "\n" + b64(priv) + "\n")
 	if err == nil || strings.Contains(err.Error(), b64(priv)[:16]) {

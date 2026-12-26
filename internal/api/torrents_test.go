@@ -479,7 +479,6 @@ func TestTokenFromManage(t *testing.T) {
 // file_stats from the add/upload/get answers, although TorrServer answers those from an active
 // torrent that has them, and the plugin reads them.
 func TestUnsavedTorrentAnswersHaveFileStats(t *testing.T) {
-	t.Skip("bug: unsaved torrents get no file_stats (rec.HasInfo is only set by store.Put); see engine/torrents.go statusFiles")
 	v := newEnv(t, nil)
 	a := mkSwarmTorrent(t, "Show U", nil, swarmFile{"Episode 1.mkv", randBytes(30_000)}, swarmFile{"Episode 2.mkv", randBytes(30_000)})
 	code, body := v.upload(nil, nil, a.File)

@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.13.0.0",
+        "changelog": "Library changes reach Jellyfin much faster: instead of reporting whole folders (which made Jellyfin rescan a category for about a minute after a merge or a new series), the plugin asks Jellyfin to refresh only the changed files, once per set of changes. A new version of a movie or an episode shows up within seconds without a full scan. While the plugin writes, Jellyfin's real-time monitor looks away from those folders, so it no longer starts a second, full refresh.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.13.0.0/Torr2Jelly_1.13.0.0.zip",
+        "checksum": "cf0eb8370b0bc2efb487c13f5d5a4581",
+        "timestamp": "2026-12-26T15:16:17Z"
+      },
+      {
         "version": "1.12.0.0",
         "changelog": "A preferred audio language replaces the built-in Ukrainian preference: Settings - Preferred audio language is Not set by default, and then no language is considered anywhere (search, quality profile, the automatic version in a language, notifications); set any language as preferred or required. Language chips show only the preferred language. Release names are read more carefully: a language word in a title is not an audio language, and track names such as 'Dolby Digital' no longer count. A series merge into a placeholder folder replaces the placeholder with the real episode and its watched state. The engine services no longer throw when Jellyfin shuts down.",
         "targetAbi": "10.9.0.0",

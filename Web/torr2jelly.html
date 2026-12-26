@@ -170,6 +170,9 @@
 #torr2jellyPage .t2j-callout .fieldDescription { margin: .3em 0; padding: 0; }
 #torr2jellyPage .t2j-callout .t2j-testRow { margin: .8em 0 0; }
 #torr2jellyPage .t2j-mode-panel .t2j-sub-title { margin-top: 1.4em; }
+#torr2jellyPage .t2j-stale-actions { white-space: nowrap; }
+#torr2jellyPage .t2j-stale-actions .emby-button { margin: 0 .3em .3em 0; }
+@media (max-width: 40em) { #torr2jellyPage .t2j-stale-actions { white-space: normal; } }
 #torr2jellyPage .t2j-import-alt { margin: -.8em 0 1.5em; }
 #torr2jellyPage .t2j-linkbtn { padding: 0; font: inherit; color: var(--jf-palette-primary-main, #00a4dc); background: none; border: 0; cursor: pointer; text-decoration: underline; }
 #torr2jellyPage .t2j-linkbtn:disabled { opacity: .5; cursor: default; }
@@ -384,6 +387,18 @@
             </details>
         </div>
 
+        <div class="verticalSection hidden" id="t2jStaleSection">
+            <div class="t2j-sectionHeader">
+                <h2 class="sectionTitle"><span data-t2j-stale="libTitle">Out-of-date releases</span> <span class="t2j-badge" id="t2jStaleBadge"></span></h2>
+                <div class="t2j-sectionTools">
+                    <button is="emby-button" type="button" class="button-flat" id="t2jStaleCheckBtn"><span class="material-icons t2j-btn-icon" aria-hidden="true">manage_search</span><span data-t2j-stale="checkAll">Check all now</span></button>
+                </div>
+            </div>
+            <div class="fieldDescription" data-t2j-stale="libDesc">Torrents whose release the tracker re-uploaded, closed or dropped, and what was done about them. Nothing is deleted before its replacement is in place.</div>
+            <div class="fieldDescription" id="t2jStaleNote" role="status"></div>
+            <div id="t2jStaleList"></div>
+        </div>
+
         <div class="verticalSection">
             <div class="t2j-sectionHeader">
                 <h2 class="sectionTitle"><span id="dupTitle">Series in several folders</span></h2>
@@ -573,6 +588,17 @@
                             </div>
                         </div>
                         <div class="fieldDescription" data-t2j-p3="rqLimitSub">0 = no limit. Administrators have no limit.</div>
+                    </div>
+                    <div class="t2j-sub hidden" id="t2jStaleSettings">
+                        <h3 class="t2j-sub-title" data-t2j-stale="subTitle">Out-of-date releases</h3>
+                        <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgStaleEnabledCheck"><span data-t2j-stale="enabled">Notice releases the tracker replaced or closed, and replace them</span></label>
+                        <div class="fieldDescription checkboxFieldDescription" data-t2j-stale="enabledSub">A tracker that re-uploads or closes a release stops tracking the old torrent: once its last seeders leave, it no longer plays. The check finds such torrents and puts the release's current torrent in their place.</div>
+                        <div class="t2j-fieldRow">
+                            <div class="inputContainer" style="flex:1 1 12em;max-width:16em;margin-bottom:0;"><input is="emby-input" type="number" min="6" max="720" step="1" id="cfgStaleIntervalInput" label="Look at each release every (hours)"></div>
+                            <div class="inputContainer" style="flex:1 1 12em;max-width:16em;margin-bottom:0;"><input is="emby-input" type="number" min="1" max="200" step="1" id="cfgStaleSearchesInput" label="Searches per run"></div>
+                            <div class="inputContainer" style="flex:1 1 12em;max-width:16em;margin-bottom:0;"><input is="emby-input" type="number" min="0" max="20" step="1" id="cfgStaleReplacementsInput" label="Replacements per run"></div>
+                        </div>
+                        <div class="fieldDescription" data-t2j-stale="limitsSub">One search covers every torrent of a title. 0 replacements: the check only notices them.</div>
                     </div>
                     <div class="t2j-sub">
                         <h3 class="t2j-sub-title" data-t2j-ui="subOthers">Other users</h3>
@@ -907,6 +933,7 @@
                         <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyPlaceholdersCheck"><span data-t2j-p3="tgPlaceholders">Placeholder filled</span></label>
                         <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyUkrCheck"><span data-t2j-p3="tgUkr">Ukrainian version added</span></label>
                         <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyRequestsCheck"><span data-t2j-p3="tgRequests">Requests</span></label>
+                        <label class="checkboxContainer hidden" id="cfgNotifyStaleRow"><input is="emby-checkbox" type="checkbox" id="cfgNotifyStaleCheck"><span data-t2j-stale="notify">Out-of-date releases (replaced, or no replacement found)</span></label>
                         <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgNotifyFailuresCheck"><span data-t2j-p3="tgFailures">Failures (a job failed, TorrServer down)</span></label>
                         <div class="inputContainer" style="max-width:16em;"><input is="emby-input" type="number" min="0" step="5" id="cfgNotifyDiskInput" label="Warn when free space is below (GB)"></div>
                         <div class="t2j-testRow">
@@ -1919,6 +1946,8 @@
         }
         if (window.t2jState.overviewData) t2jStatusRender(page, window.t2jState.overviewData);
         t2jUiApply(page);
+        t2jStaleApply(page);
+        if (window.t2jState.staleData) t2jStaleRender(page, window.t2jState.staleData);
         t2jTabEdges(page);
     }
     window.t2jApplyTranslations = applyTranslations;
@@ -1997,7 +2026,7 @@
             triggers: { schedule: 'scheduled', manual: 'by hand' },
             counts: { checked: 'checked', searched: 'searched', added: 'added', synced: 'synced', failed: 'failed', waiting: 'waiting', removed: 'removed' },
             colJob: 'Job', colStarted: 'Started', colTook: 'Took', colResult: 'Result',
-            loadFailed: 'Could not load: ', candidates: 'Why ({n} candidates)', rejected: 'rejected', picked: 'taken', acceptable: 'acceptable',
+            loadFailed: 'Could not load: ', candidates: 'Why ({n} candidates)', whyOnly: 'Why', rejected: 'rejected', picked: 'taken', acceptable: 'acceptable',
             noRequests: 'No requests.', approve: 'Approve', retry: 'Start again', reject: 'Reject', remove: 'Remove',
             rejectPrompt: 'Why is it rejected? (the user sees this; optional)', removeConfirm: 'Remove this request? The library is not touched.',
             autoOff: 'automatic search is off: run a check by hand',
@@ -2047,7 +2076,7 @@
             triggers: { schedule: 'за розкладом', manual: 'вручну' },
             counts: { checked: 'перевірено', searched: 'шукали', added: 'додано', synced: 'синхронізовано', failed: 'помилок', waiting: 'чекають', removed: 'прибрано' },
             colJob: 'Завдання', colStarted: 'Початок', colTook: 'Тривало', colResult: 'Результат',
-            loadFailed: 'Не вдалося завантажити: ', candidates: 'Чому ({n} кандидатів)', rejected: 'відхилено', picked: 'взято', acceptable: 'підходить',
+            loadFailed: 'Не вдалося завантажити: ', candidates: 'Чому ({n} кандидатів)', whyOnly: 'Чому', rejected: 'відхилено', picked: 'взято', acceptable: 'підходить',
             noRequests: 'Запитів немає.', approve: 'Схвалити', retry: 'Почати знову', reject: 'Відхилити', remove: 'Прибрати',
             rejectPrompt: 'Чому відхилено? (побачить користувач; необов\'язково)', removeConfirm: 'Прибрати цей запит? Медіатека не зміниться.',
             autoOff: 'автоматичний пошук вимкнено: запустіть перевірку вручну',
@@ -2078,7 +2107,7 @@
             libCleanupDesc: 'Brings the library in line with the torrent list and looks for files of torrents that are gone. Nothing is deleted before you see the list and confirm it.',
             advanced: 'Advanced',
             grpSources: 'Sources', grpSourcesDesc: 'Indexers, TMDb, trackers',
-            grpAutomation: 'Automation', grpAutomationDesc: 'New episodes, placeholders, Ukrainian audio, quality, requests',
+            grpAutomation: 'Automation', grpAutomationDesc: 'New episodes, placeholders, Ukrainian audio, quality, out-of-date releases, requests',
             grpLibrary: 'Library', grpLibraryDesc: 'Categories and folders, names, playback',
             grpEngine: 'Streaming', grpEngineDesc: 'Built-in engine or external TorrServer',
             grpNotify: 'Notifications', grpNotifyDesc: 'Telegram',
@@ -2104,7 +2133,7 @@
             libCleanupDesc: 'Звіряє медіатеку зі списком торентів і шукає файли торентів, яких уже немає. Нічого не видаляється, доки ви не побачите список і не підтвердите.',
             advanced: 'Додатково',
             grpSources: 'Джерела', grpSourcesDesc: 'Індексатори, TMDb, трекери',
-            grpAutomation: 'Автоматизація', grpAutomationDesc: 'Нові серії, заглушки, українська озвучка, якість, запити',
+            grpAutomation: 'Автоматизація', grpAutomationDesc: 'Нові серії, заглушки, українська озвучка, якість, неактуальні роздачі, запити',
             grpLibrary: 'Медіатека', grpLibraryDesc: 'Категорії й теки, назви, відтворення',
             grpEngine: 'Стрімінг', grpEngineDesc: 'Вбудований двигун або зовнішній TorrServer',
             grpNotify: 'Сповіщення', grpNotifyDesc: 'Telegram',
@@ -2143,6 +2172,181 @@
             if (typeof text === 'string') el.textContent = text;
         });
     }
+    // ---- Out-of-date releases (GET Stale): texts, Library list, Overview counts ---------------------------------
+    var T2J_STALE_TEXT = {
+        en: {
+            subTitle: 'Out-of-date releases', enabled: 'Notice releases the tracker replaced or closed, and replace them',
+            enabledSub: 'A tracker that re-uploads or closes a release stops tracking the old torrent: once its last seeders leave, it no longer plays. The check finds such torrents and puts the release\'s current torrent in their place.',
+            interval: 'Look at each release every (hours)', searches: 'Searches per run', replacements: 'Replacements per run',
+            limitsSub: 'One search covers every torrent of a title. 0 replacements: the check only notices them.',
+            notify: 'Out-of-date releases (replaced, or no replacement found)',
+            libTitle: 'Out-of-date releases', checkAll: 'Check all now', checking: 'Checking…', checkStarted: 'The check runs; the list updates when it is done.',
+            libDesc: 'Torrents whose release the tracker re-uploaded, closed or dropped, and what was done about them. Nothing is deleted before its replacement is in place.',
+            none: 'Every release is current.', off: 'Off in the settings (Settings → Automation).',
+            colTitle: 'Title', colState: 'State', colWhen: 'When',
+            states: {
+                suspect: 'suspicious: watched more closely', stale: 'out of date: a replacement is being looked for',
+                no_replacement: 'out of date: no replacement found', version_added: 'another version added; the old one goes once the tracker confirms it is dead',
+                watched: 'out of date, but everyone has watched it: no replacement is fetched', replaced: 'replaced', ok: 'current', error: 'check failed'
+            },
+            signals: {
+                tracker_unregistered: 'the tracker no longer knows this torrent', tracker_frozen: 'the tracker closed or merged the release',
+                tracker_pending: 'the release is waiting for the tracker\'s moderation', reuploaded: 'the release\'s page has another torrent now',
+                missing: 'the release no longer shows up in the tracker\'s search', no_seeders: 'no seeders for a long time'
+            },
+            since: 'since', checked: 'checked', next: 'next check', newVersion: 'new', tracker: 'tracker says', pages: 'release page',
+            episodes: 'episodes', check: 'Check now', reset: 'Start over', resetDone: 'It is looked at from scratch in the next run.',
+            failed: 'Failed: ', busy: 'A check is already running.',
+            backlogStale: 'Out-of-date releases', backlogVersion: 'Old versions waiting for the tracker\'s confirmation'
+        },
+        uk: {
+            subTitle: 'Неактуальні роздачі', enabled: 'Помічати роздачі, які трекер перевиклав чи закрив, і заміняти їх',
+            enabledSub: 'Коли трекер перевикладає чи закриває роздачу, він перестає відстежувати старий торент: щойно підуть останні сіди, він більше не грає. Перевірка знаходить такі торенти й ставить на їхнє місце поточний торент роздачі.',
+            interval: 'Дивитися на кожну роздачу раз на (годин)', searches: 'Пошуків за прогін', replacements: 'Замін за прогін',
+            limitsSub: 'Один пошук охоплює всі торенти тайтлу. 0 замін — перевірка лише помічає.',
+            notify: 'Неактуальні роздачі (замінено або заміни не знайшлося)',
+            libTitle: 'Неактуальні роздачі', checkAll: 'Перевірити всі зараз', checking: 'Перевіряю…', checkStarted: 'Перевірка триває; список оновиться, коли вона завершиться.',
+            libDesc: 'Торенти, роздачу яких трекер перевиклав, закрив або прибрав, і що з ними зроблено. Нічого не видаляється, доки заміна не стала на місце.',
+            none: 'Усі роздачі актуальні.', off: 'Вимкнено в налаштуваннях («Налаштування» → «Автоматизація»).',
+            colTitle: 'Тайтл', colState: 'Стан', colWhen: 'Коли',
+            states: {
+                suspect: 'підозра: стежу уважніше', stale: 'неактуальна: шукаю заміну',
+                no_replacement: 'неактуальна: заміни не знайшлося', version_added: 'додано іншу версію; стара піде, коли трекер підтвердить, що її більше немає',
+                watched: 'неактуальна, але всі вже подивились: заміну не завантажую', replaced: 'замінено', ok: 'актуальна', error: 'перевірка не вдалася'
+            },
+            signals: {
+                tracker_unregistered: 'трекер більше не знає цей торент', tracker_frozen: 'трекер закрив роздачу або злив її з іншою',
+                tracker_pending: 'роздача чекає перевірки модератором трекера', reuploaded: 'на сторінці роздачі вже інший торент',
+                missing: 'роздачі більше не видно в пошуку трекера', no_seeders: 'давно немає сідів'
+            },
+            since: 'з', checked: 'перевірено', next: 'наступна перевірка', newVersion: 'нова', tracker: 'трекер відповідає', pages: 'сторінка роздачі',
+            episodes: 'серії', check: 'Перевірити зараз', reset: 'Почати спочатку', resetDone: 'У наступному прогоні її перевірять з нуля.',
+            failed: 'Не вдалося: ', busy: 'Перевірка вже триває.',
+            backlogStale: 'Неактуальні роздачі', backlogVersion: 'Старі версії чекають підтвердження трекера'
+        }
+    };
+    function t2jStaleText() { return T2J_STALE_TEXT[getLang()] || T2J_STALE_TEXT.en; }
+    function t2jStaleApply(page) {
+        if (!page) return;
+        var t = t2jStaleText();
+        page.querySelectorAll('[data-t2j-stale]').forEach(function (el) {
+            var text = t[el.getAttribute('data-t2j-stale')];
+            if (typeof text === 'string') el.textContent = text;
+        });
+        [['#cfgStaleIntervalInput', t.interval], ['#cfgStaleSearchesInput', t.searches], ['#cfgStaleReplacementsInput', t.replacements]].forEach(function (p) {
+            var el = page.querySelector(p[0]);
+            if (el) setFieldLabel(el, p[1]);
+        });
+    }
+    // States that wait for something to happen (counted on the Overview); "suspect" and "watched" are only listed.
+    var T2J_STALE_WAITING = ['stale', 'no_replacement', 'version_added'];
+    function t2jStaleItems(data) { return data ? (data.items || data.Items || []) : []; }
+
+    function t2jStaleEpisodes(list) {
+        if (!list || !list.length) return '';
+        return list.length <= 4 ? list.join(', ') : list.slice(0, 3).join(', ') + ' … ' + list[list.length - 1] + ' (' + list.length + ')';
+    }
+
+    function t2jStaleRender(page, data) {
+        var t = t2jStaleText();
+        var list = page.querySelector('#t2jStaleList');
+        var btn = page.querySelector('#t2jStaleCheckBtn');
+        var badge = page.querySelector('#t2jStaleBadge');
+        var items = t2jStaleItems(data).filter(function (x) { return x.State !== 'ok' && x.State !== 'error'; });
+        if (btn) btn.disabled = !!data.running || data.enabled === false;
+        if (badge) badge.textContent = String(items.filter(function (x) { return T2J_STALE_WAITING.indexOf(x.State) >= 0; }).length || '');
+        if (!list) return;
+        if (data.enabled === false && !items.length) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.off) + '</div>'; return; }
+        if (!items.length) { list.innerHTML = '<div class="fieldDescription">' + escapeHtml(t.none) + '</div>'; return; }
+        list.innerHTML = '<div class="t2j-table-wrap"><table class="t2j-table"><thead><tr>'
+            + [t.colTitle, t.colState, t.colWhen, ''].map(function (h) { return '<th>' + escapeHtml(h) + '</th>'; }).join('')
+            + '</tr></thead><tbody>' + items.map(function (x) {
+                var name = x.ItemId ? '<a is="emby-linkbutton" class="button-link" href="#/details?id=' + encodeURIComponent(x.ItemId) + '">' + escapeHtml(x.Name || '') + '</a>' : escapeHtml(x.Name || '');
+                var sub = [x.ReleaseTitle, x.Episodes && x.Episodes.length ? t.episodes + ' ' + t2jStaleEpisodes(x.Episodes) : ''].filter(Boolean);
+                var reasons = (x.Signals || []).map(function (sg) { return (t.signals && t.signals[sg]) || sg; });
+                var detail = [];
+                if (reasons.length) detail.push(reasons.join('; '));
+                if (x.Message) detail.push(x.Message);
+                if (x.NewTitle && (x.State === 'version_added' || x.State === 'replaced')) detail.push(t.newVersion + ': ' + x.NewTitle);
+                if (x.TrackerMessage && (x.Signals || []).some(function (sg) { return sg.indexOf('tracker_') === 0; })) detail.push(t.tracker + ': «' + x.TrackerMessage + '»');
+                if (x.Topics && x.Topics.length) detail.push(t.pages + ': ' + x.Topics.join(', '));
+                var when = [];
+                if (x.FirstStaleUtc) when.push(t.since + ' ' + t2jEpDate(x.FirstStaleUtc));
+                if (x.State === 'replaced' && x.ReplacedUtc) when.push(t2jEpDate(x.ReplacedUtc));
+                if (x.LastCheckedUtc) when.push(t.checked + ' ' + t2jEpDate(x.LastCheckedUtc));
+                if (x.NextCheckUtc && x.State !== 'replaced') when.push(t.next + ' ' + t2jEpDate(x.NextCheckUtc));
+                var attention = x.State === 'stale' || x.State === 'no_replacement';
+                var actions = x.State === 'replaced' ? '' :
+                    '<button type="button" is="emby-button" class="button-flat" data-stale-check="' + escapeHtml(x.Hash) + '"><span>' + escapeHtml(t.check) + '</span></button>'
+                    + '<button type="button" is="emby-button" class="button-flat" data-stale-reset="' + escapeHtml(x.Hash) + '"><span>' + escapeHtml(t.reset) + '</span></button>';
+                return '<tr><td data-label="' + escapeHtml(t.colTitle) + '">' + name + sub.map(function (l) { return '<div class="fieldDescription">' + escapeHtml(l) + '</div>'; }).join('') + '</td>'
+                    + '<td data-label="' + escapeHtml(t.colState) + '"><span' + (attention ? ' class="t2j-st-warn"' : '') + '>' + escapeHtml((t.states && t.states[x.State]) || x.State) + '</span>'
+                    + detail.map(function (l) { return '<div class="fieldDescription">' + escapeHtml(l) + '</div>'; }).join('') + t2jWhyDetails(x) + '</td>'
+                    + '<td data-label="' + escapeHtml(t.colWhen) + '">' + when.map(function (l) { return '<div class="fieldDescription">' + escapeHtml(l) + '</div>'; }).join('') + '</td>'
+                    + '<td class="t2j-stale-actions">' + actions + '</td></tr>';
+            }).join('') + '</tbody></table></div>';
+    }
+
+    async function t2jStaleLoad(page) {
+        page = page || getPage();
+        var section = page && page.querySelector('#t2jStaleSection');
+        var data = await t2jOptionalJson('Plugins/Torr2Jelly/Stale');
+        if (!section) return data;
+        section.classList.toggle('hidden', !data);
+        if (data) t2jStaleRender(page, data);
+        return data;
+    }
+
+    // "Check all now" and the per-torrent "Check now": a check in the background, followed while the Library tab
+    // is on screen (every 4 s, at most 10 minutes; switching tabs stops it).
+    async function t2jStaleCheck(page, hash) {
+        var t = t2jStaleText(), note = page.querySelector('#t2jStaleNote');
+        try {
+            var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Stale/Check' + (hash ? '?hash=' + encodeURIComponent(hash) : '')), { method: 'POST', headers: getAuthHeaders() });
+            if (res.status === 409) { if (note) note.textContent = t.busy; }
+            else if (!res.ok) throw new Error(await readHttpError(res));
+            else if (note) note.textContent = t.checkStarted;
+        } catch (e) { showToast(t.failed + e.message); return; }
+        var btn = page.querySelector('#t2jStaleCheckBtn');
+        if (btn) btn.disabled = true;
+        var polls = 0;
+        if (window.t2jState.staleCheckTimer) clearInterval(window.t2jState.staleCheckTimer);
+        window.t2jState.staleCheckTimer = setInterval(async function () {
+            if (document.hidden) return;
+            var data = await t2jStaleLoad(page);
+            if (++polls > 150 || !data || !data.running) {
+                clearInterval(window.t2jState.staleCheckTimer);
+                window.t2jState.staleCheckTimer = null;
+                if (note && (note.textContent === t.checkStarted || note.textContent === t.busy)) note.textContent = '';
+            }
+        }, 4000);
+    }
+
+    async function t2jStaleReset(page, hash, btn) {
+        var t = t2jStaleText();
+        btn.disabled = true;
+        try {
+            var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Stale/Reset?hash=' + encodeURIComponent(hash)), { method: 'POST', headers: getAuthHeaders() });
+            if (!res.ok && res.status !== 404) throw new Error(await readHttpError(res));
+            showToast(t.resetDone);
+            t2jStaleLoad(page);
+        } catch (e) { showToast(t.failed + e.message); btn.disabled = false; }
+    }
+
+    function t2jStaleBind(page) {
+        if (page.dataset.t2jStaleBound) return;
+        page.dataset.t2jStaleBound = '1';
+        var btn = page.querySelector('#t2jStaleCheckBtn');
+        if (btn) btn.addEventListener('click', function () { if (!btn.disabled) t2jStaleCheck(page, null); });
+        var list = page.querySelector('#t2jStaleList');
+        if (list) list.addEventListener('click', function (e) {
+            var check = e.target.closest ? e.target.closest('[data-stale-check]') : null;
+            if (check && !check.disabled) { check.disabled = true; t2jStaleCheck(page, check.getAttribute('data-stale-check')); return; }
+            var reset = e.target.closest ? e.target.closest('[data-stale-reset]') : null;
+            if (reset && !reset.disabled) t2jStaleReset(page, reset.getAttribute('data-stale-reset'), reset);
+        });
+    }
+
     // Opens one settings group (and scrolls to it), e.g. from the Overview's "Streaming settings" link.
     window.t2jOpenGroup = function (key) {
         var page = getPage();
@@ -2154,8 +2358,8 @@
 
     // Rejection codes of the automatic pick (see the server's PickCandidateDto), as short words.
     var T2J_REJECTIONS = {
-        en: { not_freeleech: 'not freeleech', no_seeders: 'no seeders', id_conflict: 'another id', id_missing: 'no IMDb/TMDb id', not_single_movie: 'not a single movie', title_or_year_mismatch: 'title or year differ', unsafe_files: 'unsafe files', ambiguous_files: 'not exactly one video file', file_title_mismatch: 'file name differs', metadata_unavailable: '.torrent not downloaded', hash_mismatch: 'hash mismatch', torrent_already_present: 'torrent already present', no_ukrainian: 'no Ukrainian audio', resolution_too_high: 'resolution above the limit', too_large: 'too large', too_small: 'too small', dv_without_hdr: 'DV without HDR10', title_mismatch: 'no id, title not exact', wrong_season: 'another season', nothing_new: 'nothing new', no_wanted_episodes: 'no wanted episodes', already_held: 'already held', other_release: 'other release (off)', no_torrent_file: 'magnet only', torrserver_rejected: 'TorrServer refused it', torrserver_unavailable: 'TorrServer not reachable', write_failed: 'write failed', file_metadata_mismatch: 'files differ from the .torrent', intake_superseded: 'superseded', recovery_pending: 'recovery pending', ukr_external_only: 'UKR only as a separate audio file', ukr_not_delivered: 'this release did not deliver UKR before' },
-        uk: { not_freeleech: 'не freeleech', no_seeders: 'немає сідів', id_conflict: 'інший id', id_missing: 'без IMDb/TMDb id', not_single_movie: 'не один фільм', title_or_year_mismatch: 'назва чи рік не збігаються', unsafe_files: 'небезпечні файли', ambiguous_files: 'не рівно один відеофайл', file_title_mismatch: 'назва файлу не збігається', metadata_unavailable: '.torrent не завантажився', hash_mismatch: 'хеш не збігається', torrent_already_present: 'торент уже є', no_ukrainian: 'без української озвучки', resolution_too_high: 'роздільність понад межу', too_large: 'завеликий', too_small: 'замалий', dv_without_hdr: 'DV без HDR10', title_mismatch: 'без id, назва не точна', wrong_season: 'інший сезон', nothing_new: 'немає нових серій', no_wanted_episodes: 'немає потрібних серій', already_held: 'уже є', other_release: 'інший реліз (вимкнено)', no_torrent_file: 'лише magnet', torrserver_rejected: 'TorrServer не прийняв', torrserver_unavailable: 'TorrServer недоступний', write_failed: 'не вдалося записати', file_metadata_mismatch: 'файли не збігаються з .torrent', intake_superseded: 'перебито іншим додаванням', recovery_pending: 'чекає відновлення', ukr_external_only: 'UKR лише окремим аудіофайлом', ukr_not_delivered: 'ця роздача вже не дала UKR' }
+        en: { not_freeleech: 'not freeleech', no_seeders: 'no seeders', id_conflict: 'another id', id_missing: 'no IMDb/TMDb id', not_single_movie: 'not a single movie', title_or_year_mismatch: 'title or year differ', unsafe_files: 'unsafe files', ambiguous_files: 'not exactly one video file', file_title_mismatch: 'file name differs', metadata_unavailable: '.torrent not downloaded', hash_mismatch: 'hash mismatch', torrent_already_present: 'torrent already present', no_ukrainian: 'no Ukrainian audio', resolution_too_high: 'resolution above the limit', too_large: 'too large', too_small: 'too small', dv_without_hdr: 'DV without HDR10', title_mismatch: 'no id, title not exact', wrong_season: 'another season', nothing_new: 'nothing new', no_wanted_episodes: 'no wanted episodes', already_held: 'already held', other_release: 'other release (off)', no_torrent_file: 'magnet only', torrserver_rejected: 'TorrServer refused it', torrserver_unavailable: 'TorrServer not reachable', write_failed: 'write failed', file_metadata_mismatch: 'files differ from the .torrent', intake_superseded: 'superseded', recovery_pending: 'recovery pending', ukr_external_only: 'UKR only as a separate audio file', ukr_not_delivered: 'this release did not deliver UKR before', stale_release: 'the dead torrent itself', same_torrent: 'the same torrent again', missing_episodes: 'lacks episodes of the old one', season_numbering: 'numbered differently', playing: 'waits: the old one is playing' },
+        uk: { not_freeleech: 'не freeleech', no_seeders: 'немає сідів', id_conflict: 'інший id', id_missing: 'без IMDb/TMDb id', not_single_movie: 'не один фільм', title_or_year_mismatch: 'назва чи рік не збігаються', unsafe_files: 'небезпечні файли', ambiguous_files: 'не рівно один відеофайл', file_title_mismatch: 'назва файлу не збігається', metadata_unavailable: '.torrent не завантажився', hash_mismatch: 'хеш не збігається', torrent_already_present: 'торент уже є', no_ukrainian: 'без української озвучки', resolution_too_high: 'роздільність понад межу', too_large: 'завеликий', too_small: 'замалий', dv_without_hdr: 'DV без HDR10', title_mismatch: 'без id, назва не точна', wrong_season: 'інший сезон', nothing_new: 'немає нових серій', no_wanted_episodes: 'немає потрібних серій', already_held: 'уже є', other_release: 'інший реліз (вимкнено)', no_torrent_file: 'лише magnet', torrserver_rejected: 'TorrServer не прийняв', torrserver_unavailable: 'TorrServer недоступний', write_failed: 'не вдалося записати', file_metadata_mismatch: 'файли не збігаються з .torrent', intake_superseded: 'перебито іншим додаванням', recovery_pending: 'чекає відновлення', ukr_external_only: 'UKR лише окремим аудіофайлом', ukr_not_delivered: 'ця роздача вже не дала UKR', stale_release: 'той самий мертвий торент', same_torrent: 'знову той самий торент', missing_episodes: 'бракує серій старого', season_numbering: 'інша нумерація', playing: 'чекає: старе зараз дивляться' }
     };
     function rejectionWord(code) {
         var map = T2J_REJECTIONS[getLang()] || T2J_REJECTIONS.en;
@@ -2207,7 +2411,7 @@
         var counts = entry.RejectionCounts && typeof entry.RejectionCounts === 'object' ? entry.RejectionCounts : null;
         if (!list.length && !(counts && Object.keys(counts).length)) return '';
         var t = p3Text();
-        var html = '<details class="t2j-why-details"><summary>' + escapeHtml(fmt(t.candidates, { n: list.length })) + '</summary>';
+        var html = '<details class="t2j-why-details"><summary>' + escapeHtml(list.length ? fmt(t.candidates, { n: list.length }) : t.whyOnly) + '</summary>';
         if (counts && Object.keys(counts).length) {
             html += '<div class="fieldDescription">' + Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; })
                 .map(function (k) { return escapeHtml(rejectionWord(k) + ': ' + counts[k]); }).join(' · ') + '</div>';
@@ -2346,7 +2550,7 @@
     // The "check now" followers of the Library tab: stopped when the user leaves the tab (the button state is
     // read again from the server when the tab is shown next).
     function t2jClearStatusTimers() {
-        ['epCheckTimer', 'ukrCheckTimer'].forEach(function (k) {
+        ['epCheckTimer', 'ukrCheckTimer', 'staleCheckTimer'].forEach(function (k) {
             if (window.t2jState[k]) { clearInterval(window.t2jState[k]); window.t2jState[k] = null; }
         });
     }
@@ -2371,7 +2575,8 @@
                 .then(async function (res) { if (!res.ok) throw new Error(await readHttpError(res)); return res.json(); })
                 .catch(function (e) { return { error: e }; }),
             t2jOptionalJson('Plugins/Torr2Jelly/Engine/Status'),
-            t2jOptionalJson('Plugins/Torr2Jelly/UkrUpgrade')
+            t2jOptionalJson('Plugins/Torr2Jelly/UkrUpgrade'),
+            t2jOptionalJson('Plugins/Torr2Jelly/Stale')
         ]);
         if (seq !== window.t2jState.overviewSeq) return;
         var data = results[0];
@@ -2381,6 +2586,7 @@
         }
         data.Engine = results[1];
         data.Ukr = results[2];
+        data.Stale = results[3];
         window.t2jState.overviewData = data;
         t2jStatusMsg(page, '');
         t2jStatusRender(page, data);
@@ -2405,6 +2611,8 @@
         }
         t2jEpisodesLoad(page);
         t2jUkrLoad(page);
+        t2jStaleBind(page);
+        t2jStaleLoad(page).then(function (d) { window.t2jState.staleData = d; });
     }
 
     function t2jBarClass(ratio) {
@@ -2527,9 +2735,15 @@
                 [movies.waiting, t.moviesWaiting, 'library'], [(movies.error || 0) + (movies.no_id || 0), t.moviesError, 'library'],
                 [ukrWaiting, u.ukrWaiting, 'library'], [ukrAttention, u.ukrAttention, 'library'],
                 [data.RequestsPending, t.requestsPending, 'requests'], [data.RequestsOpen, t.requestsOpen, 'requests']
-            ].filter(function (p) { return p[0] > 0; });
+            ];
+            // Out-of-date releases: only those that wait for something ("suspect" and "watched" stay in the Library list).
+            var staleItems = t2jStaleItems(data.Stale);
+            var st = t2jStaleText();
+            backlog.push([staleItems.filter(function (x) { return x.State === 'stale' || x.State === 'no_replacement'; }).length, st.backlogStale, 'library:stale', true]);
+            backlog.push([staleItems.filter(function (x) { return x.State === 'version_added'; }).length, st.backlogVersion, 'library:stale', true]);
+            backlog = backlog.filter(function (p) { return p[0] > 0; });
             html += '<div class="t2j-st-card"><h3>' + escapeHtml(t.backlog) + '</h3>'
-                + (backlog.length ? backlog.map(function (p) { return '<div class="fieldDescription"><a href="#" class="button-link" data-t2j-goto="' + p[2] + '">' + escapeHtml(p[0] + ' ' + p[1]) + '</a></div>'; }).join('') : '<div class="fieldDescription">' + escapeHtml(u.nothingWaits) + '</div>')
+                + (backlog.length ? backlog.map(function (p) { return '<div class="fieldDescription"><a href="#" class="button-link" data-t2j-goto="' + p[2] + '">' + escapeHtml(p[3] ? p[1] + ': ' + p[0] : p[0] + ' ' + p[1]) + '</a></div>'; }).join('') : '<div class="fieldDescription">' + escapeHtml(u.nothingWaits) + '</div>')
                 + '</div>';
             cards.innerHTML = html;
         }
@@ -4351,6 +4565,23 @@
                 t2jBindOptional(page);
             }
 
+            // Out-of-date releases: only when this server version has the check (hidden and not sent otherwise).
+            var hasStale = cfg.StaleCheckEnabled !== undefined;
+            window.t2jState.hasStale = hasStale;
+            var staleBox = page.querySelector('#t2jStaleSettings');
+            if (staleBox) staleBox.classList.toggle('hidden', !hasStale);
+            var staleNotify = page.querySelector('#cfgNotifyStaleRow');
+            if (staleNotify) staleNotify.classList.toggle('hidden', !(hasStale && hasTelegram && cfg.NotifyStaleReleases !== undefined));
+            if (hasStale) {
+                var setStale = function (id, v) { var el = page.querySelector(id); if (el) { if (el.type === 'checkbox') el.checked = !!v; else el.value = v; } };
+                setStale('#cfgStaleEnabledCheck', cfg.StaleCheckEnabled !== false);
+                setStale('#cfgStaleIntervalInput', cfg.StaleCheckIntervalHours || 24);
+                setStale('#cfgStaleSearchesInput', cfg.StaleSearchesPerRun || 10);
+                setStale('#cfgStaleReplacementsInput', cfg.StaleReplacementsPerRun !== undefined ? cfg.StaleReplacementsPerRun : 3);
+                setStale('#cfgNotifyStaleCheck', cfg.NotifyStaleReleases !== false);
+                t2jStaleApply(page);
+            }
+
             // Everything was read and applied: only now may the user save.
             window.t2jState.settingsLoaded = true;
             setSaveEnabled(true);
@@ -4544,6 +4775,13 @@
             putBool('NotifyRequests', page.querySelector('#cfgNotifyRequestsCheck'));
             putBool('NotifyFailures', page.querySelector('#cfgNotifyFailuresCheck'));
             putInt('NotifyLowDiskSpaceGb', page.querySelector('#cfgNotifyDiskInput'));
+        }
+        if (window.t2jState.hasStale) {
+            putBool('StaleCheckEnabled', page.querySelector('#cfgStaleEnabledCheck'));
+            putInt('StaleCheckIntervalHours', page.querySelector('#cfgStaleIntervalInput'));
+            putInt('StaleSearchesPerRun', page.querySelector('#cfgStaleSearchesInput'));
+            putInt('StaleReplacementsPerRun', page.querySelector('#cfgStaleReplacementsInput'));
+            if (window.t2jState.hasTelegram && !page.querySelector('#cfgNotifyStaleRow').classList.contains('hidden')) putBool('NotifyStaleReleases', page.querySelector('#cfgNotifyStaleCheck'));
         }
         if (trackerCardCount > 0) {
             payload.DisabledTrackers = disabledTrackers;
@@ -5488,6 +5726,13 @@
             var parts = link.getAttribute('data-t2j-goto').split(':');
             window.t2jSwitchTab(parts[0]);
             if (parts[0] === 'settings' && parts[1]) window.t2jOpenGroup(parts[1]);
+            if (parts[0] === 'library' && parts[1] === 'stale') {
+                // The section shows once its list has loaded.
+                setTimeout(function () {
+                    var sec = view.querySelector('#t2jStaleSection');
+                    if (sec && !sec.classList.contains('hidden') && sec.scrollIntoView) sec.scrollIntoView({ block: 'start' });
+                }, 900);
+            }
         });
 
         on(q('#t2jSearchForm'), 'submit', function (e) { e.preventDefault(); window.t2jDoSearch(); });

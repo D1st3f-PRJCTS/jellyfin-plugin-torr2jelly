@@ -25,6 +25,7 @@ public static class TargetedRefreshTests
         CollapseTests(check);
         await TransactionTests(check);
         NotifierBatchTests(check);
+        await TargetedRefreshReviewTests.RunAsync(check);
     }
 
     private static string TempDir()

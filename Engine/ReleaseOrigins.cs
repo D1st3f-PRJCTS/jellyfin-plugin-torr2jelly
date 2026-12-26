@@ -127,8 +127,9 @@ public sealed class ReleaseOrigins
     /// <summary>
     /// The key of a release page: its host and its number, nothing else ("toloka.to/702288", "mazepa.to/104652",
     /// "utp.to/42115"). The same page gives the same key whatever its title or link style; null when the link carries no
-    /// number. The number is, in this order: a forum topic parameter (<c>t=</c>), a topic number at the end of the path
-    /// ("…-t=104652.html", "/t702288"), an id parameter, the last path segment that is a number, the last group of digits.
+    /// clean number. The number is, in this order: a forum topic parameter (<c>t=</c>), a topic number at the end of the path
+    /// ("…-t=104652.html", "/t702288"), an id parameter, the last path segment that is a number. Digits inside a name
+    /// ("/torrent/some-movie-2024-1080p") are no number: such a link gives no page, and no signal.
     /// </summary>
     public static string? TopicKey(string? detailsUrl)
     {
@@ -166,11 +167,6 @@ public sealed class ReleaseOrigins
             number = path.Split('/', StringSplitOptions.RemoveEmptyEntries).LastOrDefault(IsNumber);
         }
 
-        if (string.IsNullOrEmpty(number) && LastDigits.Matches(path) is { Count: > 0 } digits)
-        {
-            number = digits[^1].Value;
-        }
-
         if (string.IsNullOrEmpty(number))
         {
             return null;
@@ -180,7 +176,6 @@ public sealed class ReleaseOrigins
         return host + "/" + (trimmed.Length > 0 ? trimmed : "0");
     }
 
-    private static readonly Regex LastDigits = new(@"\d{1,12}", RegexOptions.CultureInvariant);
 
     /// <summary>The page key of a search result: its details link, else its id when that is a lasting link to the release.</summary>
     public static string? TopicKeyOf(TorrentSearchResult release)

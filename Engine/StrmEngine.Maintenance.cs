@@ -40,13 +40,13 @@ public partial class StrmEngine
             EnsureRecovered();
             var roots = GetManagedRoots();
             var snapshot = RebuildIndex(roots);
-            var inScope = StreamBaseScope(roots);
+            var scope = StreamBaseScope(roots);
             var rewritten = 0;
             var skipped = 0;
             using var tx = BeginTransaction("rewrite stream base");
             // The same torrent files under a new address: nothing new to probe (StrmFilesWritten stays quiet).
             tx.QuietStrmWrites = true;
-            foreach (var strm in snapshot.AllStrms.Where(s => (s.Hash != null || s.IsPlaceholder) && inScope(s.Path)).OrderBy(s => s.Path, StringComparer.Ordinal))
+            foreach (var strm in snapshot.AllStrms.Where(s => (s.Hash != null || s.IsPlaceholder) && scope.Includes(s.Path)).OrderBy(s => s.Path, StringComparer.Ordinal))
             {
                 ct.ThrowIfCancellationRequested();
                 var text = TryReadStrmText(strm.Path);
@@ -76,7 +76,7 @@ public partial class StrmEngine
             }
 
             Complete(tx, roots);
-            _logger.LogInformation("Stream address changed to {Base}: {Count} .strm file(s) rewritten, {Skipped} skipped", target, rewritten, skipped);
+            _logger.LogInformation("Stream address changed to {Base}: {Count} .strm file(s) rewritten, {Skipped} skipped", Daemon.TorrServerDaemonManager.RedactUrl(target), rewritten, skipped);
             return rewritten;
         }
         finally

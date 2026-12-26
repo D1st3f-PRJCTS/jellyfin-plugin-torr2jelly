@@ -94,6 +94,9 @@ public sealed class EngineModeService : IHostedService, IDisposable
 {
     private static readonly TimeSpan StartupPassDelay = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan FollowUpPassDelay = TimeSpan.FromMinutes(10);
+
+    // When only unreadable folders keep the pass owed (permissions someone has to fix), it is retried this rarely.
+    private static readonly TimeSpan UnreadableRetryDelay = TimeSpan.FromHours(6);
     private const int MissingSampleSize = 20;
 
     /// <summary>Why the embedded mode needs the playback routing of the plugin.</summary>
@@ -287,7 +290,8 @@ public sealed class EngineModeService : IHostedService, IDisposable
             _logger.LogInformation(
                 "Torr2Jelly now uses the {Mode} backend ({Url}); rewriting the .strm addresses from {Old} to {New}",
                 report.To == EngineConfiguration.ModeEmbedded ? "embedded engine" : "external TorrServer",
-                EngineEndpoints.ApiBase(plugin.Configuration), report.OldStreamBase, report.NewStreamBase);
+                TorrServerDaemonManager.RedactUrl(EngineEndpoints.ApiBase(plugin.Configuration)),
+                TorrServerDaemonManager.RedactUrl(report.OldStreamBase), TorrServerDaemonManager.RedactUrl(report.NewStreamBase));
 
             var pass = await RunPassCoreAsync(cancellationToken);
             report.StrmFiles = pass?.Rewritten ?? 0;
@@ -366,13 +370,14 @@ public sealed class EngineModeService : IHostedService, IDisposable
         // What is still on an old base (a file that could not be written, a folder that could not be read): the pass
         // stays owed until nothing is left.
         var after = await _strmEngine.ScanStreamBaseAsync(oldBases, current, cancellationToken);
-        var pass = new StreamBasePass(rewritten, after.OnOldBase + after.ReadErrors);
+        var pass = new StreamBasePass(rewritten, after.OnOldBase, after.ReadErrors);
 
         history = StreamBaseHistory.Load(_paths.StreamBaseFile);
         history.Current = StreamBaseHistory.NormalizeBase(current);
         history.LastRunUtc = DateTime.UtcNow;
         history.LastRewritten = pass.Rewritten;
         history.LastFailed = pass.Remaining;
+        history.LastUnreadable = pass.Unreadable;
 
         // Done once a pass after the follow-up delay leaves nothing behind.
         var settled = history.SwitchedUtc == null || DateTime.UtcNow - history.SwitchedUtc.Value >= FollowUpPassDelay - TimeSpan.FromSeconds(30);
@@ -385,7 +390,9 @@ public sealed class EngineModeService : IHostedService, IDisposable
 
         if (pass.Remaining > 0)
         {
-            _logger.LogWarning("{Remaining} .strm file(s) are still on an old stream address after the pass to {Base}; they are tried again later", pass.Remaining, current);
+            _logger.LogWarning(
+                "After the pass to {Base}, {OnOld} .strm file(s) are still on an old stream address and {Unreadable} folder(s) could not be read; tried again later",
+                TorrServerDaemonManager.RedactUrl(current), pass.OnOldBase, pass.Unreadable);
         }
 
         return pass;
@@ -430,7 +437,7 @@ public sealed class EngineModeService : IHostedService, IDisposable
             {
                 if (again)
                 {
-                    RunFollowUpChain(FollowUpPassDelay);
+                    RunFollowUpChain(NextFollowUpDelay(StreamBaseHistory.Load(_paths.StreamBaseFile)));
                 }
                 else
                 {
@@ -447,6 +454,13 @@ public sealed class EngineModeService : IHostedService, IDisposable
         var toEmbedded = string.Equals(target?.Trim(), EngineConfiguration.ModeEmbedded, StringComparison.OrdinalIgnoreCase);
         return (EngineEndpoints.StreamBase(config), toEmbedded ? EngineApiClient.BaseUrl(engine) : EngineEndpoints.ExternalStreamBase(config));
     }
+
+    /// <summary>
+    /// When the next follow-up pass runs: soon while files remain to be rewritten, rarely when only folders that cannot
+    /// be read keep it owed (that needs someone to fix permissions; a pass every few minutes would only repeat itself).
+    /// </summary>
+    internal static TimeSpan NextFollowUpDelay(StreamBaseHistory history) =>
+        history.LastFailed > 0 && history.LastFailed == history.LastUnreadable ? UnreadableRetryDelay : FollowUpPassDelay;
 
     private async Task<EngineModeReport> CheckTargetAsync(PluginConfiguration config, string target, IReadOnlyCollection<string> library, CancellationToken cancellationToken)
     {

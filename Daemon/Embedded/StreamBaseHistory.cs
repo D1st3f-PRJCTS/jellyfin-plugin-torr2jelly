@@ -7,11 +7,15 @@ using System.Text.Json;
 namespace Jellyfin.Plugin.Torr2Jelly.Daemon.Embedded;
 
 /// <summary>
-/// Outcome of one pass that brings the .strm files to the current base: <paramref name="Rewritten"/> files changed,
-/// <paramref name="Remaining"/> still on an old base afterwards (files that could not be written, folders that could not
-/// be read in full); the pass stays owed while any remain.
+/// Outcome of one pass that brings the .strm files to the current base: <paramref name="Rewritten"/> files changed;
+/// afterwards <paramref name="OnOldBase"/> files are still on an old base (they could not be written) and
+/// <paramref name="Unreadable"/> folders of the scope could not be read in full. The pass stays owed while any remain.
 /// </summary>
-public sealed record StreamBasePass(int Rewritten, int Remaining);
+public sealed record StreamBasePass(int Rewritten, int OnOldBase, int Unreadable)
+{
+    /// <summary>What still keeps the pass owed.</summary>
+    public int Remaining => OnOldBase + Unreadable;
+}
 
 /// <summary>
 /// Which stream base URLs the .strm files were written with. When the base changes (the backend is switched, the
@@ -34,6 +38,9 @@ public sealed class StreamBaseHistory
     public int LastRewritten { get; set; }
 
     public int LastFailed { get; set; }
+
+    /// <summary>Of <see cref="LastFailed"/>, the folders that could not be read (retried less often when only they remain).</summary>
+    public int LastUnreadable { get; set; }
 
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 

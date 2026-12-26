@@ -4,6 +4,7 @@ using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Api;
@@ -22,6 +23,7 @@ public class EpisodesController : ControllerBase
     private readonly StrmEngine _engine;
     private readonly RunJournal? _journal;
     private readonly ILogger<EpisodesController> _logger;
+    private readonly CancellationToken _stopping;
 
     public EpisodesController(
         NewEpisodesService service,
@@ -29,6 +31,7 @@ public class EpisodesController : ControllerBase
         ILibraryManager library,
         StrmEngine engine,
         ILogger<EpisodesController> logger,
+        IHostApplicationLifetime lifetime,
         RunJournal? journal = null)
     {
         _service = service;
@@ -37,6 +40,9 @@ public class EpisodesController : ControllerBase
         _engine = engine;
         _logger = logger;
         _journal = journal;
+
+        // A background check stops with Jellyfin: a stop in the middle of a write takes that write back (audit F5).
+        _stopping = lifetime.ApplicationStopping;
     }
 
     /// <summary>A manual check started here is still running.</summary>
@@ -90,13 +96,14 @@ public class EpisodesController : ControllerBase
             return Conflict(new { error = "A check is already running." });
         }
 
+        var stopping = _stopping;
         _ = Task.Run(async () =>
         {
             try
             {
                 if (movieFolder != null)
                 {
-                    await RunMoviesAsync(movieFolder);
+                    await RunMoviesAsync(movieFolder, stopping);
                     return;
                 }
 
@@ -104,7 +111,7 @@ public class EpisodesController : ControllerBase
                 {
                     try
                     {
-                        var report = await _service.RunAsync(force: true, onlyItem: itemId, CancellationToken.None);
+                        var report = await _service.RunAsync(force: true, onlyItem: itemId, stopping);
                         _logger.LogInformation("Manual new-episode check: {Checked} checked, {Added} episode(s) added", report.Checked, report.Added);
                         run?.Succeed(RunSummaries.Episodes(report));
                     }
@@ -118,7 +125,7 @@ public class EpisodesController : ControllerBase
                 var config = Plugin.Instance?.Configuration;
                 if (itemId == null && config?.AutoMoviesFillPlaceholders == true)
                 {
-                    await RunMoviesAsync(null);
+                    await RunMoviesAsync(null, stopping);
                 }
             }
             catch (Exception ex)
@@ -134,12 +141,12 @@ public class EpisodesController : ControllerBase
         return Accepted(new { started = true });
     }
 
-    private async Task RunMoviesAsync(string? onlyFolder)
+    private async Task RunMoviesAsync(string? onlyFolder, CancellationToken ct)
     {
         using var run = _journal?.Begin("movies", "manual");
         try
         {
-            var movies = await _movies.RunAsync(force: true, CancellationToken.None, onlyFolder);
+            var movies = await _movies.RunAsync(force: true, ct, onlyFolder);
             _logger.LogInformation("Manual placeholder-movie check: {Checked} checked, {Added} filled", movies.Checked, movies.Added);
             run?.Succeed(RunSummaries.Movies(movies));
         }

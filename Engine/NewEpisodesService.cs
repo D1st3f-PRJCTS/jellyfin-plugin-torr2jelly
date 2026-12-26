@@ -41,6 +41,12 @@ public sealed class EpisodeWatchDto
     public Dictionary<string, int> RejectionCounts { get; set; } = new();
 
     public DateTime? LastCandidatesUtc { get; set; }
+
+    /// <summary>
+    /// When a full run last saw the series in Jellyfin's library. A series that is not seen (a disk that was briefly
+    /// gone, a scan in progress) keeps its state for <see cref="NewEpisodesService.ForgetAfter"/>.
+    /// </summary>
+    public DateTime? LastSeenUtc { get; set; }
 }
 
 public sealed class EpisodesRunReport
@@ -72,6 +78,11 @@ public sealed class NewEpisodesService
     private static readonly TimeSpan StaleAfter = TimeSpan.FromDays(7);
     private static readonly TimeSpan RecheckEnded = TimeSpan.FromDays(14);
     private static readonly TimeSpan RetryError = TimeSpan.FromHours(1);
+
+    /// <summary>How long the state of a series that Jellyfin no longer lists is kept (audit F14).</summary>
+    internal static readonly TimeSpan ForgetAfter = TimeSpan.FromDays(30);
+
+    private const string TmdbKeyPrefix = "tmdb:";
 
     private readonly WatchedStateGuard? _guard;
     private readonly Notifier? _notifier;
@@ -147,8 +158,12 @@ public sealed class NewEpisodesService
     {
         lock (_stateLock)
         {
-            // Copies: callers (the API) blank the server paths, which must not reach the saved state.
-            return LoadState().Values
+            // Copies: callers (the API) blank the server paths, which must not reach the saved state. A series the last
+            // full run did not see is kept for a while (see ForgetMissingSeries) but not shown.
+            var states = LoadState().Values.ToList();
+            var lastRun = states.Max(s => s.LastSeenUtc);
+            return states
+                .Where(s => lastRun == null || s.LastSeenUtc == null || s.LastSeenUtc >= lastRun)
                 .Select(s => JsonSerializer.Deserialize<EpisodeWatchDto>(JsonSerializer.Serialize(s))!)
                 .OrderByDescending(s => s.State == "missing")
                 .ThenByDescending(s => s.LastAddedUtc ?? DateTime.MinValue)
@@ -171,13 +186,14 @@ public sealed class NewEpisodesService
             var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
             var all = ListSeries();
             var series = all.Where(s => onlyItem == null || s.ItemId == onlyItem).ToList();
-            ForgetMissingSeries(series, onlyItem);
             var now = Clock();
+            var keys = all.ToDictionary(s => s.Dir, s => KeyOf(s, all), StringComparer.OrdinalIgnoreCase);
             var due = series
-                .Select(s => (Series: s, State: StateOf(s)))
+                .Select(s => (Series: s, State: StateOf(s, keys[s.Dir], all, onlyItem == null ? now : null)))
                 .Where(x => force || x.State.NextCheckUtc == null || x.State.NextCheckUtc <= now)
                 .OrderBy(x => x.State.NextCheckUtc ?? DateTime.MinValue)
                 .ToList();
+            ForgetMissingSeries(keys.Values.ToHashSet(StringComparer.OrdinalIgnoreCase), onlyItem, all.Count, now);
             var limit = Math.Max(1, config.AutoEpisodesMaxSeriesPerRun);
 
             for (var i = 0; i < due.Count; i++)
@@ -684,20 +700,24 @@ public sealed class NewEpisodesService
             }
             else if (superseded.Count > 0)
             {
-                added = await _engine.ReplaceSeriesTorrentsAsync(item.Dir, torrent, superseded, ct);
+                added = await _engine.ReplaceSeriesTorrentsAsync(item.Dir, torrent, superseded, ct, StrmEngine.AddedByAutoEpisodes);
             }
             else
             {
-                added = await _engine.AddTorrentToSeriesAsync(item.Dir, torrent, ct);
+                added = await _engine.AddTorrentToSeriesAsync(item.Dir, torrent, ct, StrmEngine.AddedByAutoEpisodes);
             }
 
             if (!added.Success || added.Pending)
             {
                 // Nothing may be left half-done: a registered torrent without files would be written by a later
-                // sync next to the old episodes instead of over them.
-                // The torrent is ours alone (Held() ruled out anything that was there before), so taking it back
-                // touches nobody else's files.
-                await _engine.DeleteTorrentFilesAsync(metadata.Hash, ct);
+                // sync next to the old episodes instead of over them. A failed add was taken back by the engine,
+                // overwritten episodes included, so only a pending registration is left to forget; deleting the new
+                // hash's files blindly could remove episodes the old torrent still plays (audit F5).
+                if (added.Pending)
+                {
+                    await _engine.DeleteTorrentFilesAsync(metadata.Hash, ct);
+                }
+
                 await RemoveIfUnreferencedAsync(metadata.Hash, ct);
 
                 outcome.Transient = true;
@@ -908,37 +928,81 @@ public sealed class NewEpisodesService
     // State (what was checked when; small JSON file in the plugin data folder)
     // ------------------------------------------------------------------------------------------------------------
 
-    private EpisodeWatchDto StateOf(SeriesRef item)
+    /// <summary>
+    /// The state key of a series: its TMDb id, so the history survives a renamed folder (audit F14). The same series in
+    /// several folders keeps one state per folder (its path), since each folder is checked on its own.
+    /// </summary>
+    private static string KeyOf(SeriesRef item, IReadOnlyList<SeriesRef> all) =>
+        item.Tmdb is { } tmdb && all.Count(other => other.Tmdb == tmdb) == 1
+            ? TmdbKeyPrefix + tmdb.ToString(CultureInfo.InvariantCulture)
+            : item.Dir;
+
+    private EpisodeWatchDto StateOf(SeriesRef item, string key, IReadOnlyList<SeriesRef> all, DateTime? seen)
     {
         lock (_stateLock)
         {
             var state = LoadState();
-            if (!state.TryGetValue(item.Dir, out var entry))
+            if (!state.TryGetValue(key, out var entry))
             {
-                entry = new EpisodeWatchDto { Key = item.Dir };
-                state[item.Dir] = entry;
+                // A state saved under the folder path (older versions, or before the series had a TMDb id), or under
+                // the old path of a folder that was renamed since: carried over to the new key.
+                var listed = all.Select(s => s.Dir).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var legacy = key != item.Dir && state.TryGetValue(item.Dir, out var byPath)
+                    ? byPath
+                    : key.StartsWith(TmdbKeyPrefix, StringComparison.Ordinal)
+                        ? state.Values.FirstOrDefault(e => !e.Key.StartsWith(TmdbKeyPrefix, StringComparison.Ordinal) && e.TmdbId == item.Tmdb && !listed.Contains(e.Key))
+                        : null;
+                if (legacy != null)
+                {
+                    state.Remove(legacy.Key);
+                    entry = legacy;
+                }
+                else
+                {
+                    entry = new EpisodeWatchDto();
+                }
+
+                entry.Key = key;
+                state[key] = entry;
             }
 
             entry.ItemId = item.ItemId;
             entry.Name = item.Name;
+            if (seen != null)
+            {
+                entry.LastSeenUtc = seen;
+            }
+
             return entry;
         }
     }
 
-    private void ForgetMissingSeries(List<SeriesRef> series, Guid? onlyItem)
+    /// <summary>
+    /// Forgets the state of series a full run no longer finds, but only after <see cref="ForgetAfter"/>: a library that
+    /// is briefly incomplete (a mount that dropped, a scan in progress) must not reset every schedule and set off a
+    /// burst of tracker searches. A run that lists no series at all forgets nothing.
+    /// </summary>
+    private void ForgetMissingSeries(HashSet<string> listedKeys, Guid? onlyItem, int listedCount, DateTime now)
     {
-        if (onlyItem != null)
+        if (onlyItem != null || listedCount == 0)
         {
             return;
         }
 
         lock (_stateLock)
         {
-            var known = series.Select(s => s.Dir).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var state = LoadState();
-            foreach (var gone in state.Keys.Where(k => !known.Contains(k)).ToList())
+            foreach (var entry in state.Values.Where(e => !listedKeys.Contains(e.Key)).ToList())
             {
-                state.Remove(gone);
+                if (entry.LastSeenUtc == null)
+                {
+                    // Saved by an older version: the grace period starts now.
+                    entry.LastSeenUtc = now;
+                }
+                else if (now - entry.LastSeenUtc.Value >= ForgetAfter)
+                {
+                    state.Remove(entry.Key);
+                }
             }
         }
     }

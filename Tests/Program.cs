@@ -504,6 +504,7 @@ await SeriesTests.RunAsync(Check);
 await GuardAndMovieTests.RunAsync(Check);
 await HotfixTests.RunAsync(Check);
 await PlaybackProbeTests.RunAsync(Check);
+await Phase3Tests.RunAsync(Check);
 Console.WriteLine($"{passed} checks passed.");
 
 public class Proxy : DispatchProxy
@@ -527,6 +528,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
     public bool QueueManualAfterUpload;
     public bool LibraryLookupFails;
     public bool DownloadFails, DownloadNotTorrent;
+    public string? ReleaseTitle; public long? ReleaseSize; public bool ExtraNonFreeleech;
     public bool FindReturnsMatrix;
     public BaseItem? LibraryMovie;
     public Task<TorrTorrent?>? SlowManualAdd;
@@ -605,7 +607,9 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
             }
             lock (Searches) Searches.Add(uri.AbsolutePath + Uri.UnescapeDataString(uri.Query));
             if (SearchFails) return new(HttpStatusCode.ServiceUnavailable);
-            return Json(new[] { new { title = "The Matrix 1999 2160p Remux UKR", size = 900000000, seeders = 7, protocol = "torrent", indexer = "Test", infoHash = WrongSearchHash ? new string('b', 40) : Metadata.Hash, downloadUrl = "http://indexer.test/download/fixture", imdbId = MissingIds ? (long?)null : 133093, tmdbId = MissingIds ? (int?)null : 603, indexerFlags = new[] { "freeleech" } } });
+            var offers = new List<object> { new { title = ReleaseTitle ?? "The Matrix 1999 2160p Remux UKR", size = ReleaseSize ?? 900000000, seeders = 7, protocol = "torrent", indexer = "Test", infoHash = WrongSearchHash ? new string('b', 40) : Metadata.Hash, downloadUrl = "http://indexer.test/download/fixture", imdbId = MissingIds ? (long?)null : 133093, tmdbId = MissingIds ? (int?)null : 603, indexerFlags = new[] { "freeleech" } } };
+            if (ExtraNonFreeleech) offers.Add(new { title = "The Matrix 1999 1080p UKR", size = 700000000, seeders = 2, protocol = "torrent", indexer = "Test", infoHash = new string('c', 40), downloadUrl = "http://indexer.test/download/other", imdbId = (long?)133093, tmdbId = (int?)603, indexerFlags = Array.Empty<string>() });
+            return Json(offers);
         }
         if (uri.Host == "torrserver.test")
         {

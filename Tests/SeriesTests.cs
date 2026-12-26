@@ -411,6 +411,13 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
         SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1), Clock = () => Now
     };
 
+    public UkrUpgradeService NewUpgrade(WatchedStateGuard? guard = null, Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier? notifier = null) => new(Engine, _search, Client, new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, this), this, _lib, _paths, NullLogger<UkrUpgradeService>.Instance, guard, notifier)
+    {
+        SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1), Clock = () => Now
+    };
+
+    public IApplicationPaths AppPaths => _paths;
+
     private string AddSeries(string folder, string name, int? tmdb, int? tvdb)
     {
         var dir = Path.Combine(Config.MediaRootPath, "shows", folder);

@@ -251,27 +251,13 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
         return expected.StartsWith(root + "/", StringComparison.Ordinal) && actual == expected[(root.Length + 1)..];
     }
 
+    // One download per candidate: the resolver keeps the .torrent file it fetched (a second request would count as a
+    // second download on a private tracker).
     private async Task<byte[]?> DownloadMetadataAsync(string link, CancellationToken ct)
     {
         if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http")) return null;
         var resolved = await links.ResolveAsync(link, ct);
-        if (!resolved.Success || !Uri.TryCreate(resolved.Link, UriKind.Absolute, out uri) || uri.Scheme is not ("https" or "http")) return null;
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(20));
-        using var client = factory.CreateClient("DiscoveryMetadata");
-        using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-        response.EnsureSuccessStatusCode();
-        if (response.Content.Headers.ContentLength > TorrentFile.MaxBytes) return null;
-        await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
-        using var buffer = new MemoryStream();
-        var chunk = new byte[65536];
-        int read;
-        while ((read = await input.ReadAsync(chunk, timeout.Token)) > 0)
-        {
-            if (buffer.Length + read > TorrentFile.MaxBytes) return null;
-            buffer.Write(chunk, 0, read);
-        }
-        return buffer.ToArray();
+        return resolved.Success ? resolved.TorrentFile : null;
     }
 
     private Guid? FindItem(int tmdbId, string? imdbId)

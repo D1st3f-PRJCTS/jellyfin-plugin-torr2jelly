@@ -11,6 +11,12 @@ namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 /// <summary>Outcome of <see cref="TorrentLinkResolver.ResolveAsync"/>.</summary>
 public sealed record TorrentLinkResolution(bool Success, string Link, string? Error)
 {
+    /// <summary>
+    /// The .torrent file the link answered with, when it did. The link was then already downloaded once: hand these
+    /// bytes to TorrServer (<c>/torrent/upload</c>) instead of the link, so a private tracker counts one download.
+    /// </summary>
+    public byte[]? TorrentFile { get; init; }
+
     public static TorrentLinkResolution Ok(string link) => new(true, link, null);
 
     public static TorrentLinkResolution Fail(string error) => new(false, string.Empty, error);
@@ -154,37 +160,71 @@ public sealed class TorrentLinkResolver
         var withKey = ProwlarrLinks.RestoreApiKey(normalized, config.ProwlarrUrl, config.ProwlarrApiKey);
         withKey = ProwlarrLinks.RestoreApiKey(withKey, config.TorznabUrl, config.TorznabApiKey);
 
-        var magnet = await TryFollowToMagnetAsync(withKey, cancellationToken);
-        return TorrentLinkResolution.Ok(magnet ?? withKey);
+        var (magnet, file) = await FetchOnceAsync(withKey, cancellationToken);
+        if (magnet != null)
+        {
+            return TorrentLinkResolution.Ok(magnet);
+        }
+
+        return TorrentLinkResolution.Ok(withKey) with { TorrentFile = file };
     }
 
-    // Asks the link once, without following redirects. A 3xx whose Location is a magnet link yields that magnet.
-    // Anything else (a .torrent download, an error, a timeout) leaves the decision to TorrServer.
-    private async Task<string?> TryFollowToMagnetAsync(string url, CancellationToken cancellationToken)
+    private const int MaxRedirects = 3;
+
+    // Downloads the link exactly once, following redirects by hand: a 3xx to a magnet link yields the magnet, a 3xx
+    // to http(s) is followed (at most MaxRedirects times), a 200 with a valid .torrent body yields the file. Anything
+    // else (an error, a timeout, a body that is no torrent) yields neither and leaves the link to TorrServer.
+    private async Task<(string? Magnet, byte[]? File)> FetchOnceAsync(string url, CancellationToken cancellationToken)
     {
         try
         {
             var client = _httpClientFactory.CreateClient(HttpClientName);
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-
-            var status = (int)response.StatusCode;
-            if (status < 300 || status >= 400)
+            var current = new Uri(url);
+            for (var hop = 0; hop <= MaxRedirects; hop++)
             {
-                return null;
+                using var request = new HttpRequestMessage(HttpMethod.Get, current);
+                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
+                var status = (int)response.StatusCode;
+                if (status >= 300 && status < 400)
+                {
+                    var location = ReadLocation(response);
+                    if (location == null)
+                    {
+                        return (null, null);
+                    }
+
+                    if (location.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (TryNormalize(location, out var magnet, out var magnetIsHttp, out _) && !magnetIsHttp)
+                        {
+                            _logger.LogDebug("Link {Url} redirects to a magnet link", ProwlarrLinks.RedactForLog(url));
+                            return (magnet, null);
+                        }
+
+                        return (null, null);
+                    }
+
+                    if (!Uri.TryCreate(current, location, out var next) ||
+                        (next.Scheme != Uri.UriSchemeHttp && next.Scheme != Uri.UriSchemeHttps))
+                    {
+                        return (null, null);
+                    }
+
+                    current = next;
+                    continue;
+                }
+
+                if (status < 200 || status >= 300 || response.Content.Headers.ContentLength > TorrentFile.MaxBytes)
+                {
+                    return (null, null);
+                }
+
+                var body = await ReadLimitedAsync(response, cancellationToken);
+                return body != null && TorrentFile.TryGetInfoHash(body, out _) ? (null, body) : (null, null);
             }
 
-            var location = ReadLocation(response);
-            if (location != null &&
-                location.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase) &&
-                TryNormalize(location, out var magnet, out var magnetIsHttp, out _) &&
-                !magnetIsHttp)
-            {
-                _logger.LogDebug("Link {Url} redirects to a magnet link", ProwlarrLinks.RedactForLog(url));
-                return magnet;
-            }
-
-            return null;
+            return (null, null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -194,11 +234,30 @@ public sealed class TorrentLinkResolver
         {
             // Only the exception type is logged: messages of failed requests can carry the request URL (and its API key).
             _logger.LogWarning(
-                "Could not check {Url} for a magnet redirect ({Error}); passing the link to TorrServer as it is",
+                "Could not download {Url} ({Error}); passing the link to TorrServer as it is",
                 ProwlarrLinks.RedactForLog(url),
                 ex.GetType().Name);
-            return null;
+            return (null, null);
         }
+    }
+
+    private static async Task<byte[]?> ReadLimitedAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var buffer = new System.IO.MemoryStream();
+        var chunk = new byte[65536];
+        int read;
+        while ((read = await input.ReadAsync(chunk, cancellationToken)) > 0)
+        {
+            if (buffer.Length + read > TorrentFile.MaxBytes)
+            {
+                return null;
+            }
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        return buffer.ToArray();
     }
 
     private static string? ReadLocation(HttpResponseMessage response)

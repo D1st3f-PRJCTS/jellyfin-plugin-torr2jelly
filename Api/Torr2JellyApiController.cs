@@ -943,6 +943,7 @@ public class Torr2JellyApiController : ControllerBase
     private TorrentSource LinkSource(string? link)
     {
         string? resolved = null;
+        byte[]? file = null;
         return new TorrentSource(
             async ct =>
             {
@@ -953,15 +954,19 @@ public class Torr2JellyApiController : ControllerBase
                 }
 
                 resolved = resolution.Link;
+                file = resolution.TorrentFile;
                 return null;
             },
-            (title, poster, category, ct) => _torrClient.AddTorrentAsync(
-                link: resolved!,
-                title: title,
-                poster: poster,
-                category: category,
-                saveToDb: true,
-                cancellationToken: ct));
+            // The resolver already downloaded the .torrent: upload it instead of making TorrServer download it again.
+            (title, poster, category, ct) => file != null
+                ? _torrClient.AddTorrentFileAsync(file, title, poster, category, saveToDb: true, cancellationToken: ct)
+                : _torrClient.AddTorrentAsync(
+                    link: resolved!,
+                    title: title,
+                    poster: poster,
+                    category: category,
+                    saveToDb: true,
+                    cancellationToken: ct));
     }
 
     private TorrentSource FileSource(byte[] file)

@@ -201,13 +201,16 @@ public class Torr2JellyUserApiController : ControllerBase
             _strmEngine,
             _logger,
             isAdmin,
-            (title, poster, category, ct) => _torrClient.AddTorrentAsync(
-                link: resolution.Link,
-                title: title,
-                poster: poster,
-                category: category,
-                saveToDb: true,
-                cancellationToken: ct),
+            // The resolver already downloaded the .torrent: upload it instead of making TorrServer download it again.
+            (title, poster, category, ct) => resolution.TorrentFile != null
+                ? _torrClient.AddTorrentFileAsync(resolution.TorrentFile, title, poster, category, saveToDb: true, cancellationToken: ct)
+                : _torrClient.AddTorrentAsync(
+                    link: resolution.Link,
+                    title: title,
+                    poster: poster,
+                    category: category,
+                    saveToDb: true,
+                    cancellationToken: ct),
             req.Category,
             req.Title,
             posterUrl,

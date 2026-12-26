@@ -630,39 +630,12 @@ public sealed class NewEpisodesService
         }
     }
 
+    // The resolver downloads the link once and keeps the .torrent file: a second request would count as a second
+    // download on a private tracker. A magnet (or a link that gave no file) has no file list to check before adding.
     private async Task<byte[]?> DownloadAsync(string link, CancellationToken ct)
     {
         var resolved = await _links.ResolveAsync(link, ct);
-        if (!resolved.Success || !Uri.TryCreate(resolved.Link, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
-        {
-            return null; // a magnet has no file list to check before adding
-        }
-
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(20));
-        using var client = _factory.CreateClient("DiscoveryMetadata");
-        using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-        response.EnsureSuccessStatusCode();
-        if (response.Content.Headers.ContentLength > TorrentFile.MaxBytes)
-        {
-            return null;
-        }
-
-        await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
-        using var buffer = new MemoryStream();
-        var chunk = new byte[65536];
-        int read;
-        while ((read = await input.ReadAsync(chunk, timeout.Token)) > 0)
-        {
-            if (buffer.Length + read > TorrentFile.MaxBytes)
-            {
-                return null;
-            }
-
-            buffer.Write(chunk, 0, read);
-        }
-
-        return buffer.ToArray();
+        return resolved.Success ? resolved.TorrentFile : null;
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

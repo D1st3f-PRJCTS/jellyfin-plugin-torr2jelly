@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
@@ -177,13 +178,16 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
     }
 
     // TorrServer's "/settings set" drops every torrent and restarts its client, which cuts off every running
-    // playback. So it is only sent when a managed value really differs, and a desired state TorrServer did not take
-    // (an older version without the field, a value it normalises, a set that failed) is tried again at most once per
-    // StuckRetryAfter, or at once when the plugin's desired values change.
+    // playback. So it is only sent when a managed value really differs. A set that did not reach TorrServer (an
+    // exception, a timeout, an HTTP error) is tried again at most once per StuckRetryAfter. A set that reached it but
+    // whose values it does not keep (a value it normalises or moves, like a ".tsc" folder inside the cache path) is
+    // not sent again at all until the plugin's desired values change or Jellyfin restarts: every attempt would cut
+    // off all playback again for nothing.
     private string? _stuckFingerprint;
-    private DateTime _stuckUntilUtc;
+    private DateTime _stuckUntilUtc;          // DateTime.MaxValue: the set reached TorrServer
+    private bool _notKeptLogged;
 
-    /// <summary>How long a desired state that TorrServer did not take waits before the next attempt.</summary>
+    /// <summary>How long a desired state whose set did not reach TorrServer waits before the next attempt.</summary>
     internal static readonly TimeSpan StuckRetryAfter = TimeSpan.FromHours(1);
 
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
@@ -236,6 +240,14 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         => portFileFresh && targetPort.HasValue &&
            !TorrServerSettingsPlan.ValueEquals(current["PeersListenPort"], (long)targetPort.Value);
 
+    private void LogNotKept(IEnumerable<string> fields)
+    {
+        _notKeptLogged = true;
+        _logger.LogWarning(
+            "TorrServer did not keep {Fields} after the settings were applied; they will not be applied again until the plugin's TorrServer settings change or Jellyfin restarts",
+            string.Join(", ", fields));
+    }
+
     private void LogNoRetryBefore(DateTime untilUtc)
     {
         _logger.LogWarning(
@@ -274,15 +286,30 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         }
 
         var fingerprint = TorrServerSettingsPlan.Fingerprint(desired);
-        if (string.Equals(fingerprint, _stuckFingerprint, StringComparison.Ordinal) && now < _stuckUntilUtc)
+        if (string.Equals(fingerprint, _stuckFingerprint, StringComparison.Ordinal))
         {
-            return;
+            if (_stuckUntilUtc == DateTime.MaxValue)
+            {
+                // The set reached TorrServer and it still reports other values: it does not keep them.
+                if (!_notKeptLogged)
+                {
+                    LogNotKept(mismatched);
+                }
+
+                return;
+            }
+
+            if (now < _stuckUntilUtc)
+            {
+                return;
+            }
         }
 
         // Recorded before sending: a set that throws or times out must not be retried every cycle either. It is
         // cleared only when TorrServer reports the managed values (the "no mismatch" branch above).
         _stuckFingerprint = fingerprint;
         _stuckUntilUtc = now + StuckRetryAfter;
+        _notKeptLogged = false;
 
         _logger.LogInformation(
             "TorrServer settings differ from the managed values ({Fields}); applying them (TorrServer restarts its torrents)",
@@ -314,6 +341,9 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
                 return;
             }
 
+            // The set reached TorrServer (it has dropped its torrents): it is not sent again for this state.
+            _stuckUntilUtc = DateTime.MaxValue;
+
             var after = await ReadServerSettingsAsync(effectiveUrl, cancellationToken);
             // No answer right after the set (TorrServer may be restarting its client): the next cycle tells.
             still = after == null ? null : TorrServerSettingsPlan.Mismatched(after, desired);
@@ -321,14 +351,17 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Applying the TorrServer settings failed");
-            LogNoRetryBefore(_stuckUntilUtc);
+            if (_stuckUntilUtc != DateTime.MaxValue)
+            {
+                LogNoRetryBefore(_stuckUntilUtc);
+            }
+
             return;
         }
 
         if (still is { Count: > 0 })
         {
-            _logger.LogWarning("TorrServer did not keep {Fields} after the settings were applied", string.Join(", ", still));
-            LogNoRetryBefore(_stuckUntilUtc);
+            LogNotKept(still);
             return;
         }
 

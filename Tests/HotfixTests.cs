@@ -316,7 +316,8 @@ public static partial class HotfixTests
     {
         public JsonObject Current = new();
         public int Sets, Gets;
-        public bool IgnoreSet, ThrowOnSet;
+        public bool IgnoreSet, ThrowOnSet, ErrorOnSet, FailGetAfterSet;
+        private bool failNextGet;
         // Runs on the first "get" after a set: a change TorrServer makes on its own after its read-back.
         public Action<JsonObject>? AfterSet;
         private Action<JsonObject>? pendingAfterSet;
@@ -330,6 +331,7 @@ public static partial class HotfixTests
             if (action == "get")
             {
                 Gets++;
+                if (failNextGet) { failNextGet = false; return new(HttpStatusCode.ServiceUnavailable); }
                 var answer = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Current.ToJsonString(), Encoding.UTF8, "application/json") };
                 pendingAfterSet?.Invoke(Current);
                 pendingAfterSet = null;
@@ -337,6 +339,8 @@ public static partial class HotfixTests
             }
             Sets++;
             if (ThrowOnSet) throw new HttpRequestException("connection reset");
+            if (ErrorOnSet) return new(HttpStatusCode.InternalServerError);
+            failNextGet = FailGetAfterSet;
             if (!IgnoreSet) Current = (JsonObject)doc["sets"]!.DeepClone();
             pendingAfterSet = AfterSet;
             return new(HttpStatusCode.OK) { Content = new StringContent("{}") };
@@ -525,22 +529,55 @@ public static partial class HotfixTests
             await mgr2.EnsureCacheSettingsSyncedAsync();
             check(server2.Sets == 4, "stuck: back to an unmanaged path: no set");
 
+            // a set that reached TorrServer but whose values it does not keep: not retried, not even after an hour
             server2.IgnoreSet = true; server2.Current["UploadRateLimit"] = 1L;
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 5, "stuck: TorrServer does not keep the set");
+            check(server2.Sets == 5, "not kept: the set reaches TorrServer, which does not keep the value");
             now2 = now2.AddMinutes(30);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 5, "stuck: no retry within the hour");
             now2 = now2.AddMinutes(31);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 6, "stuck: one retry after an hour");
+            now2 = now2.AddHours(5);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 6, "stuck: and then again not before the next hour");
-            server2.IgnoreSet = false; server2.ThrowOnSet = true;
+            check(server2.Sets == 5, "not kept: never sent again for the same values, not even hours later");
+            cfg.UploadRateLimitKbps = 4000;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 6, "not kept: a change of the plugin's values tries once more");
+            var restarted = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, server2, paths) { Clock = () => now2 };
+            await restarted.EnsureCacheSettingsSyncedAsync();
+            await restarted.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 7, "not kept: after a restart of Jellyfin it is tried once more");
+
+            // the set reached TorrServer but the read-back got no answer: the next cycle's mismatch counts as not kept
+            cfg.UploadRateLimitKbps = 4050; server2.FailGetAfterSet = true;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 8, "not kept: a set whose read-back gets no answer");
+            server2.FailGetAfterSet = false;
+            now2 = now2.AddHours(2);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 8, "not kept: a later mismatch after a delivered set is not retried");
+
+            // a set that did not reach TorrServer: tried once per hour
+            server2.IgnoreSet = false; server2.ThrowOnSet = true; cfg.UploadRateLimitKbps = 4100;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 9, "not delivered: a set that throws");
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            now2 = now2.AddMinutes(30);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 9, "not delivered: no retry within the hour");
+            now2 = now2.AddMinutes(31);
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 10, "not delivered: one retry after an hour");
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 10, "not delivered: and then again not before the next hour");
+            server2.ThrowOnSet = false; server2.ErrorOnSet = true; cfg.UploadRateLimitKbps = 4200;
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 11, "not delivered: an HTTP error on set is not retried every cycle");
+            server2.ErrorOnSet = false;
             now2 = now2.AddMinutes(61);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 7, "stuck: a set that throws is also tried once per hour");
+            check(server2.Sets == 12 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4200L), "not delivered: the hourly retry gets through once TorrServer accepts it");
             cfg.ForwardedPortFilePath = "";
 
             cfg.ManageTorrServerSettings = false; cfg.CacheSizeMb = 1;

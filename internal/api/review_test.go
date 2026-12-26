@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
@@ -21,8 +23,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
+	"github.com/anacrolix/torrent/storage"
 	bolt "go.etcd.io/bbolt"
 
 	"t2j-stream/internal/config"
@@ -631,5 +635,99 @@ func TestStatsPersistedOnClose(t *testing.T) {
 	r := st.Get(h)
 	if r == nil || r.Downloaded < 400_000 {
 		t.Errorf("record after Close and reopen: %+v (Downloaded should be at least the 400000 bytes streamed)", r)
+	}
+}
+
+// ---- network moves ----
+
+// newSeederUTP is a seeder reachable over uTP only.
+func newSeederUTP(t testing.TB, s *swarmTorrent) *torrent.Client {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := torrent.NewDefaultClientConfig()
+	cfg.DataDir = dir
+	cfg.DefaultStorage = storage.NewFile(dir)
+	cfg.NoDHT, cfg.DisableTrackers, cfg.DisableIPv6, cfg.DisableTCP, cfg.DisableUTP = true, true, true, true, false
+	cfg.NoDefaultPortForwarding = true
+	cfg.Seed = true
+	cfg.SetListenAddr("127.0.0.1:0")
+	cfg.Slogger = slog.New(slog.DiscardHandler)
+	s.writeTo(t, dir)
+	cl, err := torrent.NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cl.Close() })
+	tt, err := cl.AddTorrent(&metainfo.MetaInfo{InfoBytes: mustInfoBytes(t, s)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "seeder", 20*time.Second, func() bool { return tt.BytesCompleted() == tt.Length() })
+	return cl
+}
+
+// Moving to the tunnel closes uTP peers too, not only TCP ones.
+func TestDirectToTunnelClosesUTPPeers(t *testing.T) {
+	big := mkSwarmTorrent(t, "BigU.mkv", nil, swarmFile{"", randBytes(8 << 20)})
+	seed := newSeederUTP(t, big)
+	v := newEnv(t, func(c *config.Config) {
+		c.EnableUTP = true
+		c.DownloadLimit = 256 << 10
+		c.DownloadLimitLocked = true
+	})
+	v.upload(map[string]string{"save": "1"}, nil, big.File)
+	a, err := v.e.Resolve(context.Background(), big.Hash, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Torrent().AddClientPeer(seed)
+	a.Torrent().DownloadAll()
+	waitFor(t, "data over uTP", 15*time.Second, func() bool { return a.Torrent().BytesCompleted() > 256<<10 })
+	if n := len(a.Torrent().PeerConns()); n == 0 {
+		t.Fatal("no peer connection")
+	}
+	for _, pc := range a.Torrent().PeerConns() {
+		if _, tcp := pc.RemoteAddr.(*net.TCPAddr); tcp {
+			t.Skip("the peer connected over TCP, not uTP; nothing to check here")
+		}
+	}
+	pb, _ := json.Marshal(map[string]any{"network": map[string]any{"mode": "tunnel", "tunnel": map[string]any{"wireguard_conf": "not a wireguard config\n"}}})
+	if code, _, body := patch(v, string(pb), nil); code != 200 {
+		t.Fatalf("patch %d %s", code, body)
+	}
+	waitFor(t, "peer connections closed", 10*time.Second, func() bool { return len(a.Torrent().PeerConns()) == 0 })
+	before := a.Torrent().BytesCompleted()
+	time.Sleep(2 * time.Second)
+	if after := a.Torrent().BytesCompleted(); after > before || len(a.Torrent().PeerConns()) != 0 {
+		t.Errorf("LEAK: %d bytes and %d peers after the move to a (down) tunnel", after-before, len(a.Torrent().PeerConns()))
+	}
+}
+
+// Quick direct -> tunnel -> direct -> tunnel: the last one wins, the sockets never sit on the host.
+func TestQuickModeFlipsEndInTunnel(t *testing.T) {
+	v := newEnv(t, nil)
+	pb, _ := json.Marshal(map[string]any{"network": map[string]any{"mode": "tunnel", "tunnel": map[string]any{"wireguard_conf": "not a wireguard config\n"}}})
+	if code, _, body := patch(v, string(pb), nil); code != 200 {
+		t.Fatalf("%d %s", code, body)
+	}
+	for _, m := range []string{"direct", "tunnel", "direct", "tunnel"} {
+		if code, _, body := patch(v, `{"network":{"mode":"`+m+`"}}`, nil); code != 200 {
+			t.Fatalf("%s: %d %s", m, code, body)
+		}
+	}
+	// the final state is tunnel mode, and from now on the sockets are never on the host network
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		nw := v.health()["network"].(map[string]any)
+		if nw["mode"] != "tunnel" {
+			t.Fatalf("mode %v", nw["mode"])
+		}
+		if nw["socket_network"] == "direct" && time.Until(deadline) < 3*time.Second {
+			t.Fatalf("tunnel mode, sockets on the host network: %v", nw)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if v.health()["status"] == "ok" {
+		t.Error("status ok with a dead tunnel")
 	}
 }

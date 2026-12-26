@@ -477,3 +477,36 @@ func TestRuledSeedersExemptFromIncompleteLimit(t *testing.T) {
 	}
 	_ = ss
 }
+
+// A magnet starts with the link's trackers minus the private hosts'; once the info shows the
+// torrent is private, retrack leaves only the allowed hosts.
+func TestRetrackWhenInfoArrivesPrivate(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := store.Open(dir)
+	defer st.Close()
+	cfg := testCfg(t, dir)
+	cfg.PrivateTrackerHosts = []string{"private.invalid"}
+	e := newEngineOn(t, st, cfg, io.Discard)
+	defer e.Close()
+	s := mkSynth(t, "Late.mkv", 1, 16384, true)
+	trs := [][]string{{"http://tracker.private.invalid/announce", "http://foreign.invalid/announce"}}
+	if err := st.Put(s.rec(trs, false), nil); err != nil { // a magnet: private is not known yet
+		t.Fatal(err)
+	}
+	a, err := e.load(s.hash, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := annList(a); !reflect.DeepEqual(got, [][]string{{"http://foreign.invalid/announce"}}) {
+		t.Fatalf("before the info: %q", got)
+	}
+	if err := a.t.SetInfoBytes(s.info); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "retrack after the info", func() bool {
+		return reflect.DeepEqual(annList(a), [][]string{{"http://tracker.private.invalid/announce"}})
+	})
+	if r := st.Get(s.hash.HexString()); r == nil || !r.Private || !r.HasInfo {
+		t.Errorf("record after the info: %+v", r)
+	}
+}

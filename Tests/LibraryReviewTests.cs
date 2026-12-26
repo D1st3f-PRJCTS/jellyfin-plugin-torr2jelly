@@ -1,7 +1,12 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Reflection;
 using Jellyfin.Plugin.Torr2Jelly.Engine;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
+using Microsoft.Extensions.Logging.Abstractions;
 
 /// <summary>
 /// The scenarios of the stage 1 and stage 2 reviews, on small made-up libraries staged like the golden test: renamed
@@ -34,6 +39,7 @@ public static class LibraryReviewTests
             await Review3(check);
             await PlaybackHook(check);
             await FinalReview(check);
+            await CarryWatched(check);
         }
         finally
         {
@@ -829,5 +835,130 @@ public static class LibraryReviewTests
             check(other.Refused != null && other.Refused.Contains("Sigma D", StringComparison.Ordinal) && none.Refused != null && none.Refused.Contains("Sigma E", StringComparison.Ordinal),
                 "final review: a folder with other ids, or with none, is refused by the dry run");
         }
+    }
+    // ---- M-A: the watched state of the episodes a merge moves goes to their new items (Jellyfin alone keeps it only
+    // when the series' TVDB or IMDb id is there and the same, and not on 10.11)
+    private static async Task CarryWatched(Action<bool, string> check)
+    {
+        static string H(char c) => new(c, 40);
+        var now = new DateTime(2026, 12, 20, 10, 0, 0, DateTimeKind.Utc);
+        var alice = new Jellyfin.Data.Entities.User("alice", "default", "default");
+        var bob = new Jellyfin.Data.Entities.User("bob", "default", "default");
+        var carol = new Jellyfin.Data.Entities.User("carol", "default", "default");
+        var data = new Dictionary<(string User, Guid Item), UserItemData>();
+        var saved = new List<string>();
+        var items = new Dictionary<string, BaseItem>(StringComparer.Ordinal);
+        UserItemData Data(string user, Guid item) => data.TryGetValue((user, item), out var d) ? d : data[(user, item)] = new UserItemData { Key = item.ToString("N") };
+        var userData = DispatchProxy.Create<IUserDataManager, Proxy>();
+        ((Proxy)(object)userData).Handler = (m, a) => m.Name switch
+        {
+            "GetUserData" when a![0] is Jellyfin.Data.Entities.User u && a[1] is BaseItem i => Data(u.Username, i.Id),
+            "SaveUserData" when a![0] is Jellyfin.Data.Entities.User u && a[2] is UserItemData => Saved(saved, u.Username),
+            _ => null
+        };
+        var users = DispatchProxy.Create<IUserManager, Proxy>();
+        ((Proxy)(object)users).Handler = (m, _) => m.Name == "get_Users" ? new List<Jellyfin.Data.Entities.User> { alice, bob, carol } : null;
+        var library = DispatchProxy.Create<ILibraryManager, Proxy>();
+        ((Proxy)(object)library).Handler = (m, a) => m.Name switch
+        {
+            "FindByPath" when a![0] is string p => items.TryGetValue(p, out var i) ? i : null,
+            "GetItemById" when !m.IsGenericMethod && a![0] is Guid g => items.Values.FirstOrDefault(i => i.Id == g),
+            _ => null
+        };
+
+        var dir = Path.Combine(Scratch, "carry-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var state = Path.Combine(dir, "watched-guard.json");
+        var oldEp = new Episode { Id = Guid.NewGuid(), Path = Path.Combine(dir, "Dup", "Season 01", "S01E03.strm") };
+        var newEp = new Episode { Id = Guid.NewGuid(), Path = Path.Combine(dir, "Show (2020)", "Season 01", "Show - S01E03.strm") };
+        items[oldEp.Path] = oldEp;
+        Data("alice", oldEp.Id).Played = true;
+        Data("alice", oldEp.Id).PlayCount = 2;
+        Data("alice", oldEp.Id).LastPlayedDate = now.AddDays(-3);
+        Data("bob", oldEp.Id).PlaybackPositionTicks = 6_000_000_000;
+        Data("carol", oldEp.Id).Played = true;
+        Data("carol", newEp.Id).IsFavorite = true; // carol already has something of her own on the new item
+
+        var guard = new WatchedStateGuard(library, userData, users, NullLogger<WatchedStateGuard>.Instance) { StatePath = state, Clock = () => now };
+        check(guard.CarryOver(new[] { (oldEp.Path, newEp.Path) }) == 1 && File.Exists(Path.Combine(dir, "watched-carry.json")) && !File.Exists(state),
+            "carry: the watched state of a file that moves is remembered, in a file of its own (never in the list of files the plugin added)");
+
+        // Jellyfin restarts in between; then it creates the item at the new path.
+        items.Remove(oldEp.Path);
+        items[newEp.Path] = newEp;
+        var restarted = new WatchedStateGuard(library, userData, users, NullLogger<WatchedStateGuard>.Instance) { StatePath = state, Clock = () => now };
+        restarted.Load();
+        restarted.Enqueue(newEp);
+        restarted.Process();
+        check(saved.Count == 0, "carry: nothing is given before Jellyfin has attached its own user data to the new item");
+        now = now.AddSeconds(61);
+        restarted.Process();
+        var a = Data("alice", newEp.Id);
+        var c = Data("carol", newEp.Id);
+        check(saved.OrderBy(x => x, StringComparer.Ordinal).SequenceEqual(new[] { "alice", "bob" }) && a.Played && a.PlayCount == 2 && a.LastPlayedDate == now.AddSeconds(-61).AddDays(-3) &&
+              Data("bob", newEp.Id).PlaybackPositionTicks == 6_000_000_000 && !c.Played && c.IsFavorite,
+            "carry: the new item gets what each user had on the old one; a user with something of her own on it keeps hers");
+        now = now.AddMinutes(10);
+        restarted.Process();
+        check(saved.Count == 2 && !File.Exists(Path.Combine(dir, "watched-carry.json")), "carry: after the second look it is done, nothing given twice");
+
+        // The new path is already an item (the same file was in the target): it gets the old item's state the same way.
+        var oldMovie = new Episode { Id = Guid.NewGuid(), Path = Path.Combine(dir, "Dup", "Season 01", "S01E04.strm") };
+        var there = new Episode { Id = Guid.NewGuid(), Path = Path.Combine(dir, "Show (2020)", "Season 01", "Show - S01E04.strm") };
+        items[oldMovie.Path] = oldMovie;
+        items[there.Path] = there;
+        Data("alice", oldMovie.Id).Played = true;
+        check(restarted.CarryOver(new[] { (oldMovie.Path, there.Path) }) == 1, "carry: a file moving onto an item that is already there is remembered too");
+        now = now.AddSeconds(61);
+        restarted.Process();
+        check(Data("alice", there.Id).Played, "carry: ...and that item gets the state at the first look");
+
+        // The engine: a merge hands its moves to the guard; the dry run says what Jellyfin alone would lose.
+        using var f = new GoldenFixture(Write(new
+        {
+            categories = new[] { new { name = "Shows", folder = "shows", type = "show" } },
+            streamBase = Base,
+            layout = new object[]
+            {
+                new { p = "shows/Tau (2015)/Season 01/Tau - S01E01.strm", h = H('1'), i = 1 },
+                new { p = "shows/Tau Dup/Season 01/Tau S01E02.strm", h = H('2'), i = 1 },
+                new { p = "shows/Ups (2016)/Season 01/Ups - S01E01.strm", h = H('3'), i = 1 },
+                new { p = "shows/Ups Dup/Season 01/Ups S01E02.strm", h = H('4'), i = 1 },
+            },
+            alternateStreams = new Dictionary<string, object>(),
+            torrents = new[] { T(H('1'), "Tau (2015) S01E01", "Shows", "Tau.S01E01.mkv"), T(H('2'), "Tau (2015) S01E02", "Shows", "Tau.S01E02.mkv"), T(H('3'), "Ups (2016) S01E01", "Shows", "Ups.S01E01.mkv"), T(H('4'), "Ups (2016) S01E02", "Shows", "Ups.S01E02.mkv") }
+        }));
+        void Nfo(string folder, string ids) => File.WriteAllText(Path.Combine(f.Media, "shows", folder, "tvshow.nfo"), "<tvshow><title>x</title>" + ids + "</tvshow>");
+        Nfo("Tau (2015)", "<uniqueid type=\"tmdb\">8181</uniqueid>");
+        Nfo("Tau Dup", "<uniqueid type=\"tmdb\">8181</uniqueid>");
+        Nfo("Ups (2016)", "<uniqueid type=\"tmdb\">8282</uniqueid><uniqueid type=\"tvdb\">11</uniqueid>");
+        Nfo("Ups Dup", "<uniqueid type=\"tmdb\">8282</uniqueid><uniqueid type=\"tvdb\">12</uniqueid>");
+        var guarded = new WatchedStateGuard(library, userData, users, NullLogger<WatchedStateGuard>.Instance) { StatePath = Path.Combine(dir, "engine", "watched-guard.json"), Clock = () => now };
+        var engine = f.NewEngine(guarded);
+        await engine.FullSyncAsync(f.Torrents);
+        string S(string folder) => Path.Combine(f.Media, "shows", folder);
+        var tau = engine.PlanSeriesMerge(S("Tau (2015)"), new[] { S("Tau Dup") });
+        var ups = engine.PlanSeriesMerge(S("Ups (2016)"), new[] { S("Ups Dup") });
+        check(tau.Warnings.Contains(SeriesMergePlan.WarningNoLastingId) && !tau.Warnings.Contains(SeriesMergePlan.WarningIdsDiffer) &&
+              ups.Warnings.Contains(SeriesMergePlan.WarningIdsDiffer) && !ups.Warnings.Contains(SeriesMergePlan.WarningNoLastingId),
+            "carry: the dry run warns when a folder has no TVDB or IMDb id, and when the folders' ids differ");
+
+        var moved = new Episode { Id = Guid.NewGuid(), Path = tau.Moves.Single().From };
+        items[moved.Path] = moved;
+        Data("alice", moved.Id).Played = true;
+        var merged = await engine.MergeSeriesAsync(S("Tau (2015)"), tau.Sources, tau.Token);
+        var arrived = new Episode { Id = Guid.NewGuid(), Path = tau.Moves.Single().To };
+        items.Remove(moved.Path);
+        items[arrived.Path] = arrived;
+        guarded.Enqueue(arrived);
+        now = now.AddSeconds(61);
+        guarded.Process();
+        check(merged.Refused == null && Data("alice", arrived.Id).Played, "carry: a merge gives the moved episode's new item the watched state it had");
+    }
+
+    private static object? Saved(List<string> saved, string user)
+    {
+        saved.Add(user);
+        return null;
     }
 }

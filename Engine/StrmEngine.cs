@@ -304,6 +304,7 @@ public partial class StrmEngine
     private readonly LibraryChangeNotifier _notifier;
     private readonly DiscoveryMarkerStore _discoveryMarkers;
     private readonly MediaProbeCache? _probeCache;
+    private readonly WatchedStateGuard? _watchedGuard;
     private readonly string _journalDir;
 
     /// <summary>
@@ -322,10 +323,12 @@ public partial class StrmEngine
         IApplicationPaths appPaths,
         TorrServerDaemonManager daemonManager,
         IHttpClientFactory httpClientFactory,
-        MediaProbeCache? probeCache = null)
+        MediaProbeCache? probeCache = null,
+        WatchedStateGuard? watchedGuard = null)
     {
         _logger = logger;
         _probeCache = probeCache;
+        _watchedGuard = watchedGuard;
         _libraryManager = libraryManager;
         _libraryMonitor = libraryMonitor;
         _appPaths = appPaths;

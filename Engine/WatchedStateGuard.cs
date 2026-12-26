@@ -20,6 +20,10 @@ namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 /// played it after it was added. Nothing else in the library is ever touched, whatever its play count says (external
 /// players do not always count plays).
 ///
+/// It also carries user data over when the plugin moves files to other paths (a series merge, see
+/// <see cref="CarryOver"/>): Jellyfin creates new items there and gives them their old watched state back only when the
+/// keys stay the same (a series with a TVDB or IMDb id, and not on 10.11).
+///
 /// The user API differs between Jellyfin releases (the <c>User</c> type moved to another assembly in 10.11), so users
 /// and the per-user calls are resolved by reflection; everything else is the same in every supported release.
 /// </summary>
@@ -35,6 +39,8 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
     private readonly ILogger<WatchedStateGuard> _logger;
     private readonly ConcurrentDictionary<string, DateTime> _fresh = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid, (DateTime AddedAt, DateTime SeenAt)> _queue = new();
+    private readonly ConcurrentDictionary<string, CarryEntry> _carry = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<Guid, (CarryEntry Entry, DateTime SeenAt)> _carryQueue = new();
     private readonly object _saveLock = new();
     private Timer? _timer;
     private int _warned;
@@ -88,6 +94,38 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
         public Guid? ItemId { get; set; }
 
         public DateTime AddedAt { get; set; }
+    }
+
+    /// <summary>What one user had on a file that moved.</summary>
+    internal sealed class CarriedUserData
+    {
+        public Guid UserId { get; set; }
+
+        public bool Played { get; set; }
+
+        public int PlayCount { get; set; }
+
+        public long PlaybackPositionTicks { get; set; }
+
+        public bool IsFavorite { get; set; }
+
+        public DateTime? LastPlayedDate { get; set; }
+
+        public double? Rating { get; set; }
+    }
+
+    // A moved file whose user data waits for its new item: by the new path until Jellyfin creates it, then by item id.
+    // Kept in a file of its own (watched-carry.json): a release without carrying must never take these for files the
+    // plugin added (it would take their marks off).
+    internal sealed class CarryEntry
+    {
+        public string? Path { get; set; }
+
+        public Guid? ItemId { get; set; }
+
+        public DateTime AddedAt { get; set; }
+
+        public List<CarriedUserData> Users { get; set; } = new();
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -151,6 +189,7 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
     /// </summary>
     internal void Load()
     {
+        LoadCarry();
         var path = StatePath;
         if (path == null || !File.Exists(path))
         {
@@ -248,6 +287,14 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
                 _queue[item.Id] = (addedAt, Clock());
                 Save();
             }
+
+            if (item is (Episode or Movie) && !item.IsVirtualItem && !string.IsNullOrEmpty(item.Path) &&
+                _carry.TryRemove(Normalize(item.Path), out var carry))
+            {
+                carry.ItemId = item.Id;
+                _carryQueue[item.Id] = (carry, Clock());
+                SaveCarry();
+            }
         }
         catch (Exception ex)
         {
@@ -295,6 +342,7 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
             Save();
         }
 
+        ProcessCarry(now);
         return cleared;
     }
 
@@ -324,6 +372,253 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
         }
 
         return cleared;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Carrying user data over to moved files
+    // ------------------------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Before files move to other paths (a series merge): remembers, for every user, what the item of each old path had
+    /// (played, play count, resume point, favourite, last played, rating). The item Jellyfin creates at the new path gets
+    /// it at the same two checks as a new file (60 s and 10 min after Jellyfin added it), but only for a user who has
+    /// nothing on that item yet: what Jellyfin carried over by itself, or a playback after the move, always wins. A new
+    /// path that is already an item (the same file was there) is handled the same way. Remembered for a day. Returns how
+    /// many files had anything to carry.
+    /// </summary>
+    public int CarryOver(IEnumerable<(string From, string To)> moves)
+    {
+        var now = Clock();
+        var count = 0;
+        try
+        {
+            var getUserData = GetUserDataMethod() ?? throw new MissingMethodException("The user data API of this Jellyfin release is not known.");
+            var users = Users().Select(u => (User: u, Id: UserId(u))).Where(u => u.Id != Guid.Empty).ToList();
+            foreach (var (from, to) in moves)
+            {
+                if (string.IsNullOrWhiteSpace(from) || string.IsNullOrWhiteSpace(to) || _library.FindByPath(Normalize(from), false) is not BaseItem item || item is not (Episode or Movie))
+                {
+                    continue;
+                }
+
+                var carried = new List<CarriedUserData>();
+                foreach (var (user, id) in users)
+                {
+                    if (getUserData.Invoke(_userData, new[] { user, item }) is UserItemData data && !IsEmpty(data))
+                    {
+                        carried.Add(new CarriedUserData
+                        {
+                            UserId = id, Played = data.Played, PlayCount = data.PlayCount, PlaybackPositionTicks = data.PlaybackPositionTicks,
+                            IsFavorite = data.IsFavorite, LastPlayedDate = data.LastPlayedDate, Rating = data.Rating
+                        });
+                    }
+                }
+
+                if (carried.Count == 0)
+                {
+                    continue;
+                }
+
+                var entry = new CarryEntry { Path = Normalize(to), AddedAt = now, Users = carried };
+                if (_library.FindByPath(entry.Path, false) is BaseItem existing && existing is Episode or Movie && !existing.IsVirtualItem)
+                {
+                    entry.ItemId = existing.Id;
+                    _carryQueue[existing.Id] = (entry, now);
+                }
+                else
+                {
+                    _carry[entry.Path] = entry;
+                }
+
+                count++;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read the watched state of the files to move; Jellyfin keeps what it can by itself");
+        }
+
+        foreach (var (path, entry) in _carry.ToArray())
+        {
+            if (now - entry.AddedAt > FreshFor)
+            {
+                _carry.TryRemove(path, out _);
+            }
+        }
+
+        SaveCarry();
+        if (count > 0)
+        {
+            _logger.LogInformation("Remembered the watched state of {Count} file(s) that move; their new items get it back", count);
+        }
+
+        return count;
+    }
+
+    private void ProcessCarry(DateTime now)
+    {
+        var changed = false;
+        foreach (var (id, (entry, seenAt)) in _carryQueue.ToArray())
+        {
+            var due = Checks.Count(c => now - seenAt >= c);
+            if (due == 0)
+            {
+                continue;
+            }
+
+            try
+            {
+                if (_library.GetItemById(id) is { } item)
+                {
+                    Restore(item, entry);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (Interlocked.Exchange(ref _warned, 1) == 0)
+                {
+                    _logger.LogWarning(ex, "Could not give a moved file its watched state back");
+                }
+            }
+
+            if (due >= Checks.Length)
+            {
+                changed |= _carryQueue.TryRemove(id, out _);
+            }
+        }
+
+        if (changed)
+        {
+            SaveCarry();
+        }
+    }
+
+    /// <summary>
+    /// Gives <paramref name="item"/> what each user had on the file before it moved, for a user who has nothing on the item
+    /// yet. Returns how many users got something.
+    /// </summary>
+    internal int Restore(BaseItem item, CarryEntry entry)
+    {
+        var getUserData = GetUserDataMethod();
+        var save = FindMethod(_userData.GetType(), "SaveUserData", 5, p => p[0].ParameterType.Name == "User" && p[1].ParameterType == typeof(BaseItem) && p[2].ParameterType == typeof(UserItemData))
+            ?? FindMethod(_userData.GetType(), "SaveUserData", 5, p => p[0].ParameterType == typeof(Guid) && p[1].ParameterType == typeof(BaseItem) && p[2].ParameterType == typeof(UserItemData));
+        if (getUserData == null || save == null)
+        {
+            throw new MissingMethodException("The user data API of this Jellyfin release is not known.");
+        }
+
+        var reasonType = save.GetParameters()[3].ParameterType;
+        var reason = Enum.GetNames(reasonType).Contains("Import") ? Enum.Parse(reasonType, "Import") : Enum.GetValues(reasonType).GetValue(0)!;
+        var restored = 0;
+        foreach (var user in Users())
+        {
+            var id = UserId(user);
+            var carried = entry.Users.FirstOrDefault(u => u.UserId == id);
+            if (carried == null || getUserData.Invoke(_userData, new[] { user, item }) is not UserItemData data || !IsEmpty(data))
+            {
+                continue;
+            }
+
+            data.Played = carried.Played;
+            data.PlayCount = carried.PlayCount;
+            data.PlaybackPositionTicks = carried.PlaybackPositionTicks;
+            data.IsFavorite = carried.IsFavorite;
+            data.LastPlayedDate = carried.LastPlayedDate;
+            data.Rating = carried.Rating;
+            var who = save.GetParameters()[0].ParameterType == typeof(Guid) ? (object)id : user;
+            save.Invoke(_userData, new[] { who, item, data, reason, CancellationToken.None });
+            restored++;
+            _logger.LogInformation("Gave {Path} the watched state it had before it moved", item.Path);
+        }
+
+        return restored;
+    }
+
+    private static bool IsEmpty(UserItemData data) =>
+        !data.Played && data.PlayCount == 0 && data.PlaybackPositionTicks == 0 && !data.IsFavorite && data.Rating == null;
+
+    private MethodInfo? GetUserDataMethod() =>
+        FindMethod(_userData.GetType(), "GetUserData", 2, p => p[0].ParameterType.Name == "User" && p[1].ParameterType == typeof(BaseItem));
+
+    private static Guid UserId(object user) => user.GetType().GetProperty("Id")?.GetValue(user) is Guid id ? id : Guid.Empty;
+
+    private string? CarryPath => StatePath is { } path ? Path.Combine(Path.GetDirectoryName(path) ?? string.Empty, "watched-carry.json") : null;
+
+    private void LoadCarry()
+    {
+        var path = CarryPath;
+        if (path == null || !File.Exists(path))
+        {
+            return;
+        }
+
+        try
+        {
+            var now = Clock();
+            var restored = 0;
+            foreach (var entry in JsonSerializer.Deserialize<List<CarryEntry>>(File.ReadAllText(path)) ?? new List<CarryEntry>())
+            {
+                if (entry == null || entry.Users.Count == 0 || now - entry.AddedAt.ToUniversalTime() > FreshFor)
+                {
+                    continue;
+                }
+
+                if (entry.ItemId is { } id && id != Guid.Empty)
+                {
+                    _carryQueue[id] = (entry, now);
+                    restored++;
+                }
+                else if (!string.IsNullOrWhiteSpace(entry.Path))
+                {
+                    _carry[Normalize(entry.Path)] = entry;
+                    restored++;
+                }
+            }
+
+            if (restored > 0)
+            {
+                _logger.LogInformation("Restored the watched state of {Count} moved file(s) still to be given back", restored);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not read the watched state of moved files; it is not given back");
+        }
+    }
+
+    private void SaveCarry()
+    {
+        var path = CarryPath;
+        if (path == null)
+        {
+            return;
+        }
+
+        lock (_saveLock)
+        {
+            try
+            {
+                var entries = _carry.Values.Concat(_carryQueue.Values.Select(v => v.Entry)).ToList();
+                if (entries.Count == 0)
+                {
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                    }
+
+                    return;
+                }
+
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                var tmp = path + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(entries));
+                File.Move(tmp, path, overwrite: true);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not save the watched state of moved files");
+            }
+        }
     }
 
     private static string Normalize(string path) => Path.GetFullPath(path);

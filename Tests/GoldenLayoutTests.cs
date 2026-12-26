@@ -581,6 +581,9 @@ public sealed class GoldenFixture : HttpMessageHandler, IHttpClientFactory, IDis
     /// <summary>A second engine on the same folders: what a restart of Jellyfin sees.</summary>
     public StrmEngine NewEngine() => new(NullLogger<StrmEngine>.Instance, _lib, _monitor, Paths, _daemon, this);
 
+    /// <summary>A second engine on the same folders, with a watched-state guard.</summary>
+    public StrmEngine NewEngine(WatchedStateGuard guard) => new(NullLogger<StrmEngine>.Instance, _lib, _monitor, Paths, _daemon, this, null, guard);
+
     /// <summary>Every file below the media root: relative path → SHA-256 of its bytes.</summary>
     public Dictionary<string, string> Snapshot()
     {

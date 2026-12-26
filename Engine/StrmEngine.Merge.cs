@@ -90,6 +90,22 @@ public sealed class SeriesMergePlan
 
     /// <summary>Why the merge cannot be done; null when it can.</summary>
     public string? Refused { get; set; }
+
+    /// <summary>
+    /// What Jellyfin alone would lose in this merge, for the dry run to say (the plugin carries the watched state of the
+    /// moved episodes over itself): <see cref="WarningNoLastingId"/>, <see cref="WarningIdsDiffer"/>,
+    /// <see cref="WarningJellyfin1011"/>. Not part of the token.
+    /// </summary>
+    public List<string> Warnings { get; set; } = new();
+
+    /// <summary>A folder of the merge has no TVDB or IMDb id: Jellyfin keys the watched state of episodes by those.</summary>
+    public const string WarningNoLastingId = "no_lasting_id";
+
+    /// <summary>The folders have different TVDB or IMDb ids: the moved episodes' keys do not match the target's series.</summary>
+    public const string WarningIdsDiffer = "ids_differ";
+
+    /// <summary>Jellyfin 10.11 does not give moved files their watched state back, whatever the ids.</summary>
+    public const string WarningJellyfin1011 = "jellyfin_10_11";
 }
 
 public partial class StrmEngine
@@ -484,6 +500,30 @@ public partial class StrmEngine
         }
 
         PlanMergeDeletions(plan, managedRoots);
+        if (plan.Moves.Count > 0)
+        {
+            // Jellyfin keys an episode's watched state by its series' TVDB or IMDb id and the episode number (TMDb is not
+            // one of the keys), otherwise by the series item: what moves into another series folder keeps it only when
+            // those ids are there and the same.
+            var lasting = new[] { target }.Concat(sources).Select(d => KeysOf(d).Where(k => k.StartsWith(LibraryIndex.KeyTvdb, StringComparison.Ordinal) || k.StartsWith("tt", StringComparison.Ordinal)).ToList()).ToList();
+            if (lasting.Any(k => k.Count == 0))
+            {
+                plan.Warnings.Add(SeriesMergePlan.WarningNoLastingId);
+            }
+
+            var all = lasting.SelectMany(k => k).ToList();
+            if (all.Where(k => k.StartsWith(LibraryIndex.KeyTvdb, StringComparison.Ordinal)).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1 ||
+                all.Where(k => k.StartsWith("tt", StringComparison.Ordinal)).Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
+            {
+                plan.Warnings.Add(SeriesMergePlan.WarningIdsDiffer);
+            }
+
+            if (typeof(MediaBrowser.Controller.Entities.BaseItem).Assembly.GetName().Version is { Major: 10, Minor: 11 })
+            {
+                plan.Warnings.Add(SeriesMergePlan.WarningJellyfin1011);
+            }
+        }
+
         plan.Token = PlanToken(plan);
         return plan;
     }
@@ -668,6 +708,10 @@ public partial class StrmEngine
                 plan.Refused = "The folders changed since the dry run; look at the plan again and confirm it.";
                 return plan;
             }
+
+            // What every user had on the episodes that move goes to their new items (Jellyfin alone keeps it only in some
+            // cases, see SeriesMergePlan.Warnings).
+            _watchedGuard?.CarryOver(plan.Moves.Select(m => (m.From, m.To)));
 
             var before = plan.Moves.Select(m => m.Hash).Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(h => h, h => _manifest.TryGet(h, out var e) ? e : null, StringComparer.OrdinalIgnoreCase);

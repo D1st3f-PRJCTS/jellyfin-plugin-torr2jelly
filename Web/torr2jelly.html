@@ -17,6 +17,7 @@
 #torr2jellyPage .t2j-dot.is-ok { background: var(--jf-palette-success-main, #66bb6a); }
 #torr2jellyPage .t2j-dot.is-error { background: var(--jf-palette-error-main, #c62828); }
 #torr2jellyPage .t2j-error { color: var(--jf-palette-error-main, #c62828); }
+#torr2jellyPage .t2j-warn { color: var(--jf-palette-warning-main, #b26a00); }
 #torr2jellyPage #t2jOrphanPanel { margin: .8em 0; padding: .8em 1em; border: 1px solid rgba(128,128,128,.4); border-radius: .3em; }
 #torr2jellyPage .t2j-orphan-list { max-height: 18em; overflow: auto; margin: .5em 0; font-size: .85em; word-break: break-all; }
 #torr2jellyPage .t2j-orphan-list div { padding: .1em 0; }
@@ -857,6 +858,9 @@
             dupLeft: 'These files are not the plugin\'s: they stay where they are, and so does their folder:',
             dupSameFile: 'already there, the copy goes',
             dupDeleted: 'Deleted with the merge (metadata of the folders it empties, and the folders themselves):',
+            dupWarn_no_lasting_id: 'One of these folders has no TVDB or IMDb id. Jellyfin keeps "watched" marks of episodes by those ids, so on its own it would lose them for the moved episodes. The plugin gives them back itself once Jellyfin has read the moved files (within a day).',
+            dupWarn_ids_differ: 'These folders have different TVDB or IMDb ids, so Jellyfin\'s "watched" marks of the moved episodes would not match the series they move into. The plugin gives them back itself once Jellyfin has read the moved files (within a day).',
+            dupWarn_jellyfin_10_11: 'Jellyfin 10.11 does not give moved files their "watched" marks back. The plugin does it itself once Jellyfin has read the moved files (within a day).',
             dupApplyBtn: 'Merge',
             dupConfirm: 'Move {m} episode file(s) into "{t}"? Jellyfin shows the merged series after its refresh.',
             dupDone: 'Merged: {m} episode file(s) moved.',
@@ -1122,6 +1126,9 @@
             dupLeft: 'Ці файли не належать плагіну: вони лишаються на місці разом зі своєю текою:',
             dupSameFile: 'вже є, копію буде прибрано',
             dupDeleted: 'Разом зі злиттям буде видалено (метадані тек, які стануть порожніми, і самі теки):',
+            dupWarn_no_lasting_id: 'В одній із цих тек немає TVDB чи IMDb id. Jellyfin пам\'ятає позначки «переглянуто» серій саме за ними, тож сам він їх для перенесених серій втратить. Плагін поверне їх сам, щойно Jellyfin прочитає перенесені файли (протягом доби).',
+            dupWarn_ids_differ: 'У цих тек різні TVDB чи IMDb id, тож позначки «переглянуто» перенесених серій у Jellyfin не збігатимуться із серіалом, куди вони переїдуть. Плагін поверне їх сам, щойно Jellyfin прочитає перенесені файли (протягом доби).',
+            dupWarn_jellyfin_10_11: 'Jellyfin 10.11 не повертає перенесеним файлам позначки «переглянуто». Плагін зробить це сам, щойно Jellyfin прочитає перенесені файли (протягом доби).',
             dupApplyBtn: 'Об\'єднати',
             dupConfirm: 'Перенести {m} файл(ів) серій у «{t}»? Jellyfin покаже об\'єднаний серіал після оновлення.',
             dupDone: 'Об\'єднано: перенесено {m} файл(ів) серій.',
@@ -3620,6 +3627,7 @@
             var targetName = request.TargetDir.split(/[\\/]/).pop();
             var vars = { m: (plan.Moves || []).length, v: (plan.Moves || []).filter(function (x) { return x.SecondVersion; }).length, r: (plan.Removed || []).length, t: targetName };
             var html = '<div class="fieldDescription">' + escapeHtml(fmtT(t.dupPlanSummary, vars)) + '</div>';
+            (plan.Warnings || []).forEach(function (w) { html += '<div class="fieldDescription t2j-warn">' + escapeHtml(t['dupWarn_' + w] || w) + '</div>'; });
             html += '<div class="t2j-orphan-list">' + (plan.Moves || []).map(function (x) { return '<div>' + escapeHtml(x.From) + ' → ' + escapeHtml(x.To) + (x.SameFile ? ' (' + escapeHtml(t.dupSameFile) + ')' : x.SecondVersion ? ' (2)' : '') + '</div>'; }).join('') + '</div>';
             var gone = (plan.Removed || []).concat(plan.Deleted || [], (plan.DeletedFolders || []).map(function (x) { return x + '/'; }));
             if (gone.length) {

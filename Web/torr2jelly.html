@@ -265,6 +265,7 @@
                 <div class="inputContainer">
                     <input is="emby-input" type="number" id="cfgCacheSizeInput" label="Cache Size (MB)" placeholder="102400" min="0" step="1">
                     <div class="fieldDescription"><span id="cfgCacheSizeHuman">100 GB</span></div>
+                    <div class="fieldDescription" id="lblCfgCacheSizeSub">TorrServer applies this limit to every torrent separately, not to all of them together.</div>
                     <div class="t2j-presets" id="cfgCachePresets"></div>
                 </div>
 
@@ -288,6 +289,17 @@
                     <div class="fieldDescription" id="lblCfgDisconnectTimeoutSub">How long TorrServer keeps seeding the torrent after streaming stops (86400s = 24 hours). Disk cache remains permanently.</div>
                     <div class="t2j-presets" id="cfgTimeoutPresets"></div>
                 </div>
+
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgDisableDhtCheck"><span id="lblCfgDisableDht">Disable DHT</span></label>
+                <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="cfgDisablePexCheck"><span id="lblCfgDisablePex">Disable PEX</span></label>
+                <div class="fieldDescription checkboxFieldDescription" id="lblCfgDhtPexSub">Private trackers forbid DHT and peer exchange. TorrServer can only switch them off for all torrents.</div>
+
+                <div class="inputContainer">
+                    <input is="emby-input" type="number" id="cfgUploadRateLimitInput" label="Upload limit (KiB/s)" placeholder="5120" min="0" step="1">
+                    <div class="fieldDescription" id="lblCfgUploadRateLimitSub">TorrServer seeds only when this is above 0. 5120 KiB/s = 5 MiB/s.</div>
+                </div>
+
+                <div class="fieldDescription" id="lblCfgSettingsSetWarn">Changing these values makes TorrServer restart all its torrents (running playback stops). The plugin only applies them when they differ from TorrServer's current values.</div>
 
                 <div class="t2j-testRow">
                     <button type="button" is="emby-button" class="raised" id="restartDaemonBtn"><span id="btnRestartTorrServerText">Test TorrServer</span></button>
@@ -560,6 +572,13 @@
             lblCfgUseDiskCache: 'Enable Disk Cache (Buffer to SSD/HDD)',
             lblCfgUseDiskCacheSub: 'Recommended when server RAM is limited. Buffers streams directly to disk.',
             lblCfgManageTorrServer: 'Push cache settings to TorrServer',
+            lblCfgCacheSizeSub: 'TorrServer applies this limit to every torrent separately, not to all of them together.',
+            lblCfgDisableDht: 'Disable DHT',
+            lblCfgDisablePex: 'Disable PEX (peer exchange)',
+            lblCfgDhtPexSub: 'Private trackers forbid DHT and peer exchange. TorrServer can only switch them off for all torrents.',
+            lblCfgUploadRateLimit: 'Upload limit (KiB/s):',
+            lblCfgUploadRateLimitSub: 'TorrServer seeds only when this is above 0. 5120 KiB/s = 5 MiB/s.',
+            lblCfgSettingsSetWarn: 'Changing these values makes TorrServer restart all its torrents (running playback stops). The plugin only applies them when they differ from TorrServer\'s current values.',
             lblCfgManageTorrServerSub: 'When enabled, Torr2Jelly applies the cache, preload, read-ahead and timeout values below to TorrServer (on save and periodically). Leave off if you manage TorrServer yourself.',
             settingsLoadFailed: 'Could not load the settings from the server. Saving is disabled so your configuration is not overwritten with defaults.',
             lblCfgDiskCachePath: 'Disk Cache Directory Path:',
@@ -776,6 +795,13 @@
             lblCfgUseDiskCache: 'Кешувати на диск (SSD/HDD замість RAM)',
             lblCfgUseDiskCacheSub: 'Рекомендовано при малій кількості оперативної пам\'яті. Зберігає кеш на швидкий диск.',
             lblCfgManageTorrServer: 'Передавати налаштування кешу в TorrServer',
+            lblCfgCacheSizeSub: 'TorrServer застосовує цей ліміт до кожного торента окремо, а не до всіх разом.',
+            lblCfgDisableDht: 'Вимкнути DHT',
+            lblCfgDisablePex: 'Вимкнути PEX (обмін пірами)',
+            lblCfgDhtPexSub: 'Приватні трекери забороняють DHT і обмін пірами. TorrServer вимикає їх лише для всіх торентів разом.',
+            lblCfgUploadRateLimit: 'Ліміт віддачі (КіБ/с):',
+            lblCfgUploadRateLimitSub: 'TorrServer роздає, лише коли значення більше 0. 5120 КіБ/с = 5 МіБ/с.',
+            lblCfgSettingsSetWarn: 'Зміна цих значень змушує TorrServer перезапустити всі торенти (поточні перегляди обірвуться). Плагін застосовує їх лише тоді, коли вони відрізняються від поточних у TorrServer.',
             lblCfgManageTorrServerSub: 'Якщо увімкнено, Torr2Jelly застосовує значення кешу, попереднього завантаження, читання наперед і таймаутів нижче до TorrServer (при збереженні та періодично). Залиште вимкненим, якщо керуєте TorrServer самостійно.',
             settingsLoadFailed: 'Не вдалося завантажити налаштування з сервера. Збереження вимкнено, щоб не перезаписати вашу конфігурацію значеннями за замовчуванням.',
             lblCfgDiskCachePath: 'Шлях до папки кешу на диску:',
@@ -1159,6 +1185,12 @@
             descStreamUrl: t.descStreamUrl,
             lblCfgManageTorrServer: t.lblCfgManageTorrServer,
             lblCfgManageTorrServerSub: t.lblCfgManageTorrServerSub,
+            lblCfgCacheSizeSub: t.lblCfgCacheSizeSub,
+            lblCfgDisableDht: t.lblCfgDisableDht,
+            lblCfgDisablePex: t.lblCfgDisablePex,
+            lblCfgDhtPexSub: t.lblCfgDhtPexSub,
+            lblCfgUploadRateLimitSub: t.lblCfgUploadRateLimitSub,
+            lblCfgSettingsSetWarn: t.lblCfgSettingsSetWarn,
             lblCfgUseDiskCache: t.lblCfgUseDiskCache,
             lblCfgUseDiskCacheSub: t.lblCfgUseDiskCacheSub,
             lblCfgDiskCachePathSub: t.lblCfgDiskCachePathSub,
@@ -1231,6 +1263,7 @@
             cfgPreloadCacheInput: t.lblCfgPreloadCache,
             cfgReaderReadAHeadInput: t.lblCfgReaderReadAHead,
             cfgDisconnectTimeoutInput: t.lblCfgDisconnectTimeout,
+            cfgUploadRateLimitInput: t.lblCfgUploadRateLimit,
             cfgProwlarrUrlInput: t.lblCfgProwlarrUrl,
             cfgProwlarrKeyInput: t.lblCfgProwlarrKey,
             cfgTorznabUrlInput: t.lblCfgTorznabUrl,
@@ -2627,6 +2660,12 @@
                 cfgDisconnectTimeoutInput.value = cfg.TorrentDisconnectTimeout !== undefined ? cfg.TorrentDisconnectTimeout : 86400;
                 window.t2jUpdateTimeoutHuman(cfgDisconnectTimeoutInput.value);
             }
+            var cfgDisableDhtCheck = page.querySelector('#cfgDisableDhtCheck');
+            if (cfgDisableDhtCheck) cfgDisableDhtCheck.checked = cfg.DisableDht !== false;
+            var cfgDisablePexCheck = page.querySelector('#cfgDisablePexCheck');
+            if (cfgDisablePexCheck) cfgDisablePexCheck.checked = cfg.DisablePex !== false;
+            var cfgUploadRateLimitInput = page.querySelector('#cfgUploadRateLimitInput');
+            if (cfgUploadRateLimitInput) cfgUploadRateLimitInput.value = cfg.UploadRateLimitKbps !== undefined ? cfg.UploadRateLimitKbps : 5120;
             if (cfgStreamUrlInput) cfgStreamUrlInput.value = cfg.TorrServerStreamUrl || '';
             if (cfgEnableProwlarrCheck) cfgEnableProwlarrCheck.checked = cfg.EnableProwlarr !== false;
             if (cfgProwlarrUrlInput) cfgProwlarrUrlInput.value = cfg.ProwlarrUrl || '';
@@ -2796,6 +2835,9 @@
         putInt('ReaderReadAHeadPercent', page.querySelector('#cfgReaderReadAHeadInput'));
         putInt('TorrentDisconnectTimeout', page.querySelector('#cfgDisconnectTimeoutInput'));
         putBool('ManageTorrServerSettings', page.querySelector('#cfgManageTorrServerCheck'));
+        putBool('DisableDht', page.querySelector('#cfgDisableDhtCheck'));
+        putBool('DisablePex', page.querySelector('#cfgDisablePexCheck'));
+        putInt('UploadRateLimitKbps', page.querySelector('#cfgUploadRateLimitInput'));
         putStr('TorrServerStreamUrl', cfgStreamUrlInput);
         putBool('EnableProwlarr', page.querySelector('#cfgEnableProwlarrCheck'));
         putStr('ProwlarrUrl', cfgProwlarrUrlInput);

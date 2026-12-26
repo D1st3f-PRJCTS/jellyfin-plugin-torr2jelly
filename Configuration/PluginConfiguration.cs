@@ -48,7 +48,18 @@ public class PluginConfiguration : BasePluginConfiguration
     public int ReaderReadAHeadPercent { get; set; } = 95; // 95% sliding read-ahead buffer (recommended)
     public int TorrentDisconnectTimeout { get; set; } = 86400; // 86400 seconds = 24 hours seeding duration after playback
     public bool UseDiskCache { get; set; } = true;
+
+    // Empty = TorrServer keeps its own TorrentsSavePath (an empty path is never pushed).
     public string DiskCachePath { get; set; } = string.Empty;
+
+    // Peer-exchange settings pushed with the cache settings. Every release the plugin adds comes from a private
+    // tracker, which forbids DHT and PEX (BEP 27); TorrServer can only switch them off globally.
+    public bool DisableDht { get; set; } = true;
+    public bool DisablePex { get; set; } = true;
+
+    // TorrServer's UploadRateLimit, in KiB/s (TorrServer multiplies it by 1024). 0 = TorrServer default: no seeding,
+    // only tit-for-tat while downloading. 5120 KiB/s = 5 MiB/s.
+    public int UploadRateLimitKbps { get; set; } = 5120;
 
     // Optional file holding the peer port forwarded by a VPN (e.g. Proton). Several candidate files may be given,
     // separated by ';': the first one that exists and holds a valid port is used. When set and managing TorrServer

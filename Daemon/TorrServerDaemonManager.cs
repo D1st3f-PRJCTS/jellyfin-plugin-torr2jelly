@@ -150,11 +150,8 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
         }
     }
 
-    private async Task PushSettingsAsync(PluginConfiguration config, CancellationToken cancellationToken)
+    private async Task<JsonObject?> ReadServerSettingsAsync(string effectiveUrl, CancellationToken cancellationToken)
     {
-        var effectiveUrl = GetEffectiveUrl();
-
-        // 1. Fetch current settings from TorrServer
         using var getResponse = await _httpClient.PostAsJsonAsync(
             $"{effectiveUrl}/settings",
             new { action = "get" },
@@ -162,74 +159,58 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
 
         if (!getResponse.IsSuccessStatusCode)
         {
-            return;
+            return null;
         }
 
         var jsonContent = await getResponse.Content.ReadAsStringAsync(cancellationToken);
         if (string.IsNullOrWhiteSpace(jsonContent))
         {
-            return;
+            return null;
         }
 
-        var rootObj = JsonNode.Parse(jsonContent)?.AsObject();
+        return JsonNode.Parse(jsonContent) as JsonObject;
+    }
+
+    // TorrServer's "/settings set" drops every torrent and restarts its client, which cuts off every running
+    // playback. So it is only sent when a managed value really differs, and a desired state TorrServer did not take
+    // (an older version without the field, a value it normalises) is not re-sent every cycle: it waits until the
+    // plugin's desired values change.
+    private string? _stuckFingerprint;
+
+    private async Task PushSettingsAsync(PluginConfiguration config, CancellationToken cancellationToken)
+    {
+        var effectiveUrl = GetEffectiveUrl();
+
+        var rootObj = await ReadServerSettingsAsync(effectiveUrl, cancellationToken);
         if (rootObj == null)
         {
             return;
         }
 
-        var desiredCacheBytes = (long)config.CacheSizeMb * 1024 * 1024;
-        var currentUseDisk = rootObj["UseDisk"]?.GetValue<bool>() ?? false;
-        var currentCacheSize = rootObj["CacheSize"]?.GetValue<long>() ?? 0;
-        var currentPreload = rootObj["PreloadCache"]?.GetValue<int>() ?? 0;
-        var currentReader = rootObj["ReaderReadAHead"]?.GetValue<int>() ?? 0;
-        var currentPath = rootObj["TorrentsSavePath"]?.GetValue<string>() ?? string.Empty;
-        var currentPort = rootObj["PeersListenPort"]?.GetValue<int>() ?? 0;
-        var currentDisconnect = rootObj["TorrentDisconnectTimeout"]?.GetValue<int>() ?? 0;
-        var currentRemoveOnDrop = rootObj["RemoveCacheOnDrop"]?.GetValue<bool>() ?? true;
-
         // Optional VPN port-forwarding file (only when the user configured one).
         var targetPort = await ReadForwardedPortAsync(config.ForwardedPortFilePath, cancellationToken);
 
-        var needsUpdate = false;
-
-        if (currentUseDisk != config.UseDiskCache ||
-            currentCacheSize != desiredCacheBytes ||
-            currentPreload != config.PreloadCachePercent ||
-            currentReader != config.ReaderReadAHeadPercent ||
-            currentPath != (config.DiskCachePath ?? string.Empty) ||
-            currentDisconnect != config.TorrentDisconnectTimeout ||
-            currentRemoveOnDrop != false)
+        var desired = TorrServerSettingsPlan.Desired(config, targetPort);
+        var mismatched = TorrServerSettingsPlan.Mismatched(rootObj, desired);
+        if (mismatched.Count == 0)
         {
-            needsUpdate = true;
-            _logger.LogInformation(
-                "TorrServer cache/seeding mismatch detected (Current: Disk={CurDisk}, Size={CurMb}MB, Preload={CurPreload}%, Reader={CurReader}%, Timeout={CurTimeout}s, RemoveOnDrop={CurDrop}; Desired: Disk={DesDisk}, Size={DesMb}MB, Preload={DesPreload}%, Reader={DesReader}%, Timeout={DesTimeout}s, RemoveOnDrop=false). Syncing...",
-                currentUseDisk, currentCacheSize / (1024 * 1024), currentPreload, currentReader, currentDisconnect, currentRemoveOnDrop,
-                config.UseDiskCache, config.CacheSizeMb, config.PreloadCachePercent, config.ReaderReadAHeadPercent, config.TorrentDisconnectTimeout);
+            _stuckFingerprint = null;
+            return;
         }
 
-        if (targetPort.HasValue && currentPort != targetPort.Value)
-        {
-            needsUpdate = true;
-            _logger.LogInformation("TorrServer peer port mismatch detected (Current: {CurPort}, Target: {TgtPort}). Syncing...",
-                currentPort, targetPort.Value);
-        }
-
-        if (!needsUpdate)
+        var fingerprint = TorrServerSettingsPlan.Fingerprint(desired);
+        if (string.Equals(fingerprint, _stuckFingerprint, StringComparison.Ordinal))
         {
             return;
         }
 
-        rootObj["UseDisk"] = config.UseDiskCache;
-        rootObj["CacheSize"] = desiredCacheBytes;
-        rootObj["PreloadCache"] = config.PreloadCachePercent;
-        rootObj["ReaderReadAHead"] = config.ReaderReadAHeadPercent;
-        rootObj["TorrentsSavePath"] = config.DiskCachePath ?? string.Empty;
-        rootObj["TorrentDisconnectTimeout"] = config.TorrentDisconnectTimeout;
-        rootObj["RemoveCacheOnDrop"] = false;
+        _logger.LogInformation(
+            "TorrServer settings differ from the managed values ({Fields}); applying them (TorrServer restarts its torrents)",
+            TorrServerSettingsPlan.Describe(rootObj, desired, mismatched));
 
-        if (targetPort.HasValue)
+        foreach (var (key, value) in desired)
         {
-            rootObj["PeersListenPort"] = targetPort.Value;
+            rootObj[key] = TorrServerSettingsPlan.ToNode(value);
         }
 
         var payload = new
@@ -243,17 +224,31 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
             payload,
             cancellationToken);
 
-        if (setResponse.IsSuccessStatusCode)
+        if (!setResponse.IsSuccessStatusCode)
         {
-            _logger.LogInformation(
-                "TorrServer settings synced successfully: {Mb} MB (Disk: {UseDisk}, Path: '{Path}', Port: {Port}, Preload: {Preload}%, Reader: {Reader}%, SeedingTimeout: {Timeout}s, RemoveCacheOnDrop: false)",
-                config.CacheSizeMb, config.UseDiskCache, config.DiskCachePath, rootObj["PeersListenPort"]?.GetValue<int>(),
-                config.PreloadCachePercent, config.ReaderReadAHeadPercent, config.TorrentDisconnectTimeout);
+            // Do not hammer a TorrServer that refuses the payload: retry only after the desired values change.
+            _stuckFingerprint = fingerprint;
+            _logger.LogWarning("Failed to apply TorrServer settings, status code: {Code}; not retrying until the plugin's TorrServer settings change", setResponse.StatusCode);
+            return;
         }
-        else
+
+        var after = await ReadServerSettingsAsync(effectiveUrl, cancellationToken);
+        var still = after == null ? new System.Collections.Generic.List<string>() : TorrServerSettingsPlan.Mismatched(after, desired);
+        if (still.Count > 0)
         {
-            _logger.LogWarning("Failed to apply TorrServer settings, status code: {Code}", setResponse.StatusCode);
+            _stuckFingerprint = fingerprint;
+            _logger.LogWarning(
+                "TorrServer did not keep {Fields} after the settings were applied; not re-applying until the plugin's TorrServer settings change",
+                string.Join(", ", still));
+            return;
         }
+
+        _stuckFingerprint = null;
+        _logger.LogInformation(
+            "TorrServer settings applied: {Mb} MB per torrent (Disk: {UseDisk}, Path: '{Path}', Port: {Port}, Preload: {Preload}%, Reader: {Reader}%, DisconnectTimeout: {Timeout}s, DisableDHT: {Dht}, DisablePEX: {Pex}, UploadRateLimit: {Upload} KiB/s, RemoveCacheOnDrop: false)",
+            config.CacheSizeMb, config.UseDiskCache, rootObj["TorrentsSavePath"]?.ToString(), rootObj["PeersListenPort"]?.ToString(),
+            config.PreloadCachePercent, config.ReaderReadAHeadPercent, config.TorrentDisconnectTimeout,
+            config.DisableDht, config.DisablePex, config.UploadRateLimitKbps);
     }
 
     // The setting may name several candidate files, separated by ';': the first one that exists and holds a valid

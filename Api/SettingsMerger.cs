@@ -123,6 +123,7 @@ internal static class SettingsMerger
             (nameof(PluginConfiguration.PreloadCachePercent), config.PreloadCachePercent, 100),
             (nameof(PluginConfiguration.ReaderReadAHeadPercent), config.ReaderReadAHeadPercent, 100),
             (nameof(PluginConfiguration.TorrentDisconnectTimeout), config.TorrentDisconnectTimeout, int.MaxValue),
+            (nameof(PluginConfiguration.UploadRateLimitKbps), config.UploadRateLimitKbps, int.MaxValue),
             (nameof(PluginConfiguration.AutoSyncIntervalMinutes), config.AutoSyncIntervalMinutes, int.MaxValue)
         };
 

@@ -140,7 +140,7 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
             foreach (var release in candidates)
             {
                 ct.ThrowIfCancellationRequested();
-                // A .torrent downloaded before (same link, same size) is judged on what it showed then: a download is a grab.
+                // A .torrent downloaded before (the same release, the same size) is judged on what it showed then: a download is a grab.
                 if (grabs?.Recall(release) is { } known)
                 {
                     serverList ??= await torr.ListTorrentsAsync(ct);

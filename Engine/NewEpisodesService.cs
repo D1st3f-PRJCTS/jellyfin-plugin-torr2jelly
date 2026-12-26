@@ -587,6 +587,7 @@ public sealed class NewEpisodesService
                 {
                     // The tracker or indexer did not answer properly: try again soon, not in hours.
                     outcome.Transient = true;
+                    recorder.Reject(release, "metadata_unavailable");
                     continue;
                 }
             }

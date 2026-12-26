@@ -1101,7 +1101,14 @@ public sealed class UkrUpgradeService
         byte[]? bytes;
         try
         {
-            bytes = await DownloadAsync(release.DownloadUrl, ct);
+            (bytes, var failed) = await DownloadAsync(release.DownloadUrl, ct);
+            if (failed)
+            {
+                // The tracker or indexer did not answer properly (not "a magnet only"): try again soon.
+                outcome.Transient = true;
+                recorder.Reject(release, "metadata_unavailable");
+                return (null, null);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -1165,15 +1172,15 @@ public sealed class UkrUpgradeService
 
     // The resolver downloads the link once and keeps the .torrent file: a second request would count as a second
     // download on a private tracker. A magnet (or a link that gave no file) has no file list to check before adding.
-    private async Task<byte[]?> DownloadAsync(string link, CancellationToken ct)
+    private async Task<(byte[]? Bytes, bool Failed)> DownloadAsync(string link, CancellationToken ct)
     {
         if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))
         {
-            return null;
+            return (null, false);
         }
 
         var resolved = await _links.ResolveAsync(link, ct);
-        return resolved.Success ? resolved.TorrentFile : null;
+        return resolved.Success ? (resolved.TorrentFile, resolved.FetchFailed) : (null, false);
     }
 
     private static string? StrmHash(string path)

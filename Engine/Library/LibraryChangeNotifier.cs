@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.IO;
@@ -44,8 +45,21 @@ internal sealed class LibraryChangeNotifier
     private readonly ILogger _logger;
     private readonly IProviderManager? _providers;
     private readonly IFileSystem? _fileSystem;
+    private readonly object _pendingGate = new();
+    private readonly List<RefreshTarget> _pending = new();
+    private Timer? _timer;
+    private DateTime _firstPendingUtc;
     private bool _directCallMissing;
     private bool _queueMissing;
+
+    /// <summary>
+    /// How long a targeted refresh waits for more changes (restarted by each one, but never more than
+    /// <see cref="MaxDelay"/> after the first). Changes the plugin makes in quick succession, such as a merge of several
+    /// folders, then reach Jellyfin as one refresh instead of refreshes racing the next transaction's file moves.
+    /// </summary>
+    internal TimeSpan Delay { get; set; } = TimeSpan.FromSeconds(2);
+
+    internal TimeSpan MaxDelay { get; set; } = TimeSpan.FromSeconds(10);
 
     public LibraryChangeNotifier(ILibraryMonitor monitor, ILibraryManager libraryManager, ILogger logger, IProviderManager? providers = null, IFileSystem? fileSystem = null)
     {
@@ -78,8 +92,44 @@ internal sealed class LibraryChangeNotifier
         var dirs = createdDirectories.Concat(removedDirectories).ToList();
 
         var (targets, unresolved) = Plan(files, dirs, roots, FindFolderItem, StrmFilesIn);
-        var fallback = new List<string>(unresolved);
-        foreach (var target in targets)
+        if (unresolved.Count > 0)
+        {
+            Notify(unresolved, roots);
+        }
+
+        if (targets.Count == 0)
+        {
+            return;
+        }
+
+        lock (_pendingGate)
+        {
+            var now = DateTime.UtcNow;
+            if (_pending.Count == 0)
+            {
+                _firstPendingUtc = now;
+            }
+
+            _pending.AddRange(targets);
+            var due = _firstPendingUtc + MaxDelay - now;
+            var wait = due < Delay ? (due > TimeSpan.Zero ? due : TimeSpan.Zero) : Delay;
+            _timer ??= new Timer(_ => Flush());
+            _timer.Change(wait, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    /// <summary>Queues the pending targeted refreshes now (collapsed); targets that cannot be queued go to the folder-level report.</summary>
+    internal void Flush()
+    {
+        List<RefreshTarget> batch;
+        lock (_pendingGate)
+        {
+            batch = Collapse(_pending);
+            _pending.Clear();
+        }
+
+        var fallback = new List<string>();
+        foreach (var target in batch)
         {
             if (!Queue(target))
             {
@@ -89,7 +139,7 @@ internal sealed class LibraryChangeNotifier
 
         if (fallback.Count > 0)
         {
-            Notify(fallback, roots);
+            Notify(fallback);
         }
     }
 
@@ -236,11 +286,41 @@ internal sealed class LibraryChangeNotifier
             }
         }
 
-        var targets = byItem
-            .Select(kv => new RefreshTarget(kv.Key, kv.Value.Anchor, kv.Value.Paths.OrderBy(p => p, StringComparer.Ordinal).ToList()))
+        var targets = Collapse(byItem.Select(kv => new RefreshTarget(kv.Key, kv.Value.Anchor, kv.Value.Paths.ToList())));
+        return (targets, unresolved);
+    }
+
+    /// <summary>
+    /// Folds every target that lies below another one into it (with the folders between them), so that one refresh of
+    /// the upper folder validates the lower one too: Jellyfin removes what vanished before creating what is new. Two
+    /// refreshes would run in no fixed order (Jellyfin's refresh queue does not keep the order of equal priorities), and a
+    /// moved episode created before its old item is removed does not get the old item's watched state back (seen with
+    /// Jellyfin 12.4). Targets for the same item are united.
+    /// </summary>
+    internal static List<RefreshTarget> Collapse(IEnumerable<RefreshTarget> targets)
+    {
+        var merged = new List<(Guid Id, string Anchor, HashSet<string> Paths)>();
+        foreach (var entry in targets.OrderBy(t => t.AnchorPath.Length).ThenBy(t => t.AnchorPath, StringComparer.Ordinal))
+        {
+            var upper = merged.FindIndex(m => m.Id == entry.ItemId || RootPolicy.IsInsideOrEqual(m.Anchor, entry.AnchorPath));
+            if (upper < 0)
+            {
+                merged.Add((entry.ItemId, entry.AnchorPath, new HashSet<string>(entry.Paths, RootPolicy.PathComparer)));
+                continue;
+            }
+
+            var target = merged[upper];
+            target.Paths.UnionWith(entry.Paths);
+            for (var between = entry.AnchorPath; !string.IsNullOrEmpty(between) && !RootPolicy.PathEquals(between, target.Anchor); between = Path.GetDirectoryName(between))
+            {
+                target.Paths.Add(between);
+            }
+        }
+
+        return merged
+            .Select(m => new RefreshTarget(m.Id, m.Anchor, m.Paths.OrderBy(p => p, StringComparer.Ordinal).ToList()))
             .OrderBy(t => t.AnchorPath, StringComparer.Ordinal)
             .ToList();
-        return (targets, unresolved);
     }
 
     /// <summary>

@@ -269,10 +269,12 @@ public sealed class PlaceholderMoviesService
             await _engine.UpdateNfoAsync(nfo, current => filled ? PlaceholderStatusNfo.Clear(current) : PlaceholderStatusNfo.Apply(current, status!, overview), ct);
 
             // The .nfo does not reach the item in every Jellyfin release (see ItemRefresher): the item is set as well. A
-            // filled placeholder is a new item, so only a still waiting one is set.
-            if (!filled && _refresher != null)
+            // filled placeholder keeps its file name and so its item: the line and the tag come off it again (nothing
+            // changes on an item that carries neither).
+            if (_refresher != null)
             {
-                foreach (var strm in Directory.EnumerateFiles(placeholder.Folder, "*.strm").Where(p => StrmEngine.IsPlaceholderStrmText(File.ReadAllText(p))))
+                foreach (var strm in Directory.EnumerateFiles(placeholder.Folder, "*.strm")
+                    .Where(p => filled || StrmEngine.IsPlaceholderStrmText(File.ReadAllText(p))))
                 {
                     await _refresher.ApplyStatusAsync(strm, isFolder: false, status, overview, ct);
                 }

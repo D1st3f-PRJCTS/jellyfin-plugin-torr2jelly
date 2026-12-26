@@ -61,6 +61,18 @@ internal static class TorrServerSettingsPlan
         return desired;
     }
 
+    /// <summary>
+    /// The desired fields TorrServer knows: a field missing from its <c>/settings get</c> answer (an older version
+    /// without DisableDHT, DisablePEX or UploadRateLimit) is not supported there and is not managed;
+    /// <paramref name="unsupported"/> names those fields.
+    /// </summary>
+    public static List<KeyValuePair<string, object>> SupportedBy(JsonObject current, IReadOnlyList<KeyValuePair<string, object>> desired,
+        out List<string> unsupported)
+    {
+        unsupported = desired.Where(p => !current.ContainsKey(p.Key)).Select(p => p.Key).ToList();
+        return desired.Where(p => current.ContainsKey(p.Key)).ToList();
+    }
+
     /// <summary>The managed fields whose current TorrServer value differs from the desired one (a missing field differs).</summary>
     public static List<string> Mismatched(JsonObject current, IReadOnlyList<KeyValuePair<string, object>> desired)
     {

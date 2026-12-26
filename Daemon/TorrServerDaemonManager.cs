@@ -187,6 +187,9 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
     private DateTime _stuckUntilUtc;          // DateTime.MaxValue: the set reached TorrServer
     private bool _notKeptLogged;
 
+    // Fields the connected TorrServer has no setting for; each is logged once.
+    private readonly HashSet<string> _unsupportedLogged = new(StringComparer.Ordinal);
+
     /// <summary>How long a desired state whose set did not reach TorrServer waits before the next attempt.</summary>
     internal static readonly TimeSpan StuckRetryAfter = TimeSpan.FromHours(1);
 
@@ -277,7 +280,14 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
             return;
         }
 
-        var desired = TorrServerSettingsPlan.Desired(config, targetPort, rootObj);
+        var desired = TorrServerSettingsPlan.SupportedBy(rootObj, TorrServerSettingsPlan.Desired(config, targetPort, rootObj), out var unsupported);
+        foreach (var field in unsupported)
+        {
+            if (_unsupportedLogged.Add(field))
+            {
+                _logger.LogInformation("This TorrServer has no {Field} setting (an older version?); the plugin does not manage it", field);
+            }
+        }
         var mismatched = TorrServerSettingsPlan.Mismatched(rootObj, desired);
         if (mismatched.Count == 0)
         {

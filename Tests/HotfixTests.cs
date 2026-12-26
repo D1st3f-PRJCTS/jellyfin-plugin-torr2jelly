@@ -380,7 +380,11 @@ public static partial class HotfixTests
         check(mm.Count == 2 && mm.Contains("CacheSize") && mm.Contains("DisableDHT"), "F11: only the differing fields are reported");
         // a missing field differs
         var missing = Obj(json); missing.Remove("UploadRateLimit");
-        check(TorrServerSettingsPlan.Mismatched(missing, d).SequenceEqual(new[] { "UploadRateLimit" }), "F11: a field missing in the TorrServer answer is a mismatch");
+        check(TorrServerSettingsPlan.Mismatched(missing, d).SequenceEqual(new[] { "UploadRateLimit" }), "F11: Mismatched reports a field missing in the answer (the manager leaves such fields out first)");
+        var oldServer = Obj(json); oldServer.Remove("DisableDHT"); oldServer.Remove("UploadRateLimit");
+        var supported = TorrServerSettingsPlan.SupportedBy(oldServer, d, out var unsupportedFields);
+        check(unsupportedFields.SequenceEqual(new[] { "DisableDHT", "UploadRateLimit" }) && supported.Count == d.Count - 2 && TorrServerSettingsPlan.Mismatched(oldServer, supported).Count == 0,
+            "unsupported: fields missing from TorrServer's answer are left out and are no mismatch");
         var wrongType = Obj(json); wrongType["UseDisk"] = "true";
         check(TorrServerSettingsPlan.Mismatched(wrongType, d).Contains("UseDisk"), "F11: a value of another JSON type is a mismatch");
         // port
@@ -498,7 +502,7 @@ public static partial class HotfixTests
             cfg.ForwardedPortFilePath = portFile2; cfg.UploadRateLimitKbps = 5120;
             File.WriteAllText(portFile2, "51413");
             File.SetLastWriteTimeUtc(portFile2, now2.AddSeconds(-5));
-            server2.Current = Obj(Full(cfg, 51413)); server2.Current["CacheSize"] = 5L;
+            server2.Current = Obj(Full(cfg, 51413)); server2.Current["CacheSize"] = 5L; server2.Current["TorrentsSavePath"] = "/server/own/path";
             await mgr2.EnsureCacheSettingsSyncedAsync();
             check(server2.Sets == 1, "port file: a fresh file whose port TorrServer already has does not hold back a needed set");
             File.WriteAllText(portFile2, "51414");
@@ -579,6 +583,20 @@ public static partial class HotfixTests
             await mgr2.EnsureCacheSettingsSyncedAsync();
             check(server2.Sets == 12 && TorrServerSettingsPlan.ValueEquals(server2.Current["UploadRateLimit"], 4200L), "not delivered: the hourly retry gets through once TorrServer accepts it");
             cfg.ForwardedPortFilePath = "";
+
+            // an older TorrServer without DisableDHT / UploadRateLimit: those are not managed and cause no set
+            var server3 = new SettingsServer();
+            var mgr3 = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, server3, paths) { Clock = () => now2 };
+            server3.Current = Obj(Full(cfg)); server3.Current.Remove("DisableDHT"); server3.Current.Remove("UploadRateLimit");
+            await mgr3.EnsureCacheSettingsSyncedAsync();
+            await mgr3.EnsureCacheSettingsSyncedAsync();
+            check(server3.Sets == 0, "unsupported: settings TorrServer does not have never trigger a set");
+            server3.Current["CacheSize"] = 5L;
+            await mgr3.EnsureCacheSettingsSyncedAsync();
+            check(server3.Sets == 1 && !server3.Current.ContainsKey("DisableDHT") && !server3.Current.ContainsKey("UploadRateLimit"),
+                "unsupported: a needed set leaves the unsupported fields out");
+            await mgr3.EnsureCacheSettingsSyncedAsync();
+            check(server3.Sets == 1, "unsupported: and nothing is sent afterwards");
 
             cfg.ManageTorrServerSettings = false; cfg.CacheSizeMb = 1;
             var before = server.Gets;

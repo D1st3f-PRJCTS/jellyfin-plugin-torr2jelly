@@ -519,6 +519,7 @@ await SeriesMergeTests.RunAsync(Check);
 await SeasonMapTests.RunAsync(Check);
 await EngineTests.RunAsync(Check);
 await EngineModeTests.RunAsync(Check);
+await EngineDisabledTests.RunAsync(Check);
 Console.WriteLine($"{passed} checks passed.");
 
 public class Proxy : DispatchProxy

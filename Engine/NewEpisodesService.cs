@@ -537,9 +537,9 @@ public sealed class NewEpisodesService
                     continue;
                 }
 
-                if (known.Rejection != null)
+                if (known.RejectionFor(null) is { } knownRejection)
                 {
-                    recorder.Reject(release, known.Rejection, "перевірено раніше");
+                    recorder.Reject(release, knownRejection, "перевірено раніше");
                     continue;
                 }
 

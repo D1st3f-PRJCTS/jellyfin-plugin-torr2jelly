@@ -215,7 +215,9 @@ public sealed class UkrUpgradeService
     {
         lock (_stateLock)
         {
+            var now = Clock();
             return LoadState().Items
+                .Where(i => i.State != "added" || now - (i.AddedUtc ?? now) < KeepAdded)
                 .Select(i => JsonSerializer.Deserialize<UkrWaitDto>(JsonSerializer.Serialize(i))!)
                 .OrderByDescending(i => i.State == "waiting")
                 .ThenByDescending(i => i.AddedUtc ?? DateTime.MinValue)
@@ -254,8 +256,9 @@ public sealed class UkrUpgradeService
                 var state = LoadState();
                 var byKey = found.GroupBy(t => t.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-                // Gone (got Ukrainian audio, deleted): forgotten; a recent success stays listed for a while.
-                state.Items.RemoveAll(i => !byKey.ContainsKey(i.Key) && !(i.State == "added" && now - (i.AddedUtc ?? now) < KeepAdded));
+                // Gone (got Ukrainian audio, deleted): forgotten. An item a version was added to is kept: should it lack
+                // Ukrainian audio again later (the version turned out to have none), it must not get yet another one.
+                state.Items.RemoveAll(i => !byKey.ContainsKey(i.Key) && (i.State is not ("added" or "attention") || !Directory.Exists(i.Key.Split('|')[0])));
                 foreach (var target in found)
                 {
                     var entry = state.Items.FirstOrDefault(i => i.Key == target.Key);
@@ -618,7 +621,7 @@ public sealed class UkrUpgradeService
     /// without downloading it again, or null when it is still worth a look. <paramref name="checkSize"/> judges the
     /// remembered size with the current profile.
     /// </summary>
-    private string? FromMemory(TorrentSearchResult release, UkrWaitDto entry, Func<string, bool> held, Func<TorrentGrabMemory.GrabRecord, QualityProfile.Verdict?> checkSize, out string? detail)
+    private string? FromMemory(TorrentSearchResult release, UkrWaitDto entry, string? subject, Func<string, bool> held, Func<TorrentGrabMemory.GrabRecord, QualityProfile.Verdict?> checkSize, out string? detail)
     {
         detail = null;
         if (_grabs?.Recall(release) is not { } known)
@@ -629,7 +632,7 @@ public sealed class UkrUpgradeService
         detail = "перевірено раніше";
         if (held(known.Hash)) return "already_held";
         if (entry.FailedHashes.Contains(known.Hash, StringComparer.OrdinalIgnoreCase)) return "ukr_not_delivered";
-        if (known.Rejection != null) return known.Rejection;
+        if (known.RejectionFor(subject) is { } rejection) return rejection;
         if (known.ExternalUkrainianFile != null)
         {
             detail = ExternalAudio.Detail(known.ExternalUkrainianFile);
@@ -660,6 +663,7 @@ public sealed class UkrUpgradeService
             Titles = new[] { lib.Name, lib.OriginalTitle }.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t!).ToList()
         };
         var profile = QualityProfile.Current;
+        var subject = TorrentGrabMemory.SubjectOf(lib.Imdb, lib.Tmdb);
         var held = await HeldAsync(ct);
         if (held == null)
         {
@@ -711,7 +715,7 @@ public sealed class UkrUpgradeService
         foreach (var release in ranked)
         {
             ct.ThrowIfCancellationRequested();
-            var remembered = FromMemory(release, entry, held, known => known.MainBytes is { } bytes ? profile.CheckSize(bytes, episode: false) : null, out var rememberedDetail);
+            var remembered = FromMemory(release, entry, subject, held, known => known.MainBytes is { } bytes ? profile.CheckSize(bytes, episode: false) : null, out var rememberedDetail);
             if (remembered != null)
             {
                 recorder.Reject(release, remembered, rememberedDetail);
@@ -733,7 +737,7 @@ public sealed class UkrUpgradeService
             }
 
             var fileError = MovieReleaseVerifier.CheckFiles(movie, metadata, out var main);
-            _grabs?.Remember(release, metadata, fileError, main?.Length);
+            _grabs?.Remember(release, metadata, fileError, main?.Length, subject: subject);
             if (held(metadata.Hash) || Failed(metadata.Hash))
             {
                 recorder.Reject(release, held(metadata.Hash) ? "already_held" : "ukr_not_delivered");
@@ -881,7 +885,7 @@ public sealed class UkrUpgradeService
         foreach (var release in ranked)
         {
             ct.ThrowIfCancellationRequested();
-            var remembered = FromMemory(release, entry, held, known =>
+            var remembered = FromMemory(release, entry, null, held, known =>
             {
                 if (!known.HasEpisodes) return null;
                 var knownGain = known.EpisodeSet().Where(wanted.Contains).ToList();

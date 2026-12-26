@@ -51,6 +51,16 @@ public sealed class TorrentGrabMemory
         /// <summary>One of <see cref="LastingRejections"/>, or null.</summary>
         public string? Rejection { get; set; }
 
+        /// <summary>
+        /// The title the files were checked against ("imdb:tt…" / "tmdb:…"), for a refusal that depends on it
+        /// (file_title_mismatch): it holds only for that title.
+        /// </summary>
+        public string? Subject { get; set; }
+
+        /// <summary>The remembered refusal, when it holds for <paramref name="subject"/>.</summary>
+        public string? RejectionFor(string? subject) =>
+            Rejection == "file_title_mismatch" && !string.Equals(Subject, subject, StringComparison.OrdinalIgnoreCase) ? null : Rejection;
+
         /// <summary>A separate audio file that names Ukrainian (see <see cref="ExternalAudio"/>), or null.</summary>
         public string? ExternalUkrainianFile { get; set; }
 
@@ -96,7 +106,7 @@ public sealed class TorrentGrabMemory
     /// Remembers what the downloaded <paramref name="metadata"/> of <paramref name="release"/> showed.
     /// <paramref name="rejection"/> is kept only when it is one of <see cref="LastingRejections"/>.
     /// </summary>
-    public void Remember(TorrentSearchResult release, TorrentMetadata metadata, string? rejection, long? mainBytes = null, bool episodes = false)
+    public void Remember(TorrentSearchResult release, TorrentMetadata metadata, string? rejection, long? mainBytes = null, bool episodes = false, string? subject = null)
     {
         var key = KeyOf(release);
         if (key == null || metadata == null)
@@ -112,6 +122,7 @@ public sealed class TorrentGrabMemory
                 Hash = TorrentHash.Normalize(metadata.Hash),
                 AtUtc = Clock(),
                 Rejection = rejection != null && LastingRejections.Contains(rejection) ? rejection : null,
+                Subject = subject,
                 ExternalUkrainianFile = ExternalAudio.UkrainianTrackFile(metadata),
                 MainBytes = mainBytes,
                 Episodes = episodes ? EpisodeSizes(metadata) : null
@@ -144,6 +155,12 @@ public sealed class TorrentGrabMemory
             _logger.LogDebug(ex, "Could not remember a downloaded .torrent");
         }
     }
+
+    /// <summary>The title a movie's files are checked against, for <see cref="GrabRecord.Subject"/>.</summary>
+    public static string? SubjectOf(string? imdbId, int? tmdbId) =>
+        !string.IsNullOrWhiteSpace(imdbId) ? "imdb:" + imdbId.Trim().ToLowerInvariant()
+        : tmdbId is > 0 ? "tmdb:" + tmdbId.Value.ToString(CultureInfo.InvariantCulture)
+        : null;
 
     /// <summary>The episodes in a torrent's video files, numbered the way a sync names them, with the size of one.</summary>
     internal static Dictionary<string, long> EpisodeSizes(TorrentMetadata metadata)

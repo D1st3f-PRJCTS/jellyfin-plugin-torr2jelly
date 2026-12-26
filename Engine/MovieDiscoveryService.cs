@@ -147,8 +147,8 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
                     if ((serverList?.Any(t => TorrentHash.Equal(t.Hash, known.Hash)) ?? false) ||
                         (engine.BuildStrmIndex().TryGetValue(known.Hash, out var used) && used.Any(File.Exists)))
                     { Reject(result, "torrent_already_present"); recorder.Reject(release, "torrent_already_present"); continue; }
-                    if (known.Rejection != null)
-                    { Reject(result, known.Rejection); recorder.Reject(release, known.Rejection, "перевірено раніше"); continue; }
+                    if (known.RejectionFor(TorrentGrabMemory.SubjectOf(movie.ImdbId, movie.TmdbId)) is { } knownRejection)
+                    { Reject(result, knownRejection); recorder.Reject(release, knownRejection, "перевірено раніше"); continue; }
                     if (known.ExternalUkrainianFile != null && profile.RequiresUkrainian)
                     { Reject(result, "ukr_external_only"); recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(known.ExternalUkrainianFile)); continue; }
                     if (known.MainBytes is { } knownBytes && profile.CheckSize(knownBytes, episode: false) is { } knownSize)
@@ -167,7 +167,7 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
                 if (!string.IsNullOrWhiteSpace(release.InfoHash) && !TorrentHash.Equal(metadata.Hash, release.InfoHash))
                 { grabs?.Remember(release, metadata, "hash_mismatch"); Reject(result, "hash_mismatch"); recorder.Reject(release, "hash_mismatch"); continue; }
                 var fileError = MovieReleaseVerifier.CheckFiles(movie, metadata, out var main);
-                grabs?.Remember(release, metadata, fileError, main?.Length);
+                grabs?.Remember(release, metadata, fileError, main?.Length, subject: TorrentGrabMemory.SubjectOf(movie.ImdbId, movie.TmdbId));
                 if (fileError != null) { Reject(result, fileError); recorder.Reject(release, fileError, FileDetail(metadata, fileError)); continue; }
                 // Ukrainian audio only as a separate file: a .strm plays the video alone.
                 if (profile.RequiresUkrainian && ExternalAudio.UkrainianTrackFile(metadata) is { } externalUkr)

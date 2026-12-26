@@ -42,9 +42,9 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
     private readonly ConcurrentDictionary<string, CarryEntry> _carry = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid, (CarryEntry Entry, DateTime SeenAt)> _carryQueue = new();
 
-    // Set when remembered paths were restored from disk: the first check looks them up once (Jellyfin may have created
-    // their items while the plugin was not running, and then no ItemAdded comes).
-    private volatile bool _carryLookup;
+    // Set when paths (files the plugin added, moved files' carried data) were restored from disk: the first check looks
+    // them up once, since Jellyfin may have created their items while the plugin was not running (no ItemAdded then).
+    private volatile bool _lookupRestored;
     private readonly object _saveLock = new();
     private Timer? _timer;
     private int _warned;
@@ -193,7 +193,9 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
 
     /// <summary>
     /// Restores the files that were still waiting when Jellyfin stopped. An item Jellyfin had already created is checked
-    /// again (60 s and 10 min from now): Jellyfin may re-attach the old watched state while it starts.
+    /// again (60 s and 10 min from now): Jellyfin may re-attach the old watched state while it starts. A file still known
+    /// only by its path is looked up once at the first check: Jellyfin may have created its item while the plugin was not
+    /// running, and then no ItemAdded comes.
     /// </summary>
     internal void Load()
     {
@@ -225,6 +227,7 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
                 else if (!string.IsNullOrWhiteSpace(entry.Path))
                 {
                     _fresh[Normalize(entry.Path)] = addedAt;
+                    _lookupRestored = true;
                     restored++;
                 }
             }
@@ -310,9 +313,33 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
         }
     }
 
+    // Once after a restart: the restored paths whose items Jellyfin created meanwhile are queued like a new item (see
+    // Enqueue, for files the plugin added and for moved files' carried data alike).
+    private void LookUpRestoredPaths()
+    {
+        if (!_lookupRestored)
+        {
+            return;
+        }
+
+        _lookupRestored = false;
+        foreach (var path in _fresh.Keys.Concat(_carry.Keys).Distinct(StringComparer.Ordinal).ToList())
+        {
+            try
+            {
+                Enqueue(_library.FindByPath(path, false));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not look up {Path} in the library", path);
+            }
+        }
+    }
+
     /// <summary>Checks the items whose time has come; returns how many marks were taken off.</summary>
     internal int Process()
     {
+        LookUpRestoredPaths();
         var cleared = 0;
         var changed = false;
         var now = Clock();
@@ -551,26 +578,6 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
     private void ProcessCarry(DateTime now)
     {
         var changed = false;
-        if (_carryLookup)
-        {
-            _carryLookup = false;
-            foreach (var (path, entry) in _carry.ToArray())
-            {
-                try
-                {
-                    if (_library.FindByPath(path, false) is BaseItem item && item is Episode or Movie && !item.IsVirtualItem && _carry.TryRemove(path, out _))
-                    {
-                        entry.ItemId = item.Id;
-                        _carryQueue[item.Id] = (entry, now);
-                        changed = true;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogDebug(ex, "Could not look up {Path} in the library", path);
-                }
-            }
-        }
         foreach (var (id, (entry, seenAt)) in _carryQueue.ToArray())
         {
             var due = Checks.Count(c => now - seenAt >= c);
@@ -684,7 +691,7 @@ public sealed class WatchedStateGuard : IHostedService, IDisposable
                 else if (!string.IsNullOrWhiteSpace(entry.Path))
                 {
                     _carry[Normalize(entry.Path)] = entry;
-                    _carryLookup = true;
+                    _lookupRestored = true;
                     restored++;
                 }
             }

@@ -94,6 +94,45 @@ public static class GuardAndMovieTests
             }
         }
 
+        // ---- a file the plugin added whose item Jellyfin created while the plugin was not running: found after the restart
+        using (var f = new SeriesFixture())
+        {
+            var now = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
+            var dave = new Jellyfin.Data.Entities.User("dave", "default", "default");
+            var data = new UserItemData { Key = "k", Played = true, PlayCount = 1, LastPlayedDate = now.AddDays(-30) };
+            var userData = DispatchProxy.Create<IUserDataManager, Proxy>();
+            ((Proxy)(object)userData).Handler = (m, a) => m.Name == "GetUserData" ? data : null;
+            var users = DispatchProxy.Create<IUserManager, Proxy>();
+            ((Proxy)(object)users).Handler = (m, _) => m.Name == "get_Users" ? new List<Jellyfin.Data.Entities.User> { dave } : null;
+            var episode = new Episode { Id = Guid.NewGuid(), Path = Path.Combine(f.SeriesDir, "Season 02", "Show - S02E07.strm") };
+            var created = false;
+            var library = DispatchProxy.Create<ILibraryManager, Proxy>();
+            ((Proxy)(object)library).Handler = (m, a) => m.Name switch
+            {
+                "FindByPath" when created && a![0] is string path && path == episode.Path => episode,
+                "GetItemById" when !m.IsGenericMethod && created => episode,
+                _ => null
+            };
+            var previous = BaseItem.UserDataManager;
+            BaseItem.UserDataManager = userData;
+            var state = Path.Combine(f.Root, "guard-restart", "watched-guard.json");
+            try
+            {
+                var before = new WatchedStateGuard(library, userData, users, NullLogger<WatchedStateGuard>.Instance) { StatePath = state, Clock = () => now };
+                before.MarkFresh(new[] { episode.Path }); // no item yet: remembered by its path
+                created = true;                          // Jellyfin creates it while the plugin is not running
+                var after = new WatchedStateGuard(library, userData, users, NullLogger<WatchedStateGuard>.Instance) { StatePath = state, Clock = () => now };
+                after.Load();
+                after.Process();
+                now = now.AddSeconds(61);
+                check(after.Process() == 1 && !data.Played, "an item Jellyfin created while the plugin was not running loses the carried-over mark after the restart");
+            }
+            finally
+            {
+                BaseItem.UserDataManager = previous;
+            }
+        }
+
         // ---- the new-episode service registers exactly the episodes it brought in, not the ones it replaced
         using (var f = new SeriesFixture())
         {

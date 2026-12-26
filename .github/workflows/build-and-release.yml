@@ -13,8 +13,106 @@ permissions:
   contents: write
 
 jobs:
+  # The embedded streaming engine (t2j-stream, Go) lives in engine/. It is built for every platform the plugin
+  # supports, attached to the release, and its SHA-256 sums are compiled into the plugin (engine-assets.json), so the
+  # plugin only ever runs the exact binaries of its own release. Without engine/ this job builds nothing and the
+  # plugin is built without bundled engine binaries (the engine then needs a manual binary path).
+  engine:
+    runs-on: ubuntu-latest
+    outputs:
+      present: ${{ steps.detect.outputs.present }}
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Detect engine sources
+        id: detect
+        run: |
+          if [[ -f engine/go.mod ]]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "No engine/go.mod: the plugin is built without engine binaries."
+          fi
+
+      - name: Setup Go
+        if: steps.detect.outputs.present == 'true'
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Engine version
+        id: version
+        if: steps.detect.outputs.present == 'true'
+        run: |
+          # engine/VERSION wins; otherwise the plugin's release version; untagged builds are marked as such.
+          if [[ -f engine/VERSION ]]; then
+            VERSION="$(tr -d ' \r\n' < engine/VERSION)"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="0.0.0-dev"
+          fi
+          if [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            VERSION="${VERSION}+${GITHUB_SHA::8}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Test engine
+        if: steps.detect.outputs.present == 'true'
+        working-directory: engine
+        run: go test ./...
+
+      - name: Build engine binaries
+        if: steps.detect.outputs.present == 'true'
+        working-directory: engine
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          MODULE="$(go list -m)"
+          COMMIT="${GITHUB_SHA::12}"
+          # The main package: cmd/t2j-stream if it exists, else the module root.
+          PKG="."
+          [[ -d cmd/t2j-stream ]] && PKG="./cmd/t2j-stream"
+          mkdir -p ../engine-dist
+          for target in linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}"; arch="${target#*/}"
+            name="t2j-stream_${os}_${arch}"
+            [[ "$os" == windows ]] && name="${name}.exe"
+            echo "Building ${name}"
+            # Static (no cgo): runs in the official Jellyfin image, on musl and on any glibc.
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath \
+              -ldflags "-s -w -X ${MODULE}/internal/config.Version=${VERSION} -X ${MODULE}/internal/config.Commit=${COMMIT}" \
+              -o "../engine-dist/${name}" "$PKG"
+          done
+          cd ../engine-dist
+          sha256sum t2j-stream_* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Check the linux/amd64 binary
+        if: steps.detect.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          out="$(./engine-dist/t2j-stream_linux_amd64 version)"
+          echo "$out"
+          echo "$out" | jq -e --arg v "${{ steps.version.outputs.version }}" '.version == $v and .api == 1 and .os == "linux" and .arch == "amd64"'
+
+      - name: Upload engine binaries
+        if: steps.detect.outputs.present == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-dist
+          path: engine-dist/
+          if-no-files-found: error
+          retention-days: 7
+
   build:
     runs-on: ubuntu-latest
+    needs: engine
 
     steps:
       - name: Checkout code
@@ -24,6 +122,51 @@ jobs:
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
+
+      - name: Download engine binaries
+        if: needs.engine.outputs.present == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-dist
+          path: engine-dist
+
+      # Only a tagged release has assets to download, so only a tagged build names them; any other build is a
+      # development build without bundled engine binaries.
+      - name: Write the engine asset manifest
+        if: needs.engine.outputs.present == 'true'
+        env:
+          ENGINE_VERSION: ${{ needs.engine.outputs.version }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG=""
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then TAG="$GITHUB_REF_NAME"; fi
+          export TAG
+          python3 - <<'PY'
+          import json, os, pathlib
+          dist = pathlib.Path("engine-dist")
+          sums = {}
+          for line in (dist / "SHA256SUMS").read_text().splitlines():
+              digest, name = line.split(maxsplit=1)
+              sums[name.lstrip("*")] = digest
+          assets = {}
+          for name, digest in sorted(sums.items()):
+              stem = name[len("t2j-stream_"):].removesuffix(".exe")
+              os_name, arch = stem.split("_", 1)
+              assets[f"{os_name}-{arch}"] = {"name": name, "sha256": digest, "size": (dist / name).stat().st_size}
+          tag = os.environ.get("TAG", "")
+          manifest = {
+              "version": os.environ["ENGINE_VERSION"],
+              "api": 1,
+              "repository": os.environ["REPOSITORY"] if tag else "",
+              "tag": tag,
+              "assets": assets if tag else {},
+          }
+          path = pathlib.Path("Daemon/Embedded/engine-assets.json")
+          path.write_text(json.dumps(manifest, indent=2) + "\n")
+          print(path.read_text())
+          PY
+        shell: bash
 
       - name: Restore dependencies
         run: dotnet restore
@@ -64,5 +207,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ steps.package.outputs.zip_name }}
+          # The engine binaries must be attached under exactly these names: the plugin downloads them by name and
+          # checks them against the SHA-256 sums compiled into it.
+          files: |
+            ${{ steps.package.outputs.zip_name }}
+            engine-dist/t2j-stream_*
+            engine-dist/SHA256SUMS
+          fail_on_unmatched_files: false
           generate_release_notes: true

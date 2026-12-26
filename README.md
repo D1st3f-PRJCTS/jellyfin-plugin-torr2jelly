@@ -67,7 +67,7 @@ One binary serves all of these versions. Every build is checked against the asse
 
 ## Requirements
 
-- **TorrServer**, running and reachable from the Jellyfin server. Torr2Jelly does not install or start it.
+- **TorrServer**, running and reachable from the Jellyfin server. Torr2Jelly does not install or start it. Alternatively, the plugin can run its own streaming engine instead (see [Embedded streaming engine](#embedded-streaming-engine-optional)); then no TorrServer is needed.
 - **Two TorrServer addresses**, because the server that talks to TorrServer is not always the machine that plays the video:
 
   | Setting | Used for | Default |
@@ -288,6 +288,18 @@ With **Push cache settings to TorrServer** ticked, the plugin applies the cache 
 Keep the disk cache path outside Jellyfin's own cache directory. Jellyfin's "Clean Cache Directory" task treats everything in there as its own: every day it tries to delete the old files, which either removes pieces of TorrServer's cache behind its back or, when Jellyfin lacks the permission, writes an error with a stack trace into the Jellyfin log for each file.
 
 The plugin can additionally push a VPN-forwarded peer port. Set `ForwardedPortFilePath` to the file that holds the port; several candidate files can be given, separated by `;`, and the first one that exists and holds a valid port is used. This setting has no field on the settings page: set it through the plugin's settings API (`POST /Plugins/Torr2Jelly/Settings`, administrators only) or in the plugin's configuration file. It only takes effect while cache settings are pushed.
+
+### Embedded streaming engine (optional)
+
+Instead of an external TorrServer, the plugin can run its own streaming engine, **t2j-stream** (Go, anacrolix/torrent): it answers the same requests the plugin makes, numbers the files of a torrent the same way, keeps private torrents off DHT and PEX, sends the tracker events, keeps one disk budget for all torrents and seeds after viewing by ratio or time. The external TorrServer stays the default; nothing changes until you switch.
+
+It lives under **Settings → Streaming engine**:
+
+- **Run the embedded engine.** The plugin downloads the engine binary of its own release from GitHub (Linux x64/arm64, including the official Docker image, Windows x64, macOS x64/arm64), checks it against the SHA-256 compiled into the plugin, keeps it under `{Jellyfin data}/torr2jelly/engine/bin/`, and runs it as a child process on `127.0.0.1` only. It restarts the engine if it fails, shows its state (version, streams, torrents, cache use, VPN tunnel and forwarded port) and copies the engine's log into Jellyfin's log. By default the engine stops with Jellyfin; with **Keep the engine running across Jellyfin restarts** it survives a restart and is picked up again. A development build of the plugin carries no binaries: set **Engine binary** (under Advanced) to a `t2j-stream` you built.
+- **Folders and limits:** cache folder (never inside Jellyfin's cache folder, which Jellyfin empties of files older than 30 days), disk budget for all torrents together, free space to keep, upload and download limits, seeding ratio and hours.
+- **VPN:** paste a WireGuard configuration (stored as an owner-only file, never shown again or returned by the API) and tick **Route all torrent traffic through WireGuard**. Peers and trackers then only see the VPN address; when the tunnel is down there is no torrent traffic at all. **NAT-PMP** asks the VPN (for example ProtonVPN) for a forwarded port. The tunnel runs inside the engine; neither root nor a TUN device is needed.
+- **Import from TorrServer:** **Compare with TorrServer** counts what is missing in the engine. TorrServer's API does not hand out the `.torrent` metadata, so the import reads a *copy* of TorrServer's `config.db` (the live file is locked while TorrServer runs): give its path on the Jellyfin server or upload it. Torrents keep their hash, title, category and data, so the library's `.strm` files stay valid.
+- **Switch to the embedded engine** (and back) is an explicit action. It refuses while the target does not answer and asks again when the target lacks torrents of the library. It then changes the backend and rewrites the address in the `.strm` files (`http://torrserver:8090/stream?...` becomes `http://127.0.0.1:8091/stream?...`; the hash and file index stay), atomically per file and repeated later until nothing is left; nothing is deleted, and a library scan follows. Jellyfin reads `.strm` files on the server, where `127.0.0.1` is the engine.
 
 ## Permissions and safety
 

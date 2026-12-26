@@ -116,6 +116,11 @@
 #torr2jellyPage .t2j-testRow { display: flex; align-items: center; flex-wrap: wrap; gap: .5em 1em; margin-bottom: 1.5em; }
 #torr2jellyPage .t2j-inline-status { display: inline-flex; align-items: center; gap: .5em; }
 #torr2jellyPage .t2j-saveRow { margin-top: 1.5em; }
+
+/* Settings: streaming engine */
+#torr2jellyPage .t2je-grid > div { margin: .15em 0; overflow-wrap: anywhere; }
+#torr2jellyPage .t2je-advanced { margin: 0 0 1.5em; }
+#torr2jellyPage .t2je-advanced > summary { cursor: pointer; margin-bottom: 1em; }
 </style>
 
 <div data-role="content">
@@ -345,6 +350,135 @@
     <!-- ==================== TAB: SETTINGS ==================== -->
     <div id="t2jTabSettings" class="t2j-tab-content hidden" role="tabpanel">
         <div id="cfgLoadError" class="fieldDescription t2j-error hidden" role="alert"></div>
+
+        <!-- Streaming engine: external TorrServer or the embedded t2j-stream. Outside the settings form: it has its own
+             save, and the mode only changes through the explicit switch. -->
+        <div class="verticalSection" id="t2jEngineSection">
+            <h2 class="sectionTitle" data-t2je="title">Streaming engine</h2>
+
+            <div class="t2j-status">
+                <span class="t2j-dot" id="t2jeModeDot"></span>
+                <span class="fieldDescription" id="t2jeModeText" role="status" aria-live="polite">&nbsp;</span>
+            </div>
+            <div class="fieldDescription" data-t2je="modeDesc">External TorrServer is the default. The embedded engine runs inside the plugin (no separate TorrServer). Switching rewrites the address in the library's .strm files; nothing is deleted.</div>
+            <div class="t2j-testRow">
+                <button type="button" is="emby-button" class="raised" id="t2jeSwitchBtn"><span id="t2jeSwitchText">Switch</span></button>
+                <span class="fieldDescription" id="t2jeSwitchResult"></span>
+            </div>
+
+            <!-- Engine status -->
+            <div id="t2jeStatusBlock" class="hidden">
+                <h3 class="sectionTitle" style="font-size:1.05em;" data-t2je="statusTitle">Engine status</h3>
+                <div class="t2j-status">
+                    <span class="t2j-dot" id="t2jeStateDot"></span>
+                    <span class="fieldDescription" id="t2jeStateText">&nbsp;</span>
+                </div>
+                <div class="fieldDescription t2je-grid" id="t2jeStatusGrid"></div>
+                <div class="t2j-testRow">
+                    <button type="button" is="emby-button" class="raised" id="t2jeRestartBtn"><span data-t2je="restart">Restart engine</span></button>
+                    <span class="fieldDescription" id="t2jeRestartNote"></span>
+                </div>
+            </div>
+
+            <!-- Engine settings -->
+            <h3 class="sectionTitle" style="font-size:1.05em;margin-top:1em;" data-t2je="settingsTitle">Engine settings</h3>
+            <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="t2jeEnabled"><span data-t2je="enabled">Run the embedded engine</span></label>
+            <div class="fieldDescription checkboxFieldDescription" data-t2je="enabledDesc">May run next to the external TorrServer (import, side-by-side test). The embedded mode always runs it.</div>
+
+            <div class="inputContainer">
+                <input is="emby-input" type="number" id="t2jeApiPort" label="API port (127.0.0.1 only)" min="1024" max="65535" step="1">
+                <div class="fieldDescription" data-t2je="apiPortDesc">The engine listens on 127.0.0.1 only. Jellyfin reads the streams on the server, where this address is the engine.</div>
+            </div>
+            <div class="inputContainer">
+                <input is="emby-input" type="text" id="t2jeCacheDir" label="Cache folder">
+                <div class="fieldDescription"><span data-t2je="cacheDirDesc">Torrent data. Not inside Jellyfin's cache folder (Jellyfin deletes files older than 30 days there). Empty:</span> <span id="t2jeCacheDirEffective"></span></div>
+            </div>
+            <div class="inputContainer">
+                <input is="emby-input" type="number" id="t2jeBudget" label="Disk budget (GB, all torrents together)" min="1" step="1">
+            </div>
+            <div class="inputContainer">
+                <input is="emby-input" type="number" id="t2jeMinFree" label="Keep free on the cache disk (GB)" min="0" step="1">
+            </div>
+            <div class="inputContainer">
+                <input is="emby-input" type="number" id="t2jeUpload" label="Upload limit (KiB/s, 0 = unlimited)" min="0" step="1">
+            </div>
+            <div class="inputContainer">
+                <input is="emby-input" type="number" id="t2jeDownload" label="Download limit (KiB/s, 0 = unlimited)" min="0" step="1">
+            </div>
+            <div class="inputContainer">
+                <input is="emby-input" type="number" id="t2jeSeedRatio" label="Seed after viewing up to ratio (0 = no seeding)" min="0" max="100" step="0.1">
+            </div>
+            <div class="inputContainer">
+                <input is="emby-input" type="number" id="t2jeSeedHours" label="...or for at most (hours)" min="0" step="1">
+            </div>
+            <div class="inputContainer">
+                <input is="emby-input" type="number" id="t2jeSeedWhileStreaming" label="Seeding limit while a stream plays (KiB/s, 0 = none)" min="0" step="1">
+            </div>
+            <div class="inputContainer">
+                <input is="emby-input" type="number" id="t2jePeerPort" label="Peer port (0 = automatic)" min="0" max="65535" step="1">
+            </div>
+            <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="t2jeKeepRunning"><span data-t2je="keepRunning">Keep the engine running across Jellyfin restarts</span></label>
+            <div class="fieldDescription checkboxFieldDescription" data-t2je="keepRunningDesc">Playback survives a Jellyfin restart; the plugin picks the engine up again. Off: the engine stops with Jellyfin.</div>
+
+            <details class="t2je-advanced">
+                <summary class="fieldDescription" data-t2je="advanced">Advanced</summary>
+                <div class="inputContainer">
+                    <input is="emby-input" type="text" id="t2jeDataDir" label="Data folder">
+                    <div class="fieldDescription"><span data-t2je="dataDirDesc">Engine database and state. Empty:</span> <span id="t2jeDataDirEffective"></span></div>
+                </div>
+                <div class="inputContainer">
+                    <input is="emby-input" type="text" id="t2jeBinaryPath" label="Engine binary (development)">
+                    <div class="fieldDescription" data-t2je="binaryDesc">Empty: the engine of this release, downloaded from GitHub and checked against the checksum built into the plugin.</div>
+                </div>
+            </details>
+
+            <!-- VPN -->
+            <h3 class="sectionTitle" style="font-size:1.05em;margin-top:1em;" data-t2je="vpnTitle">VPN (WireGuard)</h3>
+            <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="t2jeVpn"><span data-t2je="vpn">Route all torrent traffic through WireGuard</span></label>
+            <div class="fieldDescription checkboxFieldDescription" data-t2je="vpnDesc">Peers and trackers only see the VPN address. If the tunnel is down there is no torrent traffic at all (streams already cached keep playing).</div>
+            <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="t2jeNatPmp"><span data-t2je="natPmp">Forward a port with NAT-PMP (ProtonVPN and others)</span></label>
+            <div class="inputContainer">
+                <input is="emby-input" type="text" id="t2jeNatPmpGateway" label="NAT-PMP gateway (empty = the VPN's DNS server)">
+            </div>
+            <div class="fieldDescription" id="t2jeWgState"></div>
+            <label class="textareaLabel" for="t2jeWgConfig" data-t2je="wgLabel">WireGuard configuration (write-only: it is never shown again)</label>
+            <textarea class="emby-textarea" id="t2jeWgConfig" rows="6" spellcheck="false" autocomplete="off" placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = ...&#10;&#10;[Peer]&#10;PublicKey = ...&#10;Endpoint = host:51820&#10;AllowedIPs = 0.0.0.0/0"></textarea>
+            <div class="t2j-testRow" style="margin-top:.5em;">
+                <button type="button" is="emby-button" class="raised" id="t2jeWgSaveBtn"><span data-t2je="wgSave">Store configuration</span></button>
+                <button type="button" is="emby-button" class="raised" id="t2jeWgDeleteBtn"><span data-t2je="wgDelete">Remove configuration</span></button>
+            </div>
+
+            <div class="t2j-saveRow">
+                <button type="button" is="emby-button" class="raised button-submit block" id="t2jeSaveBtn"><span data-t2je="save">Save engine settings</span></button>
+                <div class="fieldDescription" id="t2jeSaveResult" role="status" aria-live="polite"></div>
+            </div>
+
+            <!-- Import from TorrServer -->
+            <h3 class="sectionTitle" style="font-size:1.05em;margin-top:1.5em;" data-t2je="importTitle">Import from TorrServer</h3>
+            <div class="fieldDescription" data-t2je="importDesc">Brings TorrServer's torrents (metadata, trackers, categories) into the engine, so the library keeps playing after the switch. TorrServer's API has no .torrent metadata, so a copy of its config.db is needed (the live file is locked while TorrServer runs).</div>
+            <div class="t2j-testRow">
+                <button type="button" is="emby-button" class="raised" id="t2jeImportPreviewBtn"><span data-t2je="importCheck">Compare with TorrServer</span></button>
+                <span class="fieldDescription" id="t2jeImportPreview"></span>
+            </div>
+            <div class="inputContainer">
+                <input is="emby-input" type="text" id="t2jeImportPath" label="Path of a copy of config.db on the Jellyfin server">
+            </div>
+            <div class="t2j-testRow">
+                <button type="button" is="emby-button" class="raised" id="t2jeImportPathBtn"><span data-t2je="importPath">Import from path</span></button>
+                <input type="file" id="t2jeImportFile" class="hidden">
+                <button type="button" is="emby-button" class="raised" id="t2jeImportFileBtn"><span data-t2je="importUpload">Upload config.db</span></button>
+                <span class="fieldDescription" id="t2jeImportResult"></span>
+            </div>
+            <div id="t2jeCacheImport" class="hidden">
+                <div class="inputContainer">
+                    <input is="emby-input" type="text" id="t2jeCachePath" label="TorrServer cache folder (optional, pieces are hash-checked)">
+                </div>
+                <div class="t2j-testRow">
+                    <button type="button" is="emby-button" class="raised" id="t2jeCacheBtn"><span data-t2je="cacheImport">Import cached pieces</span></button>
+                    <span class="fieldDescription" id="t2jeCacheResult"></span>
+                </div>
+            </div>
+        </div>
 
         <form id="t2jSettingsForm" autocomplete="off">
 
@@ -5125,6 +5259,420 @@
             }
         });
     }
+})();
+</script>
+
+<script id="t2jEngineScript" type="text/javascript">
+// Streaming engine section (Settings tab): status, settings, the write-only WireGuard configuration, the explicit
+// switch between the external TorrServer and the embedded engine, and the import from TorrServer. Talks only to
+// Plugins/Torr2Jelly/Engine/*; independent of the main settings form.
+(function () {
+    'use strict';
+
+    var BASE = 'Plugins/Torr2Jelly/Engine/';
+    var I18N = {
+        en: {
+            title: 'Streaming engine', modeDesc: 'External TorrServer is the default. The embedded engine runs inside the plugin (no separate TorrServer). Switching rewrites the address in the library\'s .strm files; nothing is deleted.',
+            modeExternal: 'Uses the external TorrServer', modeEmbedded: 'Uses the embedded engine t2j-stream',
+            toEmbedded: 'Switch to the embedded engine', toExternal: 'Switch back to the external TorrServer',
+            statusTitle: 'Engine status', restart: 'Restart engine', settingsTitle: 'Engine settings',
+            enabled: 'Run the embedded engine', enabledDesc: 'May run next to the external TorrServer (import, side-by-side test). The embedded mode always runs it.',
+            apiPort: 'API port (127.0.0.1 only)', apiPortDesc: 'The engine listens on 127.0.0.1 only. Jellyfin reads the streams on the server, where this address is the engine.',
+            cacheDir: 'Cache folder', cacheDirDesc: 'Torrent data. Not inside Jellyfin\'s cache folder (Jellyfin deletes files older than 30 days there). Empty:',
+            budget: 'Disk budget (GB, all torrents together)', minFree: 'Keep free on the cache disk (GB)',
+            upload: 'Upload limit (KiB/s, 0 = unlimited)', download: 'Download limit (KiB/s, 0 = unlimited)',
+            seedRatio: 'Seed after viewing up to ratio (0 = no seeding)', seedHours: '...or for at most (hours)',
+            seedWhileStreaming: 'Seeding limit while a stream plays (KiB/s, 0 = none)', peerPort: 'Peer port (0 = automatic)',
+            keepRunning: 'Keep the engine running across Jellyfin restarts', keepRunningDesc: 'Playback survives a Jellyfin restart; the plugin picks the engine up again. Off: the engine stops with Jellyfin.',
+            advanced: 'Advanced', dataDir: 'Data folder', dataDirDesc: 'Engine database and state. Empty:',
+            binaryPath: 'Engine binary (development)', binaryDesc: 'Empty: the engine of this release, downloaded from GitHub and checked against the checksum built into the plugin.',
+            vpnTitle: 'VPN (WireGuard)', vpn: 'Route all torrent traffic through WireGuard', vpnDesc: 'Peers and trackers only see the VPN address. If the tunnel is down there is no torrent traffic at all (streams already cached keep playing).',
+            natPmp: 'Forward a port with NAT-PMP (ProtonVPN and others)', natPmpGateway: 'NAT-PMP gateway (empty = the VPN\'s DNS server)',
+            wgLabel: 'WireGuard configuration (write-only: it is never shown again)', wgSave: 'Store configuration', wgDelete: 'Remove configuration',
+            wgStored: 'A configuration is stored (peer {endpoint}).', wgNone: 'No WireGuard configuration stored.', wgDeleteConfirm: 'Remove the stored WireGuard configuration? The VPN is switched off.',
+            save: 'Save engine settings', saved: 'Saved.', importTitle: 'Import from TorrServer',
+            importDesc: 'Brings TorrServer\'s torrents (metadata, trackers, categories) into the engine, so the library keeps playing after the switch. TorrServer\'s API has no .torrent metadata, so a copy of its config.db is needed (the live file is locked while TorrServer runs).',
+            importCheck: 'Compare with TorrServer', importPathLabel: 'Path of a copy of config.db on the Jellyfin server', importPath: 'Import from path', importUpload: 'Upload config.db',
+            importPreview: 'TorrServer: {total} torrents, already in the engine: {have}, to import: {todo}.', importNoTs: 'TorrServer did not answer.', importNoEngine: 'The engine does not run.',
+            imported: 'Imported: {imported}, updated: {updated}, skipped: {skipped}, errors: {errors}.',
+            cachePath: 'TorrServer cache folder (optional, pieces are hash-checked)', cacheImport: 'Import cached pieces',
+            cacheStatus: '{state}: {done}/{total} torrents, pieces ok {ok}, bad {bad}', working: 'Working...',
+            confirmSwitch: 'Switch to {target}?\n\nTorrents in the library: {lib}\nMissing in the target: {missing}\n.strm files to rewrite: {strm}\n\nNothing is deleted. A library scan follows.',
+            confirmMissing: '{missing} torrent(s) of the library are not in the target. Their files stay, but they will not play until imported. Switch anyway?',
+            targetEmbedded: 'the embedded engine', targetExternal: 'the external TorrServer',
+            switched: 'Switched. Rewritten .strm files: {strm}.',
+            st: { Disabled: 'Off', Installing: 'Installing', Starting: 'Starting', Running: 'Running', Degraded: 'Degraded', Waiting: 'Waiting to retry', Stopping: 'Stopping', Failed: 'Failed' },
+            lVersion: 'Version', lBundled: 'bundled', lManual: 'manual binary', lPid: 'Process', lAdopted: 'picked up after restart', lStreams: 'Streams',
+            lTorrents: 'Torrents', lStored: 'stored', lLoaded: 'loaded', lSeeding: 'seeding', lCache: 'Cache', lFree: 'free on disk',
+            lNetwork: 'Network', lDirect: 'direct', lTunnel: 'tunnel', lPort: 'peer port', lPublic: 'public', lHandshake: 'last handshake',
+            lExit: 'last exit code', lRestarts: 'restarts', lRestartPending: 'A restart is pending (waits until no stream plays).', lNext: 'next attempt', lStreamBase: '.strm address',
+            lPendingRewrite: 'old addresses still being rewritten'
+        },
+        uk: {
+            title: 'Двигун стріму', modeDesc: 'За замовчуванням — зовнішній TorrServer. Вбудований двигун працює в самому плагіні, окремий TorrServer не потрібен. Перемикання переписує адресу в .strm медіатеки; нічого не видаляється.',
+            modeExternal: 'Використовується зовнішній TorrServer', modeEmbedded: 'Використовується вбудований двигун t2j-stream',
+            toEmbedded: 'Перейти на вбудований двигун', toExternal: 'Повернутися на зовнішній TorrServer',
+            statusTitle: 'Стан двигуна', restart: 'Перезапустити двигун', settingsTitle: 'Налаштування двигуна',
+            enabled: 'Запускати вбудований двигун', enabledDesc: 'Може працювати поруч із зовнішнім TorrServer (імпорт, паралельна перевірка). У вбудованому режимі працює завжди.',
+            apiPort: 'Порт API (лише 127.0.0.1)', apiPortDesc: 'Двигун слухає лише 127.0.0.1. Jellyfin читає стріми на сервері, де ця адреса і є двигуном.',
+            cacheDir: 'Тека кешу', cacheDirDesc: 'Дані торентів. Не в теці кешу Jellyfin (там Jellyfin видаляє файли, старші за 30 днів). Порожньо:',
+            budget: 'Бюджет диска (ГБ, на всі торенти разом)', minFree: 'Лишати вільним на диску кешу (ГБ)',
+            upload: 'Ліміт віддачі (КіБ/с, 0 = без ліміту)', download: 'Ліміт завантаження (КіБ/с, 0 = без ліміту)',
+            seedRatio: 'Сідувати після перегляду до ратіо (0 = не сідувати)', seedHours: '...або не довше (годин)',
+            seedWhileStreaming: 'Ліміт сідування під час перегляду (КіБ/с, 0 = без)', peerPort: 'Порт для пірів (0 = автоматично)',
+            keepRunning: 'Не зупиняти двигун при перезапуску Jellyfin', keepRunningDesc: 'Перегляд переживає перезапуск Jellyfin; плагін знову підхоплює двигун. Вимкнено: двигун зупиняється разом із Jellyfin.',
+            advanced: 'Додатково', dataDir: 'Тека даних', dataDirDesc: 'База і стан двигуна. Порожньо:',
+            binaryPath: 'Бінарник двигуна (для розробки)', binaryDesc: 'Порожньо: двигун цього релізу, завантажений з GitHub і перевірений за контрольною сумою, вшитою в плагін.',
+            vpnTitle: 'VPN (WireGuard)', vpn: 'Весь торент-трафік через WireGuard', vpnDesc: 'Піри й трекери бачать лише адресу VPN. Якщо тунель лежить, торент-трафіку немає зовсім (уже закешоване грає далі).',
+            natPmp: 'Прокинути порт через NAT-PMP (ProtonVPN та інші)', natPmpGateway: 'Шлюз NAT-PMP (порожньо = DNS-сервер VPN)',
+            wgLabel: 'Конфіг WireGuard (лише запис: більше не показується)', wgSave: 'Зберегти конфіг', wgDelete: 'Видалити конфіг',
+            wgStored: 'Конфіг збережено (пір {endpoint}).', wgNone: 'Конфіг WireGuard не збережено.', wgDeleteConfirm: 'Видалити збережений конфіг WireGuard? VPN буде вимкнено.',
+            save: 'Зберегти налаштування двигуна', saved: 'Збережено.', importTitle: 'Імпорт із TorrServer',
+            importDesc: 'Переносить торенти TorrServer (метадані, трекери, категорії) у двигун, щоб медіатека грала й після перемикання. API TorrServer не віддає метадані .torrent, тож потрібна копія його config.db (живий файл заблокований, поки TorrServer працює).',
+            importCheck: 'Порівняти з TorrServer', importPathLabel: 'Шлях до копії config.db на сервері Jellyfin', importPath: 'Імпортувати за шляхом', importUpload: 'Завантажити config.db',
+            importPreview: 'TorrServer: {total} торентів, уже в двигуні: {have}, до імпорту: {todo}.', importNoTs: 'TorrServer не відповів.', importNoEngine: 'Двигун не запущено.',
+            imported: 'Імпортовано: {imported}, оновлено: {updated}, пропущено: {skipped}, помилок: {errors}.',
+            cachePath: 'Тека кешу TorrServer (необов\'язково, шматки перевіряються за хешем)', cacheImport: 'Імпортувати кеш шматків',
+            cacheStatus: '{state}: {done}/{total} торентів, шматків ок {ok}, битих {bad}', working: 'Виконується...',
+            confirmSwitch: 'Перейти на {target}?\n\nТорентів у медіатеці: {lib}\nНемає в цілі: {missing}\n.strm до переписування: {strm}\n\nНічого не видаляється. Далі — скан медіатеки.',
+            confirmMissing: 'Торентів медіатеки немає в цілі: {missing}. Їхні файли лишаться, але не гратимуть, доки їх не імпортувати. Однаково перемкнути?',
+            targetEmbedded: 'вбудований двигун', targetExternal: 'зовнішній TorrServer',
+            switched: 'Перемкнено. Переписано .strm: {strm}.',
+            st: { Disabled: 'Вимкнено', Installing: 'Встановлення', Starting: 'Запуск', Running: 'Працює', Degraded: 'Обмежено', Waiting: 'Чекає повтору', Stopping: 'Зупинка', Failed: 'Помилка' },
+            lVersion: 'Версія', lBundled: 'з релізу', lManual: 'ручний бінарник', lPid: 'Процес', lAdopted: 'підхоплено після перезапуску', lStreams: 'Стріми',
+            lTorrents: 'Торенти', lStored: 'у базі', lLoaded: 'завантажено', lSeeding: 'сідується', lCache: 'Кеш', lFree: 'вільно на диску',
+            lNetwork: 'Мережа', lDirect: 'напряму', lTunnel: 'тунель', lPort: 'порт пірів', lPublic: 'публічний', lHandshake: 'останнє рукостискання',
+            lExit: 'останній код виходу', lRestarts: 'перезапусків', lRestartPending: 'Очікує перезапуску (коли не буде стрімів).', lNext: 'наступна спроба', lStreamBase: 'Адреса в .strm',
+            lPendingRewrite: 'старі адреси ще переписуються'
+        }
+    };
+
+    var lastStatus = null;
+    var appliedLang = null;
+    var timer = null;
+
+    function section() { return document.getElementById('t2jEngineSection'); }
+    function q(id) { return document.getElementById(id); }
+    function lang() { return (window.t2jGetLang && window.t2jGetLang()) || 'uk'; }
+    function t() { return I18N[lang()] || I18N.en; }
+    function fmt(s, v) { return String(s).replace(/\{(\w+)\}/g, function (m, k) { return v && v[k] !== undefined && v[k] !== null ? v[k] : m; }); }
+    function toast(msg) { if (window.t2jToast) { window.t2jToast(msg); } }
+    function esc(s) { return String(s === undefined || s === null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+    function url(path) { return window.getApiUrl ? window.getApiUrl(BASE + path) : '/' + BASE + path; }
+    function headers(json) {
+        var h = window.getAuthHeaders ? window.getAuthHeaders() : {};
+        if (!json) { delete h['Content-Type']; }
+        return h;
+    }
+
+    async function call(method, path, body, isForm) {
+        var init = { method: method, headers: headers(!isForm) };
+        if (body !== undefined) { init.body = isForm ? body : JSON.stringify(body); }
+        var res = await fetch(url(path), init);
+        var text = await res.text();
+        var data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (e) { data = { error: text }; }
+        return { ok: res.ok, status: res.status, data: data };
+    }
+
+    function errorOf(r) { return (r.data && (r.data.error || r.data.blocked || r.data.Blocked)) || ('HTTP ' + r.status); }
+
+    function setLabel(id, text) {
+        var el = q(id);
+        if (!el) { return; }
+        el.setAttribute('label', text);
+        var lbl = el.labelElement || (el.previousElementSibling && el.previousElementSibling.tagName === 'LABEL' ? el.previousElementSibling : null);
+        if (lbl) { lbl.textContent = text; } else { el.setAttribute('aria-label', text); }
+    }
+
+    function applyTexts() {
+        var s = section();
+        if (!s) { return; }
+        var tr = t();
+        s.querySelectorAll('[data-t2je]').forEach(function (el) {
+            var key = el.getAttribute('data-t2je');
+            if (tr[key]) { el.textContent = tr[key]; }
+        });
+        setLabel('t2jeApiPort', tr.apiPort); setLabel('t2jeCacheDir', tr.cacheDir); setLabel('t2jeBudget', tr.budget);
+        setLabel('t2jeMinFree', tr.minFree); setLabel('t2jeUpload', tr.upload); setLabel('t2jeDownload', tr.download);
+        setLabel('t2jeSeedRatio', tr.seedRatio); setLabel('t2jeSeedHours', tr.seedHours); setLabel('t2jeSeedWhileStreaming', tr.seedWhileStreaming);
+        setLabel('t2jePeerPort', tr.peerPort); setLabel('t2jeDataDir', tr.dataDir); setLabel('t2jeBinaryPath', tr.binaryPath);
+        setLabel('t2jeNatPmpGateway', tr.natPmpGateway); setLabel('t2jeImportPath', tr.importPathLabel); setLabel('t2jeCachePath', tr.cachePath);
+        appliedLang = lang();
+        if (lastStatus) { renderStatus(lastStatus, false); }
+    }
+
+    function bytes(n) {
+        if (!n || n < 0) { return '0'; }
+        var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        var i = 0;
+        while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+        return (n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)) + ' ' + units[i];
+    }
+
+    function fillForm(st) {
+        var s = st.Settings || {};
+        q('t2jeEnabled').checked = !!s.Enabled || st.Mode === 'Embedded';
+        q('t2jeEnabled').disabled = st.Mode === 'Embedded';
+        q('t2jeApiPort').value = s.ApiPort || 8091;
+        q('t2jeCacheDir').value = s.CacheDirectory || '';
+        q('t2jeDataDir').value = s.DataDirectory || '';
+        q('t2jeBudget').value = s.CacheBudgetGb;
+        q('t2jeMinFree').value = s.MinFreeGb;
+        q('t2jeUpload').value = s.UploadLimitKbps;
+        q('t2jeDownload').value = s.DownloadLimitKbps;
+        q('t2jeSeedRatio').value = s.SeedRatio;
+        q('t2jeSeedHours').value = s.SeedHours;
+        q('t2jeSeedWhileStreaming').value = s.SeedLimitWhileStreamingKbps;
+        q('t2jePeerPort').value = s.PeerPort;
+        q('t2jeKeepRunning').checked = !!s.KeepRunningAcrossRestarts;
+        q('t2jeBinaryPath').value = s.BinaryPath || '';
+        q('t2jeVpn').checked = !!s.VpnEnabled;
+        q('t2jeNatPmp').checked = !!s.NatPmp;
+        q('t2jeNatPmpGateway').value = s.NatPmpGateway || '';
+    }
+
+    function collectForm() {
+        function num(id) { var v = parseFloat(q(id).value); return isFinite(v) ? v : 0; }
+        return {
+            Enabled: q('t2jeEnabled').checked,
+            ApiPort: Math.round(num('t2jeApiPort')),
+            CacheDirectory: q('t2jeCacheDir').value.trim(),
+            DataDirectory: q('t2jeDataDir').value.trim(),
+            CacheBudgetGb: Math.round(num('t2jeBudget')),
+            MinFreeGb: Math.round(num('t2jeMinFree')),
+            UploadLimitKbps: Math.round(num('t2jeUpload')),
+            DownloadLimitKbps: Math.round(num('t2jeDownload')),
+            SeedRatio: num('t2jeSeedRatio'),
+            SeedHours: Math.round(num('t2jeSeedHours')),
+            SeedLimitWhileStreamingKbps: Math.round(num('t2jeSeedWhileStreaming')),
+            PeerPort: Math.round(num('t2jePeerPort')),
+            KeepRunningAcrossRestarts: q('t2jeKeepRunning').checked,
+            BinaryPath: q('t2jeBinaryPath').value.trim(),
+            VpnEnabled: q('t2jeVpn').checked,
+            NatPmp: q('t2jeNatPmp').checked,
+            NatPmpGateway: q('t2jeNatPmpGateway').value.trim()
+        };
+    }
+
+    function renderStatus(st, refill) {
+        var tr = t();
+        lastStatus = st;
+        var embedded = st.Mode === 'Embedded';
+        q('t2jeModeText').textContent = embedded ? tr.modeEmbedded : tr.modeExternal;
+        q('t2jeModeDot').className = 't2j-dot' + (embedded ? ' is-ok' : '');
+        q('t2jeSwitchText').textContent = embedded ? tr.toExternal : tr.toEmbedded;
+
+        var running = st.State === 'Running' || st.State === 'Degraded';
+        var visible = embedded || (st.Settings && st.Settings.Enabled) || st.State !== 'Disabled';
+        q('t2jeStatusBlock').classList.toggle('hidden', !visible);
+        q('t2jeStateText').textContent = (tr.st[st.State] || st.State) + (st.Message && st.Message !== 'Running' ? ' — ' + st.Message : '');
+        q('t2jeStateDot').className = 't2j-dot' + (st.State === 'Running' ? ' is-ok' : (st.State === 'Failed' || st.State === 'Waiting' || st.State === 'Degraded') ? ' is-error' : '');
+
+        var rows = [];
+        var version = st.BinaryVersion || (st.Health && st.Health.Version) || '';
+        if (version || st.BundledVersion) {
+            rows.push(tr.lVersion + ': ' + esc(version || '—') + (st.BinaryIsManual ? ' (' + tr.lManual + ')' : (st.BundledVersion ? ' (' + tr.lBundled + ' ' + esc(st.BundledVersion) + ')' : '')));
+        }
+        if (st.Pid) { rows.push(tr.lPid + ': ' + st.Pid + (st.Adopted ? ' (' + tr.lAdopted + ')' : '')); }
+        var h = st.Health;
+        if (h && running) {
+            rows.push(tr.lStreams + ': ' + (h.Streams || 0) + ' · ' + tr.lTorrents + ': ' + (h.TorrentsStored || 0) + ' ' + tr.lStored + ', ' + (h.TorrentsLoaded || 0) + ' ' + tr.lLoaded + ', ' + (h.TorrentsSeeding || 0) + ' ' + tr.lSeeding);
+            var pct = h.CacheBudgetBytes > 0 ? ' (' + Math.round(100 * h.CacheUsedBytes / h.CacheBudgetBytes) + '%)' : '';
+            rows.push(tr.lCache + ': ' + bytes(h.CacheUsedBytes) + ' / ' + bytes(h.CacheBudgetBytes) + pct + ' · ' + tr.lFree + ' ' + bytes(h.DiskFreeBytes));
+            var net = tr.lNetwork + ': ' + (h.NetworkMode === 'tunnel' ? tr.lTunnel : tr.lDirect);
+            if (h.NetworkMode === 'tunnel') {
+                net += ' ' + esc(h.TunnelState || '?');
+                if (h.TunnelPublicIp || h.TunnelForwardedPort) { net += ' · ' + tr.lPublic + ' ' + esc(h.TunnelPublicIp || '?') + (h.TunnelForwardedPort ? ':' + h.TunnelForwardedPort : ''); }
+                if (h.TunnelLastHandshake) { net += ' · ' + tr.lHandshake + ' ' + esc(h.TunnelLastHandshake); }
+            }
+            net += ' · ' + tr.lPort + ' ' + (h.PeerPort || '?') + (h.PortSource ? ' (' + esc(h.PortSource) + ')' : '');
+            rows.push(net);
+            if (h.TunnelError) { rows.push('<span class="t2j-error">' + esc(h.TunnelError) + '</span>'); }
+        }
+        if (st.LastExitCode !== null && st.LastExitCode !== undefined) { rows.push(tr.lExit + ': ' + st.LastExitCode + ' · ' + tr.lRestarts + ': ' + (st.Restarts || 0)); }
+        if (st.NextAttemptUtc) { rows.push(tr.lNext + ': ' + new Date(st.NextAttemptUtc).toLocaleTimeString()); }
+        if (st.StreamBase) {
+            rows.push(tr.lStreamBase + ': ' + esc(st.StreamBase.Current) + (st.StreamBase.Pending ? ' (' + tr.lPendingRewrite + ')' : ''));
+        }
+        q('t2jeStatusGrid').innerHTML = rows.map(function (r) { return '<div>' + r + '</div>'; }).join('');
+        q('t2jeRestartNote').textContent = st.RestartPending ? tr.lRestartPending : '';
+        q('t2jeRestartBtn').disabled = !(st.Settings && (st.Settings.Enabled || embedded));
+
+        q('t2jeWgState').textContent = st.HasWireGuardConfig ? fmt(tr.wgStored, { endpoint: st.WireGuardEndpoint || '?' }) : tr.wgNone;
+        q('t2jeCacheDirEffective').textContent = st.CacheDirectoryEffective || '';
+        q('t2jeDataDirEffective').textContent = st.DataDirectoryEffective || '';
+
+        if (refill) { fillForm(st); }
+    }
+
+    async function refresh(refill) {
+        if (!section()) { stop(); return; }
+        if (appliedLang !== lang()) { applyTexts(); }
+        try {
+            var r = await call('GET', 'Status');
+            if (r.ok && r.data) { renderStatus(r.data, refill); }
+        } catch (e) { /* offline for a moment */ }
+    }
+
+    async function refreshCacheImport() {
+        try {
+            var r = await call('GET', 'Import/Status');
+            var available = r.ok && r.data && r.data.available;
+            q('t2jeCacheImport').classList.toggle('hidden', !available);
+            if (available && r.data.status && r.data.status.state && r.data.status.state !== 'idle') {
+                var s = r.data.status;
+                q('t2jeCacheResult').textContent = fmt(t().cacheStatus, { state: s.state, done: s.torrents_done, total: s.torrents_total, ok: s.pieces_ok, bad: s.pieces_bad }) + (s.error ? ' — ' + s.error : '');
+            }
+        } catch (e) { /* ignore */ }
+    }
+
+    async function busy(btn, fn) {
+        btn.disabled = true;
+        try { await fn(); } finally { btn.disabled = false; }
+    }
+
+    function stop() { if (timer) { clearInterval(timer); timer = null; } }
+
+    function bind() {
+        q('t2jeSaveBtn').addEventListener('click', function () {
+            busy(q('t2jeSaveBtn'), async function () {
+                q('t2jeSaveResult').textContent = t().working;
+                var r = await call('POST', 'Settings', collectForm());
+                if (!r.ok) { q('t2jeSaveResult').textContent = errorOf(r); return; }
+                q('t2jeSaveResult').textContent = t().saved + (r.data.applied ? ' ' + r.data.applied : '');
+                toast(t().saved);
+                if (r.data.status) { renderStatus(r.data.status, true); }
+            });
+        });
+
+        q('t2jeRestartBtn').addEventListener('click', function () {
+            busy(q('t2jeRestartBtn'), async function () {
+                var r = await call('POST', 'Restart?force=true');
+                if (r.ok && r.data) { renderStatus(r.data, false); }
+            });
+        });
+
+        q('t2jeWgSaveBtn').addEventListener('click', function () {
+            busy(q('t2jeWgSaveBtn'), async function () {
+                var text = q('t2jeWgConfig').value;
+                var r = await call('POST', 'WireGuard', { Config: text });
+                if (!r.ok) { toast(errorOf(r)); q('t2jeSaveResult').textContent = errorOf(r); return; }
+                q('t2jeWgConfig').value = '';
+                toast(t().saved);
+                if (r.data.status) { renderStatus(r.data.status, false); }
+            });
+        });
+
+        q('t2jeWgDeleteBtn').addEventListener('click', function () {
+            if (!window.confirm(t().wgDeleteConfirm)) { return; }
+            busy(q('t2jeWgDeleteBtn'), async function () {
+                var r = await call('DELETE', 'WireGuard');
+                if (r.ok && r.data.status) { renderStatus(r.data.status, true); }
+            });
+        });
+
+        q('t2jeSwitchBtn').addEventListener('click', function () {
+            busy(q('t2jeSwitchBtn'), async function () {
+                var tr = t();
+                var target = lastStatus && lastStatus.Mode === 'Embedded' ? 'External' : 'Embedded';
+                q('t2jeSwitchResult').textContent = tr.working;
+                var p = await call('GET', 'Mode/Preview?mode=' + target);
+                if (!p.ok || !p.data) { q('t2jeSwitchResult').textContent = errorOf(p); return; }
+                if (p.data.Blocked) { q('t2jeSwitchResult').textContent = p.data.Blocked; return; }
+                var vars = { target: target === 'Embedded' ? tr.targetEmbedded : tr.targetExternal, lib: p.data.LibraryTorrents, missing: p.data.MissingInTarget, strm: p.data.StrmFiles };
+                if (!window.confirm(fmt(tr.confirmSwitch, vars))) { q('t2jeSwitchResult').textContent = ''; return; }
+                var allowMissing = false;
+                if (p.data.MissingInTarget > 0) {
+                    if (!window.confirm(fmt(tr.confirmMissing, vars))) { q('t2jeSwitchResult').textContent = ''; return; }
+                    allowMissing = true;
+                }
+                var r = await call('POST', 'Mode', { Mode: target, AllowMissing: allowMissing });
+                if (!r.ok || !r.data || !r.data.Switched) { q('t2jeSwitchResult').textContent = errorOf(r); return; }
+                q('t2jeSwitchResult').textContent = fmt(tr.switched, { strm: r.data.StrmFiles });
+                toast(q('t2jeSwitchResult').textContent);
+                if (window.t2jCheckStatus) { try { window.t2jCheckStatus(); } catch (e) { } }
+                await refresh(true);
+            });
+        });
+
+        q('t2jeImportPreviewBtn').addEventListener('click', function () {
+            busy(q('t2jeImportPreviewBtn'), async function () {
+                var tr = t();
+                q('t2jeImportPreview').textContent = tr.working;
+                var r = await call('GET', 'Import/Preview');
+                if (!r.ok || !r.data) { q('t2jeImportPreview').textContent = errorOf(r); return; }
+                var d = r.data;
+                if (!d.TorrServerReachable) { q('t2jeImportPreview').textContent = tr.importNoTs; return; }
+                q('t2jeImportPreview').textContent = fmt(tr.importPreview, { total: d.TorrServerTorrents, have: d.AlreadyInEngine, todo: d.ToImport }) + (d.EngineReachable ? '' : ' ' + tr.importNoEngine);
+            });
+        });
+
+        function showImport(r) {
+            var tr = t();
+            if (!r.ok) { q('t2jeImportResult').textContent = errorOf(r); return; }
+            var d = r.data || {};
+            q('t2jeImportResult').textContent = fmt(tr.imported, { imported: d.imported || 0, updated: d.updated || 0, skipped: d.skipped || 0, errors: (d.errors && d.errors.length) || 0 });
+            refresh(false);
+        }
+
+        q('t2jeImportPathBtn').addEventListener('click', function () {
+            busy(q('t2jeImportPathBtn'), async function () {
+                q('t2jeImportResult').textContent = t().working;
+                showImport(await call('POST', 'Import/TorrServer', { Path: q('t2jeImportPath').value.trim() }));
+            });
+        });
+
+        q('t2jeImportFileBtn').addEventListener('click', function () { q('t2jeImportFile').click(); });
+        q('t2jeImportFile').addEventListener('change', function () {
+            var file = q('t2jeImportFile').files && q('t2jeImportFile').files[0];
+            if (!file) { return; }
+            busy(q('t2jeImportFileBtn'), async function () {
+                q('t2jeImportResult').textContent = t().working;
+                var form = new FormData();
+                form.append('db', file, 'config.db');
+                showImport(await call('POST', 'Import/TorrServer/Upload', form, true));
+                q('t2jeImportFile').value = '';
+            });
+        });
+
+        q('t2jeCacheBtn').addEventListener('click', function () {
+            busy(q('t2jeCacheBtn'), async function () {
+                var r = await call('POST', 'Import/Cache', { Path: q('t2jeCachePath').value.trim() });
+                q('t2jeCacheResult').textContent = r.ok ? t().working : errorOf(r);
+                await refreshCacheImport();
+            });
+        });
+
+        document.querySelectorAll('#torr2jellyPage .t2j-nav-btn[data-tab="settings"]').forEach(function (btn) {
+            btn.addEventListener('click', function () { refresh(true); refreshCacheImport(); });
+        });
+    }
+
+    function init() {
+        if (!section() || section().getAttribute('data-bound') === '1') { return; }
+        section().setAttribute('data-bound', '1');
+        bind();
+        applyTexts();
+        refresh(true);
+        refreshCacheImport();
+        stop();
+        timer = setInterval(function () {
+            var tab = document.getElementById('t2jTabSettings');
+            if (!section()) { stop(); return; }
+            if (appliedLang !== lang()) { applyTexts(); }
+            if (tab && !tab.classList.contains('hidden') && document.visibilityState !== 'hidden') { refresh(false); }
+        }, 10000);
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+    var page = document.getElementById('torr2jellyPage');
+    if (page) { page.addEventListener('viewshow', init); }
 })();
 </script>
 

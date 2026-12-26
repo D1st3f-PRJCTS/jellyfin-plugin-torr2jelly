@@ -1362,7 +1362,7 @@ public class Torr2JellyApiController : ControllerBase
             ActionResult failure = result.Failure switch
             {
                 SeriesTorrentFailure.Conflict => Conflict(new { error = result.Message }),
-                SeriesTorrentFailure.InvalidTarget or SeriesTorrentFailure.NoVideoFiles => BadRequest(new { error = result.Message }),
+                SeriesTorrentFailure.InvalidTarget or SeriesTorrentFailure.NoVideoFiles or SeriesTorrentFailure.InvalidSeasonMap => BadRequest(new { error = result.Message }),
                 SeriesTorrentFailure.InvalidHash => StatusCode(StatusCodes.Status502BadGateway, new { error = "TorrServer did not accept the torrent." }),
                 _ => StatusCode(StatusCodes.Status500InternalServerError, new { error = "Failed to add the torrent to the series; see the Jellyfin log for details." })
             };

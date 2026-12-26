@@ -35,6 +35,9 @@ public partial class StrmEngine
         /// <summary>The torrent has files, but none of them is a video: nothing was written.</summary>
         public bool NoVideoFiles { get; set; }
 
+        /// <summary>The torrent's season map does not fit its files (see LayoutPlanner.TryNormalizeSeasonMap): nothing was written.</summary>
+        public string? SeasonMapError { get; set; }
+
         /// <summary>A .strm was created or changed, or an obsolete one removed.</summary>
         public bool Changed { get; set; }
 
@@ -201,13 +204,18 @@ public partial class StrmEngine
                 var dirOfSeries = Canonicalize(seriesDir) ?? seriesDir;
                 var maps = oldBefore.Select(x => x.Item2).Where(e => e?.SeasonMap is { Count: > 0 } && PathEquals(Canonicalize(e.Dir) ?? e.Dir, dirOfSeries))
                     .Select(e => e!.SeasonMap!).ToList();
-                if (maps.Count > 0 && maps.All(m => m.Count == maps[0].Count && !m.Except(maps[0]).Any()))
+
+                // Only a copy numbered like the one it replaces: one already numbered by the series ("S02" for season 2)
+                // would be shifted twice.
+                var raw = LayoutPlanner.EpisodesOf(torrent.GetEffectiveFiles().Where(f => EpisodeMatcher.IsVideoFile(f.Path)).Select(f => f.Path))
+                    .Select(e => e.Season).Where(s => s > 0).ToHashSet();
+                if (maps.Count > 0 && maps.All(m => m.Count == maps[0].Count && !m.Except(maps[0]).Any()) && raw.Count > 0 && raw.All(maps[0].ContainsKey))
                 {
                     seasonMap = maps[0];
                 }
                 else if (maps.Count > 0)
                 {
-                    _logger.LogWarning("The torrents {Hash} replaces number their seasons differently; it keeps the numbers of its own files", hash);
+                    _logger.LogInformation("Torrent {Hash} keeps the season numbers of its own files: it is not numbered like the torrents it replaces", hash);
                 }
             }
 
@@ -388,6 +396,16 @@ public partial class StrmEngine
                 return result;
             }
 
+            // A map is checked against the torrent's own seasons now if the file list is known, otherwise once it is.
+            var rawSeasons = files.Count == 0 ? null : LayoutPlanner.EpisodesOf(files.Where(f => EpisodeMatcher.IsVideoFile(f.Path)).Select(f => f.Path)).Select(e => e.Season);
+            if (!LayoutPlanner.TryNormalizeSeasonMap(seasonMap, rawSeasons, out var map, out var mapError))
+            {
+                _logger.LogWarning("Not adding torrent {Hash} to series folder {Dir} with its season map: {Reason}", hash, dir, mapError);
+                result.Failure = SeriesTorrentFailure.InvalidSeasonMap;
+                result.Message = mapError;
+                return result;
+            }
+
             var entry = registeredHere ? existing! : new ManifestEntry
             {
                 Kind = ManifestEntry.KindSeries,
@@ -399,7 +417,7 @@ public partial class StrmEngine
             };
 
             // Recorded with the registration, so that a release whose file list is not loaded yet is written by its map too.
-            if (LayoutPlanner.NormalizeSeasonMap(seasonMap) is { } map)
+            if (map != null)
             {
                 entry.SeasonMap = map;
             }
@@ -424,6 +442,13 @@ public partial class StrmEngine
             {
                 result.Failure = SeriesTorrentFailure.NoVideoFiles;
                 result.Message = "The torrent contains no video files.";
+                return result;
+            }
+
+            if (outcome.SeasonMapError != null)
+            {
+                result.Failure = SeriesTorrentFailure.InvalidSeasonMap;
+                result.Message = outcome.SeasonMapError;
                 return result;
             }
 
@@ -494,6 +519,12 @@ public partial class StrmEngine
             return true;
         }
 
+        if (outcome.SeasonMapError != null)
+        {
+            result.ErrorMessage = "The season map of this release does not fit its files: " + outcome.SeasonMapError;
+            return true;
+        }
+
         result.Success = true;
         _logger.LogDebug("Series torrent {Hash} is up to date in {Dir} ({Count} episode(s))", hash, dir, outcome.Written.Count);
         return true;
@@ -525,6 +556,15 @@ public partial class StrmEngine
         if (videoFiles.Count == 0)
         {
             outcome.NoVideoFiles = true;
+            return outcome;
+        }
+
+        // A map recorded before the file list was known is checked against it now: nothing is named by a map that would
+        // give two episodes the same name.
+        if (!LayoutPlanner.TryNormalizeSeasonMap(entry.SeasonMap, LayoutPlanner.EpisodesOf(videoFiles.Select(f => f.Path)).Select(e => e.Season), out _, out var mapError))
+        {
+            _logger.LogWarning("The season map of torrent {Hash} does not fit its files ({Reason}); nothing is written for it in {Dir}", hash, mapError, seriesDir);
+            outcome.SeasonMapError = mapError;
             return outcome;
         }
 

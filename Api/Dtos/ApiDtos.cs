@@ -142,7 +142,10 @@ public enum SeriesTorrentFailure
     NoVideoFiles,
 
     /// <summary>Writing the .strm files failed (details are in the log).</summary>
-    WriteFailed
+    WriteFailed,
+
+    /// <summary>The season map would give two episodes the same name (two seasons onto one, or onto a season the torrent keeps).</summary>
+    InvalidSeasonMap
 }
 
 public class SeriesTorrentResultDto

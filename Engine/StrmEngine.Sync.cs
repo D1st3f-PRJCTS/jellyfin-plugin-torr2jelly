@@ -723,7 +723,7 @@ public partial class StrmEngine
         {
             var fileTitle = TitleCleaner.GetEnglishOrLatinTitle(cleanTitle, originalTitle);
             return isShow
-                ? LayoutPlanner.PlanShowEpisodes(config, dir, LayoutPlanner.ShowTokens(fileTitle, originalTitle, extractedYear, rawTitle), videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash), seasonMap: entry.SeasonMap)
+                ? LayoutPlanner.PlanShowEpisodes(config, dir, LayoutPlanner.ShowTokens(fileTitle, originalTitle, extractedYear, rawTitle), videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash), seasonMap: FittingSeasonMap(entry.SeasonMap, videoFiles, hash))
                 : LayoutPlanner.PlanMovieFiles(config, dir, Path.GetFileName(dir), LayoutPlanner.MovieTokens(fileTitle, originalTitle, extractedYear, rawTitle), rawTitle, videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash));
         });
 
@@ -969,6 +969,24 @@ public partial class StrmEngine
         Notice($"torrent {hash}: TorrServer renumbered {changed.Count} file(s); the .strm files follow their files");
     }
 
+    // The season map of a torrent if it fits its files (see LayoutPlanner.TryNormalizeSeasonMap); otherwise the files'
+    // own numbers, with a warning.
+    private Dictionary<int, int>? FittingSeasonMap(IReadOnlyDictionary<int, int>? seasonMap, IEnumerable<TorrTorrentFile> videoFiles, string hash)
+    {
+        if (seasonMap == null)
+        {
+            return null;
+        }
+
+        if (LayoutPlanner.TryNormalizeSeasonMap(seasonMap, LayoutPlanner.EpisodesOf(videoFiles.Select(f => f.Path)).Select(e => e.Season), out var map, out var error))
+        {
+            return map;
+        }
+
+        _logger.LogWarning("The season map of torrent {Hash} does not fit its files ({Reason}); its own season numbers are used", hash, error);
+        return null;
+    }
+
     // The ids a torrent's previous placement knew: its manifest entry's, completed from the id NFO (movie.nfo,
     // tvshow.nfo) of its old item folder; a folder that is a category or library root has no NFO of its own.
     private static (int? Tmdb, string? Imdb, int? Tvdb) PreviousIds(ManifestEntry previous, LibraryIndexSnapshot snapshot, IReadOnlyList<CategoryRoot> managedRoots)
@@ -1141,7 +1159,7 @@ public partial class StrmEngine
         {
             var showTokens = LayoutPlanner.ShowTokens(fileTitle, originalTitle, extractedYear, rawTitle);
             itemDir = Path.Combine(categoryDir, LayoutPlanner.ShowFolderName(config, showTokens, rawTitle, fileTitle, extractedYear, hash));
-            plan = LayoutPlanner.PlanShowEpisodes(config, itemDir, showTokens, videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash), warnings, previous?.SeasonMap);
+            plan = LayoutPlanner.PlanShowEpisodes(config, itemDir, showTokens, videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash), warnings, FittingSeasonMap(previous?.SeasonMap, videoFiles, hash));
         }
         else
         {

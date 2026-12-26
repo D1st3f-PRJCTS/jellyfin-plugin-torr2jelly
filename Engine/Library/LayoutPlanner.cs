@@ -299,15 +299,10 @@ internal static class LayoutPlanner
         var epFileTemplate = !string.IsNullOrWhiteSpace(config.ShowEpisodeFileTemplate) ? config.ShowEpisodeFileTemplate : DefaultEpisodeFileTemplate;
 
         var ordered = videoFiles.OrderBy(f => f.Path, NaturalOrder.Instance).ToList();
-        var episodeInfos = ordered.Select(f => EpisodeMatcher.ParseEpisodeInfo(f.Path, 0)).ToList();
-        EpisodeMatcher.AssignFallbackEpisodeNumbers(episodeInfos);
 
         // The season of the series, not of the files (a season released as a title of its own): every name below
         // (season folder, {Season}, {EpisodeTag}) and the planned season use it.
-        foreach (var info in episodeInfos)
-        {
-            info.SeasonNumber = MapSeason(seasonMap, info.SeasonNumber);
-        }
+        var episodeInfos = ParseInPlanOrder(ordered.Select(f => f.Path).ToList(), seasonMap);
 
         var usedPaths = new HashSet<string>(PathComparer);
         for (var i = 0; i < ordered.Count; i++)
@@ -358,6 +353,36 @@ internal static class LayoutPlanner
         return plan;
     }
 
+    /// <summary>One video file of a torrent with the season and episodes the plugin names it by.</summary>
+    public sealed record EpisodeNumbers(string Path, int Season, int Episode, int LastEpisode);
+
+    /// <summary>
+    /// The episodes of a torrent's video files exactly as the plugin names them: numbers from the file names in natural
+    /// order, numbers for files without any, and the season map applied (see <see cref="MapSeason"/>). Without a map: the
+    /// files' own seasons ("raw" seasons). Whatever counts what a release brings (episodes added, files to mark fresh,
+    /// releases superseded) should count with this, so that it agrees with the names written.
+    /// </summary>
+    public static List<EpisodeNumbers> EpisodesOf(IEnumerable<string> videoPaths, IReadOnlyDictionary<int, int>? seasonMap = null)
+    {
+        var ordered = videoPaths.OrderBy(p => p, NaturalOrder.Instance).ToList();
+        var infos = ParseInPlanOrder(ordered, seasonMap);
+        return ordered.Select((path, i) => new EpisodeNumbers(path, infos[i].SeasonNumber, infos[i].EpisodeNumber,
+            infos[i].EndEpisodeNumber is { } end && end > infos[i].EpisodeNumber ? end : infos[i].EpisodeNumber)).ToList();
+    }
+
+    // The planner's reading of episode numbers, for paths already in natural order.
+    private static List<EpisodeInfo> ParseInPlanOrder(IReadOnlyList<string> orderedPaths, IReadOnlyDictionary<int, int>? seasonMap)
+    {
+        var infos = orderedPaths.Select(p => EpisodeMatcher.ParseEpisodeInfo(p, 0)).ToList();
+        EpisodeMatcher.AssignFallbackEpisodeNumbers(infos);
+        foreach (var info in infos)
+        {
+            info.SeasonNumber = MapSeason(seasonMap, info.SeasonNumber);
+        }
+
+        return infos;
+    }
+
     /// <summary>
     /// The season of the series for a season of a torrent's files: <paramref name="season"/> itself without a map, for a
     /// season the map does not name, and always for specials (season 0).
@@ -366,8 +391,49 @@ internal static class LayoutPlanner
         season > 0 && seasonMap != null && seasonMap.TryGetValue(season, out var mapped) && mapped > 0 ? mapped : season;
 
     /// <summary>
+    /// A season map as the manifest keeps it, checked against the torrent's own seasons (<paramref name="rawSeasons"/>,
+    /// from <see cref="EpisodesOf"/> without a map; null while the file list is not known). Refused (false, with the
+    /// reason) when two seasons would become one, or when a season would become one the torrent already has and keeps:
+    /// either way two different episodes would get the same name. True with null when there is no map to keep.
+    /// </summary>
+    public static bool TryNormalizeSeasonMap(IReadOnlyDictionary<int, int>? seasonMap, IEnumerable<int>? rawSeasons, out Dictionary<int, int>? normalized, out string? error)
+    {
+        normalized = NormalizeSeasonMap(seasonMap);
+        error = null;
+        if (normalized == null)
+        {
+            return true;
+        }
+
+        var merged = normalized.GroupBy(kv => kv.Value).FirstOrDefault(g => g.Count() > 1);
+        if (merged != null)
+        {
+            error = $"Seasons {string.Join(" and ", merged.Select(kv => kv.Key).OrderBy(k => k))} would both become season {merged.Key}.";
+        }
+        else if (rawSeasons != null)
+        {
+            var map = normalized;
+            var kept = rawSeasons.Where(s => s > 0 && !map.ContainsKey(s)).ToHashSet();
+            var onto = map.Where(kv => kept.Contains(kv.Value)).OrderBy(kv => kv.Key).Select(kv => (int?)kv.Key).FirstOrDefault();
+            if (onto is { } season)
+            {
+                error = $"Season {season} would become season {map[season]}, which the torrent already has.";
+            }
+        }
+
+        if (error != null)
+        {
+            normalized = null;
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// A season map as the manifest keeps it: only seasons above 0 on both sides that actually change (specials are
-    /// never renumbered, nothing becomes a special); null when nothing is left.
+    /// never renumbered, nothing becomes a special); null when nothing is left. Not checked against a torrent's files:
+    /// see <see cref="TryNormalizeSeasonMap"/>.
     /// </summary>
     public static Dictionary<int, int>? NormalizeSeasonMap(IReadOnlyDictionary<int, int>? seasonMap)
     {

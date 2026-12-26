@@ -516,6 +516,23 @@ public static partial class HotfixTests
         }
     }
 
+    // A body that never delivers a byte: the server sent its headers and then hung.
+    private sealed class HangingStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) { Thread.Sleep(Timeout.Infinite); return 0; }
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) { await Task.Delay(Timeout.Infinite, ct); return 0; }
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) { await Task.Delay(Timeout.Infinite, ct); return 0; }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     private static HttpResponseMessage Redirect(string location)
     {
         var r = new HttpResponseMessage(HttpStatusCode.Found);
@@ -581,6 +598,32 @@ public static partial class HotfixTests
         fac = new ScriptedFactory { Respond = u => u.Host == "indexer.test" ? Redirect("http://elsewhere.test/f") : Ok(torrent) };
         await Make(fac).ResolveAsync("http://indexer.test/1/download?link=abc");
         check(fac.Requests.Count == 2 && !fac.Requests[1].ToString().Contains("k3y"), "S1: the key is not carried to a redirect target");
+
+        // A server that sends its headers and then hangs must not hold the caller (which may hold a lock) forever.
+        var savedTimeout = TorrentLinkResolver.FetchTimeout;
+        TorrentLinkResolver.FetchTimeout = TimeSpan.FromMilliseconds(300);
+        try
+        {
+            fac = new ScriptedFactory { Respond = _ => new(HttpStatusCode.OK) { Content = new StreamContent(new HangingStream()) } };
+            var hang = Make(fac).ResolveAsync("http://tracker.test/dl/1.torrent", CancellationToken.None);
+            var finished = await Task.WhenAny(hang, Task.Delay(TimeSpan.FromSeconds(10))) == hang;
+            check(finished && hang.Result.Success && hang.Result.TorrentFile == null && fac.Requests.Count == 1,
+                "S1: a body that hangs after the headers times out (CancellationToken.None), the link is left to TorrServer");
+
+            using var cancelled = new CancellationTokenSource();
+            fac = new ScriptedFactory { Respond = _ => new(HttpStatusCode.OK) { Content = new StreamContent(new HangingStream()) } };
+            TorrentLinkResolver.FetchTimeout = TimeSpan.FromSeconds(30);
+            var pending = Make(fac).ResolveAsync("http://tracker.test/dl/1.torrent", cancelled.Token);
+            cancelled.CancelAfter(200);
+            var threw = false;
+            try { await pending.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (OperationCanceledException) { threw = true; }
+            check(threw, "S1: a real cancellation by the caller still propagates");
+        }
+        finally
+        {
+            TorrentLinkResolver.FetchTimeout = savedTimeout;
+        }
     }
 
     // ---------------------------------------------------------------- F13

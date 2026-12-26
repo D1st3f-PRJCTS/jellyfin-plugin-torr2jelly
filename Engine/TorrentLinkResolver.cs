@@ -171,11 +171,19 @@ public sealed class TorrentLinkResolver
 
     private const int MaxRedirects = 3;
 
+    /// <summary>
+    /// The whole download (every hop, headers and body) must finish within this time. HttpClient.Timeout does not
+    /// cover a body read with ResponseHeadersRead, and callers may pass CancellationToken.None while they hold a lock.
+    /// </summary>
+    internal static TimeSpan FetchTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
     // Downloads the link exactly once, following redirects by hand: a 3xx to a magnet link yields the magnet, a 3xx
     // to http(s) is followed (at most MaxRedirects times), a 200 with a valid .torrent body yields the file. Anything
     // else (an error, a timeout, a body that is no torrent) yields neither and leaves the link to TorrServer.
     private async Task<(string? Magnet, byte[]? File)> FetchOnceAsync(string url, CancellationToken cancellationToken)
     {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(FetchTimeout);
         try
         {
             var client = _httpClientFactory.CreateClient(HttpClientName);
@@ -183,7 +191,7 @@ public sealed class TorrentLinkResolver
             for (var hop = 0; hop <= MaxRedirects; hop++)
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, current);
-                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
 
                 var status = (int)response.StatusCode;
                 if (status >= 300 && status < 400)
@@ -220,7 +228,7 @@ public sealed class TorrentLinkResolver
                     return (null, null);
                 }
 
-                var body = await ReadLimitedAsync(response, cancellationToken);
+                var body = await ReadLimitedAsync(response, timeout.Token);
                 return body != null && TorrentFile.TryGetInfoHash(body, out _) ? (null, body) : (null, null);
             }
 

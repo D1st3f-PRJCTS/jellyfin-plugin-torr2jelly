@@ -329,3 +329,95 @@ func TestSignalsShutDownCleanly(t *testing.T) {
 		})
 	}
 }
+
+// Off loopback the engine refuses to start without an API token.
+func TestListenOffLoopbackNeedsToken(t *testing.T) {
+	data, cache := dirs(t)
+	for _, addr := range []string{"0.0.0.0:0", ":0", "[::]:0"} {
+		p := start(t, nil, "serve", "--data-dir", data, "--cache-dir", cache, "--listen", addr, "--log-level", "warn")
+		code := p.wait(t, 15*time.Second)
+		if code != 2 || !strings.Contains(p.stderr.String(), "API token") {
+			t.Errorf("%s: exit %d stderr %q", addr, code, p.stderr)
+		}
+	}
+	// loopback and localhost need none
+	p := start(t, nil, "serve", "--data-dir", data, "--cache-dir", cache, "--listen", "localhost:0", "--exit-with-stdin", "--log-level", "warn")
+	waitInfo(t, p, data)
+	p.stdin.Close()
+	if code := p.wait(t, 15*time.Second); code != 0 {
+		t.Errorf("localhost: exit %d stderr %q", code, p.stderr)
+	}
+}
+
+func TestListenOffLoopbackWithTokenFile(t *testing.T) {
+	data, cache := dirs(t)
+	tf := filepath.Join(t.TempDir(), "token")
+	os.WriteFile(tf, []byte("synthetic-token\n"), 0o600)
+	p := start(t, []string{"T2J_API_TOKEN_FILE=" + tf}, "serve", "--data-dir", data, "--cache-dir", cache, "--listen", "0.0.0.0:0", "--exit-with-stdin", "--log-level", "warn")
+	addr := waitInfo(t, p, data)
+	_, port, _ := net.SplitHostPort(addr)
+	url := "http://127.0.0.1:" + port + "/t2j/config"
+	do := func(auth string) int {
+		req, _ := http.NewRequest("PATCH", url, strings.NewReader(`{}`))
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if c := do(""); c != 401 {
+		t.Errorf("PATCH without token: %d", c)
+	}
+	if c := do("Bearer synthetic-token"); c != 200 {
+		t.Errorf("PATCH with token: %d", c)
+	}
+	// the debug dump needs the token as well, and is available with it
+	req, _ := http.NewRequest("GET", "http://127.0.0.1:"+port+"/t2j/debug/client", nil)
+	req.Header.Set("Authorization", "Bearer synthetic-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Errorf("debug/client with token: %d", resp.StatusCode)
+	}
+	// the token file may also come from the environment-less flag
+	p.stdin.Close()
+	if code := p.wait(t, 15*time.Second); code != 0 {
+		t.Errorf("exit %d stderr %q", code, p.stderr)
+	}
+}
+
+// PATCH rewrites config.json with the explicit layer only: what the file had plus the patch, not
+// the defaults and the environment.
+func TestPatchKeepsConfigFileSparse(t *testing.T) {
+	data, cache := dirs(t)
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	os.WriteFile(cfgPath, []byte(`{"seeding":{"ratio":2}}`), 0o600)
+	p := start(t, []string{"T2J_PEER_PORT=0"}, "serve", "--data-dir", data, "--cache-dir", cache, "--listen", "127.0.0.1:0", "--config", cfgPath, "--exit-with-stdin", "--log-level", "warn")
+	addr := waitInfo(t, p, data)
+	req, _ := http.NewRequest("PATCH", "http://"+addr+"/t2j/config", strings.NewReader(`{"log":{"level":"debug"}}`))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("PATCH %d", resp.StatusCode)
+	}
+	b, _ := os.ReadFile(cfgPath)
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("%v\n%s", err, b)
+	}
+	if len(m) != 3 || m["api_version"] != float64(1) || m["seeding"].(map[string]any)["ratio"] != float64(2) || m["log"].(map[string]any)["level"] != "debug" {
+		t.Errorf("config.json: %s", b)
+	}
+	p.stdin.Close()
+	p.wait(t, 15*time.Second)
+}

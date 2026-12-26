@@ -299,6 +299,9 @@ public class StrmEngine
     /// </summary>
     public event Action<IReadOnlyList<string>>? StrmFilesWritten;
 
+    // Set while a sync writes placeholder .strm files (file list not loaded yet): those raise no StrmFilesWritten.
+    private static readonly AsyncLocal<bool> SuppressStrmEvents = new();
+
     public StrmEngine(
         ILogger<StrmEngine> logger,
         ILibraryManager libraryManager,
@@ -713,6 +716,12 @@ public class StrmEngine
     {
         var canonical = Canonicalize(path);
         return canonical != null && FindContainingRoot(roots, canonical) != null;
+    }
+
+    /// <summary>True when <paramref name="path"/> lies inside one of the plugin's category folders (not merely a library).</summary>
+    public bool IsPathInsideCategoryRoots(string path)
+    {
+        return !string.IsNullOrWhiteSpace(path) && Path.IsPathRooted(path) && IsInsideAnyRoot(GetCategoryRoots(), path);
     }
 
     /// <summary>Returns the configured category whose resolved root contains <paramref name="path"/> (longest root wins).</summary>
@@ -1381,9 +1390,20 @@ public class StrmEngine
 
             Directory.CreateDirectory(categoryDir);
 
-            var changed = isShow
-                ? await SyncShowAsync(config, hash, rawTitle, cleanTitle, originalTitle, extractedYear, categoryDir, videoFiles, posterUrl, tmdbId, imdbId, result, ct)
-                : await SyncMovieAsync(config, hash, rawTitle, cleanTitle, originalTitle, extractedYear, categoryDir, videoFiles, posterUrl, tmdbId, imdbId, result, ct);
+            // A placeholder .strm (no file list yet) points at a guessed file index: nothing to probe there.
+            var suppressedBefore = SuppressStrmEvents.Value;
+            SuppressStrmEvents.Value = suppressedBefore || isPlaceholder;
+            bool changed;
+            try
+            {
+                changed = isShow
+                    ? await SyncShowAsync(config, hash, rawTitle, cleanTitle, originalTitle, extractedYear, categoryDir, videoFiles, posterUrl, tmdbId, imdbId, result, ct)
+                    : await SyncMovieAsync(config, hash, rawTitle, cleanTitle, originalTitle, extractedYear, categoryDir, videoFiles, posterUrl, tmdbId, imdbId, result, ct);
+            }
+            finally
+            {
+                SuppressStrmEvents.Value = suppressedBefore;
+            }
 
             result.Success = true;
 
@@ -4645,7 +4665,7 @@ public class StrmEngine
     private async Task<bool> WriteStrmAsync(string strmPath, string content, CancellationToken ct)
     {
         var changed = await WriteTextIfChangedAsync(strmPath, content, ct);
-        if (changed)
+        if (changed && !SuppressStrmEvents.Value)
         {
             try
             {

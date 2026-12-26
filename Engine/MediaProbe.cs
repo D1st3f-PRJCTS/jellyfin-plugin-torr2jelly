@@ -464,7 +464,8 @@ public sealed class MediaProbeService : IHostedService, IDisposable
         {
             if (TryParseStream(ReadStrm(path), out var hash, out var fileIndex))
             {
-                _pending.AddOrUpdate(path, _ => new PendingProbe(hash, fileIndex, now), (_, old) => old with { Hash = hash, Index = fileIndex });
+                // A rewrite starts over: whether the earlier torrent was active says nothing about this one.
+                _pending.AddOrUpdate(path, _ => new PendingProbe(hash, fileIndex, now), (_, old) => old with { Hash = hash, Index = fileIndex, CreatedUtc = now, ActiveAtWrite = false });
                 hashes.Add(hash);
             }
         }
@@ -541,6 +542,15 @@ public sealed class MediaProbeService : IHostedService, IDisposable
                 }
 
                 _pending.TryRemove(path, out _);
+
+                // The file may have changed since it was noted (another torrent, or a rollback to a placeholder).
+                if (!TryParseStream(ReadStrm(path), out var hash, out var fileIndex)
+                    || !string.Equals(hash, pending.Hash, StringComparison.OrdinalIgnoreCase)
+                    || fileIndex != pending.Index)
+                {
+                    continue;
+                }
+
                 await ProcessNewAsync(path, item, pending, ct);
             }
 
@@ -754,12 +764,13 @@ public sealed class MediaProbeService : IHostedService, IDisposable
 
     /// <summary>
     /// Writes the result into the existing NFO(s) of the .strm (see <see cref="StreamDetailsNfo.ResolveTargets"/>), only
-    /// when <see cref="PluginConfiguration.WriteStreamDetailsNfo"/> is on and only inside the plugin's managed roots.
+    /// when <see cref="PluginConfiguration.WriteStreamDetailsNfo"/> is on and only inside the plugin's category folders,
+    /// never elsewhere in a library (where the NFOs are not the plugin's).
     /// </summary>
     private async Task<bool> ApplyToNfoAsync(string strmPath, BaseItem item, MediaProbeResult result, CancellationToken ct)
     {
         var isEpisode = item is Episode;
-        if (!Config.WriteStreamDetailsNfo || (!isEpisode && item is not Movie) || !_engine.IsPathInsideManagedRoots(strmPath))
+        if (!Config.WriteStreamDetailsNfo || (!isEpisode && item is not Movie) || !_engine.IsPathInsideCategoryRoots(strmPath))
         {
             return false;
         }

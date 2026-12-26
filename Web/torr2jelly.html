@@ -17,6 +17,9 @@
 #torr2jellyPage .t2j-dot.is-ok { background: var(--jf-palette-success-main, #66bb6a); }
 #torr2jellyPage .t2j-dot.is-error { background: var(--jf-palette-error-main, #c62828); }
 #torr2jellyPage .t2j-error { color: var(--jf-palette-error-main, #c62828); }
+#torr2jellyPage #t2jOrphanPanel { margin: .8em 0; padding: .8em 1em; border: 1px solid rgba(128,128,128,.4); border-radius: .3em; }
+#torr2jellyPage .t2j-orphan-list { max-height: 18em; overflow: auto; margin: .5em 0; font-size: .85em; word-break: break-all; }
+#torr2jellyPage .t2j-orphan-list div { padding: .1em 0; }
 
 /* Tabs */
 #torr2jellyPage .t2j-tabs { display: flex; overflow-x: auto; scrollbar-width: none; margin: 0 0 1em; }
@@ -227,6 +230,7 @@
             </div>
         </div>
         <div class="fieldDescription" id="dashTableDesc">Streamed on the fly to Jellyfin players. Change category or delete torrents below.</div>
+        <div id="t2jOrphanPanel" class="hidden" role="region" aria-live="polite"></div>
         <div id="torrentsEmptyNotice" class="fieldDescription"><span id="emptyTorrentsMsg">No active torrents. Use the Search or Add magnet tab to add movies or series.</span></div>
         <div class="paperList" id="torrentsListTable"></div>
     </div>
@@ -621,6 +625,18 @@
             addToAuto: 'Auto (by release type)',
             categoryField: 'Category',
             scanning: 'Scanning...',
+            orphanTitle: 'Files of torrents TorrServer no longer has',
+            orphanSummary: '{n} .strm file(s) of {t} torrent(s) would be deleted. Nothing has been deleted yet.',
+            orphanNone: 'Library synced. No orphaned files.',
+            orphanRefusedEmpty: 'TorrServer returned no torrents, so nothing will be deleted.',
+            orphanRefusedMismatch: '{t} of the library\'s {l} torrents are missing from TorrServer\'s list ({s} torrents). This looks like another or a reset TorrServer, so nothing will be deleted.',
+            orphanOverThreshold: 'This is more than {max} files or {pct}% of the library. Confirm separately to delete them.',
+            orphanForceLabel: 'Yes, I checked the list and want to delete all {n} files',
+            orphanDeleteBtn: 'Delete {n} files',
+            orphanCancelBtn: 'Keep them',
+            orphanConfirm: 'Delete {n} .strm files? This cannot be undone.',
+            orphanDeleted: 'Deleted {n} orphaned files.',
+            orphanTruncated: 'Only the first {k} files are listed.',
             testing: 'Testing...',
             notChecked: 'Not checked',
             prowlarrConnected: 'Connected ({n} indexers)',
@@ -844,6 +860,18 @@
             addToAuto: 'Авто (за типом релізу)',
             categoryField: 'Категорія',
             scanning: 'Сканування...',
+            orphanTitle: 'Файли торентів, яких уже немає в TorrServer',
+            orphanSummary: 'Буде видалено {n} файл(ів) .strm з {t} торент(ів). Поки нічого не видалено.',
+            orphanNone: 'Медіатеку синхронізовано. Осиротілих файлів немає.',
+            orphanRefusedEmpty: 'TorrServer не повернув жодного торента, тому нічого не буде видалено.',
+            orphanRefusedMismatch: '{t} з {l} торентів медіатеки немає у списку TorrServer ({s} торентів). Схоже на інший або скинутий TorrServer, тому нічого не буде видалено.',
+            orphanOverThreshold: 'Це більше ніж {max} файлів або {pct}% медіатеки. Для видалення потрібне окреме підтвердження.',
+            orphanForceLabel: 'Так, я перевірив список і хочу видалити всі {n} файлів',
+            orphanDeleteBtn: 'Видалити {n} файлів',
+            orphanCancelBtn: 'Залишити',
+            orphanConfirm: 'Видалити {n} файлів .strm? Це не можна скасувати.',
+            orphanDeleted: 'Видалено {n} осиротілих файлів.',
+            orphanTruncated: 'Показано лише перші {k} файлів.',
             testing: 'Перевіряємо...',
             notChecked: 'Не перевірено',
             prowlarrConnected: 'Підключено ({n} трекерів)',
@@ -2550,16 +2578,105 @@
         }
     };
 
-    // Library sync
+    // Library sync. The scan never deletes anything: it answers with a dry run of the orphan clean-up, which is
+    // shown here and only carried out after an explicit confirmation (a second one above the threshold).
+    function fmtT(text, vars) {
+        return String(text || '').replace(/\{(\w+)\}/g, function (m, k) { return vars && vars[k] !== undefined ? String(vars[k]) : m; });
+    }
+
+    // The host may serialise the answer in camelCase or PascalCase: read it as PascalCase either way.
+    function pascalKeys(v) {
+        if (Array.isArray(v)) return v.map(pascalKeys);
+        if (!v || typeof v !== 'object') return v;
+        var o = {};
+        Object.keys(v).forEach(function (k) { o[k.charAt(0).toUpperCase() + k.slice(1)] = pascalKeys(v[k]); });
+        return o;
+    }
+
+    function hideOrphanPanel() {
+        var page = getPage();
+        var panel = page ? page.querySelector('#t2jOrphanPanel') : null;
+        if (!panel) return;
+        panel.innerHTML = '';
+        panel.classList.add('hidden');
+    }
+
+    function renderOrphanPanel(orphans) {
+        var page = getPage();
+        var panel = page ? page.querySelector('#t2jOrphanPanel') : null;
+        if (!panel) return;
+        var t = tr();
+        orphans = pascalKeys(orphans);
+        if (!orphans || (!orphans.Refused && !orphans.Count)) {
+            hideOrphanPanel();
+            showToast(t.orphanNone);
+            return;
+        }
+        var vars = { n: orphans.Count, t: orphans.Torrents, l: orphans.LibraryTorrents, s: orphans.ServerTorrents, max: orphans.MaxFiles, pct: orphans.MaxPercent, k: (orphans.Files || []).length };
+        var html = '<h3 class="sectionTitle">' + escapeHtml(t.orphanTitle) + '</h3>';
+        if (orphans.Refused === 'server_empty' || orphans.Refused === 'server_mismatch') {
+            html += '<div class="fieldDescription t2j-error">' + escapeHtml(fmtT(orphans.Refused === 'server_empty' ? t.orphanRefusedEmpty : t.orphanRefusedMismatch, vars)) + '</div>';
+            html += '<button type="button" is="emby-button" class="button-flat" data-t2j-orphan="cancel"><span>' + escapeHtml(t.close || 'OK') + '</span></button>';
+            panel.innerHTML = html;
+            panel.classList.remove('hidden');
+            panel.querySelector('[data-t2j-orphan="cancel"]').addEventListener('click', hideOrphanPanel);
+            return;
+        }
+        html += '<div class="fieldDescription">' + escapeHtml(fmtT(t.orphanSummary, vars)) + '</div>';
+        html += '<div class="t2j-orphan-list">' + (orphans.Files || []).map(function (f) { return '<div>' + escapeHtml(f.Path) + '</div>'; }).join('') + '</div>';
+        if (orphans.Truncated) html += '<div class="fieldDescription">' + escapeHtml(fmtT(t.orphanTruncated, vars)) + '</div>';
+        if (orphans.RequiresForce) {
+            html += '<div class="fieldDescription t2j-error">' + escapeHtml(fmtT(t.orphanOverThreshold, vars)) + '</div>';
+            html += '<label class="checkboxContainer"><input type="checkbox" data-t2j-orphan="force"><span>' + escapeHtml(fmtT(t.orphanForceLabel, vars)) + '</span></label>';
+        }
+        html += '<div class="t2j-testRow">' +
+            '<button type="button" is="emby-button" class="raised" data-t2j-orphan="delete"' + (orphans.RequiresForce ? ' disabled' : '') + '><span>' + escapeHtml(fmtT(t.orphanDeleteBtn, vars)) + '</span></button>' +
+            '<button type="button" is="emby-button" class="button-flat" data-t2j-orphan="cancel"><span>' + escapeHtml(t.orphanCancelBtn) + '</span></button>' +
+            '</div>';
+        panel.innerHTML = html;
+        panel.classList.remove('hidden');
+        var del = panel.querySelector('[data-t2j-orphan="delete"]');
+        var force = panel.querySelector('[data-t2j-orphan="force"]');
+        if (force) force.addEventListener('change', function () { del.disabled = !force.checked; });
+        panel.querySelector('[data-t2j-orphan="cancel"]').addEventListener('click', hideOrphanPanel);
+        del.addEventListener('click', async function () {
+            if (!window.confirm(fmtT(t.orphanConfirm, vars))) return;
+            del.disabled = true;
+            try {
+                var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Library/PurgeOrphans'), {
+                    method: 'POST',
+                    headers: getAuthHeaders(),
+                    body: JSON.stringify({ Token: orphans.Token, Force: !!(force && force.checked) })
+                });
+                if (res.ok) {
+                    var data = pascalKeys(await res.json().catch(function () { return {}; }));
+                    hideOrphanPanel();
+                    showToast(fmtT(tr().orphanDeleted, { n: data.Deleted }));
+                    loadTorrents(true);
+                    checkStatus();
+                } else {
+                    showToast(await readHttpError(res));
+                    hideOrphanPanel();
+                }
+            } catch (e) {
+                showToast(e.message);
+                del.disabled = false;
+            }
+        });
+    }
+
     async function syncLibrary(buttonEl, textEl) {
         if (buttonEl) buttonEl.disabled = true;
         if (textEl) textEl.textContent = tr().scanning;
+        hideOrphanPanel();
         try {
             var res = await fetch(getApiUrl('Plugins/Torr2Jelly/Library/Scan'), { method: 'POST', headers: getAuthHeaders() });
             if (!res.ok) {
-                // e.g. 502 when TorrServer is unreachable: the server purges nothing in that case.
+                // e.g. 502 when TorrServer is unreachable: the server removes nothing in that case.
                 showToast('Library scan failed: ' + (await readHttpError(res)));
             } else {
+                var data = await res.json().catch(function () { return {}; });
+                renderOrphanPanel(data.orphans || data.Orphans);
                 loadTorrents(true);
                 checkStatus();
             }

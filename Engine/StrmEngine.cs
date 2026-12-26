@@ -50,6 +50,49 @@ public class FullSyncReport
     public List<string> Errors { get; set; } = new();
 }
 
+/// <summary>One .strm file of a torrent that TorrServer no longer lists.</summary>
+public class OrphanFile
+{
+    public string Hash { get; set; } = string.Empty;
+    public string Path { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Dry run of the orphan clean-up: which .strm files would go, and whether the clean-up is allowed at all.
+/// Nothing is deleted while building it.
+/// </summary>
+public class OrphanPlan
+{
+    /// <summary>TorrServer returned no torrent with a valid hash: never a reason to delete anything.</summary>
+    public const string RefusedServerEmpty = "server_empty";
+
+    /// <summary>More than half of the library's torrents are missing from the list: another or a reset TorrServer.</summary>
+    public const string RefusedServerMismatch = "server_mismatch";
+
+    /// <summary>The clean-up is over the threshold and was not confirmed separately.</summary>
+    public const string RefusedNeedsForce = "needs_force";
+
+    public List<OrphanFile> Files { get; set; } = new();
+
+    /// <summary>.strm files in the library that carry a torrent hash.</summary>
+    public int LibraryFiles { get; set; }
+
+    /// <summary>Distinct torrent hashes in the library.</summary>
+    public int LibraryTorrents { get; set; }
+
+    /// <summary>Valid torrents in TorrServer's list.</summary>
+    public int ServerTorrents { get; set; }
+
+    /// <summary>Library hashes missing from TorrServer's list.</summary>
+    public int OrphanTorrents { get; set; }
+
+    /// <summary>A fixed code when the clean-up must not run (see the Refused* constants), else null.</summary>
+    public string? Refused { get; set; }
+
+    /// <summary>More files than <see cref="StrmEngine.OrphanPurgeMaxFiles"/> or <see cref="StrmEngine.OrphanPurgeMaxPercent"/> % of the library.</summary>
+    public bool OverThreshold { get; set; }
+}
+
 /// <summary>Outcome of <see cref="StrmEngine.CreateMoviePlaceholderAsync"/> for one movie.</summary>
 public class PlaceholderResult
 {
@@ -178,6 +221,21 @@ public class StrmEngine
     // A .strm younger than this is never purged as an orphan: it may belong to a torrent that was added after the
     // torrent list used by the purge was fetched.
     private static readonly TimeSpan OrphanGracePeriod = TimeSpan.FromMinutes(2);
+
+    /// <summary>An orphan clean-up of more files than this needs a separate confirmation.</summary>
+    public const int OrphanPurgeMaxFiles = 20;
+
+    /// <summary>An orphan clean-up of more than this share (%) of the library's .strm files needs a separate confirmation.</summary>
+    public const int OrphanPurgeMaxPercent = 10;
+
+    /// <summary>
+    /// When more than this share (%) of the library's torrents is missing from TorrServer's list, the list is taken
+    /// for another or a reset TorrServer and nothing is cleaned up, confirmed or not (libraries of at least
+    /// <see cref="ServerMismatchMinTorrents"/> torrents).
+    /// </summary>
+    public const int ServerMismatchPercent = 50;
+
+    public const int ServerMismatchMinTorrents = 10;
 
     private static readonly StringComparison PathComparison =
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -958,6 +1016,135 @@ public class StrmEngine
         finally { _lock.Release(); }
     }
 
+    /// <summary>
+    /// Syncs every torrent of a fresh TorrServer list (nothing is deleted), then builds the dry run of the orphan
+    /// clean-up on the library as it is after the sync. Throws <see cref="InvalidOperationException"/> when
+    /// TorrServer did not return its list.
+    /// </summary>
+    public async Task<(FullSyncReport Report, OrphanPlan Plan)> SyncAndPlanOrphansAsync(TorrClientService client,
+        CancellationToken ct = default)
+    {
+        await _lock.WaitAsync(ct);
+        try
+        {
+            var torrents = await client.ListTorrentsAsync(ct)
+                ?? throw new InvalidOperationException("TorrServer did not return its torrent list; nothing was changed.");
+            var report = await FullSyncCoreAsync(torrents, false, null, ct);
+            var roots = GetCategoryRoots();
+            var plan = PlanOrphansCore(BuildStrmIndexCore(roots), torrents, roots);
+            return (report, plan);
+        }
+        finally { _lock.Release(); }
+    }
+
+    /// <summary>
+    /// Deletes the confirmed orphans: only files that were in the dry run the user saw (<paramref name="approvedPaths"/>)
+    /// AND are still orphans by a fresh TorrServer list. Nothing is deleted when the fresh list is refused, or when
+    /// the files are over the threshold and <paramref name="force"/> is not set (then
+    /// <see cref="OrphanPlan.Refused"/> is <see cref="OrphanPlan.RefusedNeedsForce"/>). Throws
+    /// <see cref="InvalidOperationException"/> when TorrServer did not return its list.
+    /// </summary>
+    public async Task<(OrphanPlan Plan, int Deleted)> PurgeConfirmedOrphansAsync(TorrClientService client,
+        IReadOnlyCollection<string> approvedPaths, bool force, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(approvedPaths);
+
+        await _lock.WaitAsync(ct);
+        try
+        {
+            var torrents = await client.ListTorrentsAsync(ct)
+                ?? throw new InvalidOperationException("TorrServer did not return its torrent list; nothing was changed.");
+            var roots = GetCategoryRoots();
+            var plan = PlanOrphansCore(BuildStrmIndexCore(roots), torrents, roots);
+            if (plan.Refused != null)
+            {
+                return (plan, 0);
+            }
+
+            var approved = new HashSet<string>(approvedPaths, PathComparer);
+            plan.Files = plan.Files.Where(f => approved.Contains(f.Path)).ToList();
+            plan.OverThreshold = IsOverThreshold(plan.Files.Count, plan.LibraryFiles);
+            if (plan.OverThreshold && !force)
+            {
+                plan.Refused = OrphanPlan.RefusedNeedsForce;
+                return (plan, 0);
+            }
+
+            return (plan, DeleteOrphanFiles(plan.Files, roots, ct));
+        }
+        finally { _lock.Release(); }
+    }
+
+    internal static bool IsOverThreshold(int files, int libraryFiles)
+        => files > OrphanPurgeMaxFiles || (long)files * 100 > (long)libraryFiles * OrphanPurgeMaxPercent;
+
+    private OrphanPlan PlanOrphansCore(
+        Dictionary<string, List<string>> index,
+        IReadOnlyList<TorrTorrent> torrents,
+        IReadOnlyList<CategoryRoot> roots)
+    {
+        var plan = new OrphanPlan();
+        var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var torrent in torrents)
+        {
+            var hash = TorrentHash.Normalize(torrent?.Hash ?? string.Empty);
+            if (TorrentHash.IsValid(hash))
+            {
+                active.Add(hash);
+            }
+        }
+
+        plan.ServerTorrents = active.Count;
+        var library = index.Where(p => TorrentHash.IsValid(p.Key)).ToList();
+        plan.LibraryTorrents = library.Count;
+        plan.LibraryFiles = library.Sum(p => p.Value.Count);
+        var orphans = library.Where(p => !active.Contains(p.Key)).ToList();
+        plan.OrphanTorrents = orphans.Count;
+
+        if (active.Count == 0)
+        {
+            plan.Refused = OrphanPlan.RefusedServerEmpty;
+            return plan;
+        }
+
+        if (plan.LibraryTorrents >= ServerMismatchMinTorrents &&
+            (long)plan.OrphanTorrents * 100 > (long)plan.LibraryTorrents * ServerMismatchPercent)
+        {
+            plan.Refused = OrphanPlan.RefusedServerMismatch;
+            return plan;
+        }
+
+        var now = DateTime.UtcNow;
+        foreach (var (hash, paths) in orphans)
+        {
+            foreach (var file in paths)
+            {
+                if (!IsInsideAnyRoot(roots, file) || !FileOwnedBy(file, hash))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (now - File.GetLastWriteTimeUtc(file) < OrphanGracePeriod)
+                    {
+                        continue;
+                    }
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                plan.Files.Add(new OrphanFile { Hash = hash, Path = file });
+            }
+        }
+
+        plan.Files = plan.Files.OrderBy(f => f.Path, StringComparer.OrdinalIgnoreCase).ToList();
+        plan.OverThreshold = IsOverThreshold(plan.Files.Count, plan.LibraryFiles);
+        return plan;
+    }
+
     private async Task<FullSyncReport> FullSyncCoreAsync(
         IReadOnlyList<TorrTorrent> torrents,
         bool purgeOrphans,
@@ -1038,12 +1225,17 @@ public class StrmEngine
 
         if (purgeOrphans)
         {
-            // torrents.Count > 0 is guaranteed here (the empty list returned above).
-            report.OrphansDeleted = PurgeOrphans(index, activeHashes, roots, ct);
-            var forgotten = _altStore.RemoveWhere(h => !activeHashes.Contains(h));
-            if (forgotten > 0)
+            // Unconfirmed clean-up: only within the threshold, and never on a suspicious list.
+            var plan = PlanOrphansCore(BuildStrmIndexCore(roots), torrents, roots);
+            if (plan.Refused != null || plan.OverThreshold)
             {
-                _logger.LogInformation("Forgot {Count} alternate stream entries of torrents that no longer exist", forgotten);
+                _logger.LogWarning(
+                    "Not purging {Count} orphaned .strm file(s) of {Torrents} torrent(s) without confirmation ({Reason}; TorrServer lists {Server}, the library holds {Library})",
+                    plan.Files.Count, plan.OrphanTorrents, plan.Refused ?? "over the threshold", plan.ServerTorrents, plan.LibraryTorrents);
+            }
+            else
+            {
+                report.OrphansDeleted = DeleteOrphanFiles(plan.Files, roots, ct);
             }
         }
 
@@ -1881,54 +2073,34 @@ public class StrmEngine
         }
     }
 
-    private int PurgeOrphans(
-        Dictionary<string, List<string>> index,
-        HashSet<string> activeHashes,
-        IReadOnlyList<CategoryRoot> roots,
-        CancellationToken ct)
+    // Deletes the given orphan files (re-checked: inside a root, still owned by the hash) with their sidecar .nfo,
+    // prunes emptied folders, and forgets the alternate-stream entry of a torrent only when none of its .strm files
+    // is left.
+    private int DeleteOrphanFiles(IReadOnlyList<OrphanFile> files, IReadOnlyList<CategoryRoot> roots, CancellationToken ct)
     {
         var deleted = 0;
         var affectedDirs = new HashSet<string>(PathComparer);
-        var now = DateTime.UtcNow;
+        var touched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var (hash, paths) in index.ToList())
+        foreach (var orphan in files)
         {
-            if (activeHashes.Contains(hash) || !TorrentHash.IsValid(hash))
+            ct.ThrowIfCancellationRequested();
+
+            var file = orphan.Path;
+            if (!TorrentHash.IsValid(orphan.Hash) || !IsInsideAnyRoot(roots, file) || !FileOwnedBy(file, orphan.Hash))
             {
                 continue;
             }
 
-            foreach (var file in paths.ToList())
+            if (DeleteStrmWithSidecar(file))
             {
-                ct.ThrowIfCancellationRequested();
-
-                if (!IsInsideAnyRoot(roots, file) || !FileOwnedBy(file, hash))
+                deleted++;
+                touched.Add(orphan.Hash);
+                _logger.LogInformation("Purged orphaned .strm file for deleted torrent {Hash}: {File}", orphan.Hash, file);
+                var parentDir = Path.GetDirectoryName(file);
+                if (!string.IsNullOrWhiteSpace(parentDir))
                 {
-                    continue;
-                }
-
-                try
-                {
-                    if (now - File.GetLastWriteTimeUtc(file) < OrphanGracePeriod)
-                    {
-                        _logger.LogDebug("Not purging recently written .strm {File} yet", file);
-                        continue;
-                    }
-                }
-                catch (Exception)
-                {
-                    continue;
-                }
-
-                if (DeleteStrmWithSidecar(file))
-                {
-                    deleted++;
-                    _logger.LogInformation("Purged orphaned .strm file for deleted torrent {Hash}: {File}", hash, file);
-                    var parentDir = Path.GetDirectoryName(file);
-                    if (!string.IsNullOrWhiteSpace(parentDir))
-                    {
-                        affectedDirs.Add(parentDir);
-                    }
+                    affectedDirs.Add(parentDir);
                 }
             }
         }
@@ -1936,6 +2108,14 @@ public class StrmEngine
         if (deleted > 0)
         {
             PruneAndNotify(affectedDirs, roots);
+
+            var remaining = BuildStrmIndexCore(roots);
+            var gone = touched.Where(h => !remaining.ContainsKey(h)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var forgotten = gone.Count == 0 ? 0 : _altStore.RemoveWhere(h => gone.Contains(h));
+            if (forgotten > 0)
+            {
+                _logger.LogInformation("Forgot {Count} alternate stream entries of purged torrents", forgotten);
+            }
         }
 
         return deleted;

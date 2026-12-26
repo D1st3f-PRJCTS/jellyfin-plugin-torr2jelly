@@ -425,17 +425,34 @@ public class Torr2JellyApiController : ControllerBase
         return _searchScript;
     }
 
+    // The dry run the admin was shown last: the confirmed clean-up may only delete files from it.
+    private sealed class PendingOrphanPurge
+    {
+        public string Token { get; init; } = string.Empty;
+        public List<string> Paths { get; init; } = new();
+        public DateTime ExpiresUtc { get; init; }
+    }
+
+    private static readonly object OrphanPurgeLock = new();
+    private static PendingOrphanPurge? _pendingOrphanPurge;
+    private static readonly TimeSpan OrphanPurgeTokenLifetime = TimeSpan.FromMinutes(15);
+    private const int MaxListedOrphans = 500;
+
+    /// <summary>
+    /// Syncs the library with TorrServer's list. Nothing is deleted here: the answer carries the dry run of the
+    /// orphan clean-up (files of torrents TorrServer no longer lists) and, when the clean-up is allowed, a token
+    /// for <c>POST Library/PurgeOrphans</c>.
+    /// </summary>
     [HttpPost("Library/Scan")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status502BadGateway)]
     public async Task<ActionResult> TriggerScan(CancellationToken cancellationToken)
     {
-        // Only a list TorrServer really returned may drive the purge: a failed request must never look like
-        // "there are no torrents".
         FullSyncReport report;
+        OrphanPlan plan;
         try
         {
-            report = await _strmEngine.FullSyncFromServerAsync(_torrClient, purgeOrphans: true, cancellationToken);
+            (report, plan) = await _strmEngine.SyncAndPlanOrphansAsync(_torrClient, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -453,11 +470,121 @@ public class Torr2JellyApiController : ControllerBase
 
         _strmEngine.TriggerLibraryScan();
 
+        string? token = null;
+        lock (OrphanPurgeLock)
+        {
+            _pendingOrphanPurge = null;
+            if (plan.Refused == null && plan.Files.Count > 0)
+            {
+                token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+                _pendingOrphanPurge = new PendingOrphanPurge
+                {
+                    Token = token,
+                    Paths = plan.Files.Select(f => f.Path).ToList(),
+                    ExpiresUtc = DateTime.UtcNow + OrphanPurgeTokenLifetime
+                };
+            }
+        }
+
+        if (plan.Refused != null && plan.OrphanTorrents > 0)
+        {
+            _logger.LogWarning(
+                "Library scan: the orphan clean-up is refused ({Reason}): TorrServer lists {Server} torrent(s), {Orphans} of the library's {Library} are missing from it",
+                plan.Refused, plan.ServerTorrents, plan.OrphanTorrents, plan.LibraryTorrents);
+        }
+
         var message = report.Synced + report.Failed + report.SkippedNotReady == 0
             ? "TorrServer has no torrents; nothing was synced and no files were removed. Library scan triggered."
-            : "Library synced and scan triggered.";
+            : "Library synced and scan triggered. No files were removed.";
 
-        return Ok(new { success = true, message, report });
+        return Ok(new { success = true, message, report, orphans = OrphanPlanDto(plan, token) });
+    }
+
+    private static object OrphanPlanDto(OrphanPlan plan, string? token) => new
+    {
+        Count = plan.Files.Count,
+        Torrents = plan.OrphanTorrents,
+        LibraryFiles = plan.LibraryFiles,
+        LibraryTorrents = plan.LibraryTorrents,
+        ServerTorrents = plan.ServerTorrents,
+        Refused = plan.Refused,
+        RequiresForce = plan.OverThreshold,
+        MaxFiles = StrmEngine.OrphanPurgeMaxFiles,
+        MaxPercent = StrmEngine.OrphanPurgeMaxPercent,
+        Token = token,
+        Truncated = plan.Files.Count > MaxListedOrphans,
+        Files = plan.Files.Take(MaxListedOrphans).Select(f => new { f.Hash, f.Path }).ToList()
+    };
+
+    public class PurgeOrphansRequest
+    {
+        public string? Token { get; set; }
+
+        /// <summary>The separate confirmation for a clean-up over the threshold.</summary>
+        public bool Force { get; set; }
+    }
+
+    /// <summary>
+    /// Deletes the orphans of the last dry run (<c>POST Library/Scan</c>), after asking TorrServer again: only files
+    /// that were listed in the dry run and are still orphans go. Refused when TorrServer is unreachable, returns an
+    /// empty or suspicious list, or the clean-up is over the threshold without <c>Force</c>.
+    /// </summary>
+    [HttpPost("Library/PurgeOrphans")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status502BadGateway)]
+    public async Task<ActionResult> PurgeOrphans([FromBody] PurgeOrphansRequest? req, CancellationToken cancellationToken)
+    {
+        List<string> paths;
+        lock (OrphanPurgeLock)
+        {
+            var pending = _pendingOrphanPurge;
+            if (pending == null || pending.ExpiresUtc < DateTime.UtcNow || string.IsNullOrEmpty(req?.Token) ||
+                !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                    System.Text.Encoding.ASCII.GetBytes(pending.Token), System.Text.Encoding.ASCII.GetBytes(req.Token)))
+            {
+                return BadRequest(new { error = "The dry run expired or is unknown; scan the library again." });
+            }
+
+            paths = pending.Paths;
+        }
+
+        OrphanPlan plan;
+        int deleted;
+        try
+        {
+            (plan, deleted) = await _strmEngine.PurgeConfirmedOrphansAsync(_torrClient, paths, req!.Force, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (InvalidOperationException)
+        {
+            return StatusCode(StatusCodes.Status502BadGateway, new { error = "TorrServer did not return its list; nothing was removed." });
+        }
+
+        if (plan.Refused != null)
+        {
+            if (plan.Refused != OrphanPlan.RefusedNeedsForce)
+            {
+                lock (OrphanPurgeLock) { _pendingOrphanPurge = null; }
+            }
+
+            return StatusCode(StatusCodes.Status409Conflict, new
+            {
+                error = plan.Refused == OrphanPlan.RefusedNeedsForce
+                    ? "The clean-up is over the threshold and needs a separate confirmation; nothing was removed."
+                    : "TorrServer's list looks empty or incomplete; nothing was removed.",
+                refused = plan.Refused,
+                orphans = OrphanPlanDto(plan, null)
+            });
+        }
+
+        lock (OrphanPurgeLock) { _pendingOrphanPurge = null; }
+        _logger.LogInformation("Orphan clean-up confirmed by an administrator: {Deleted} .strm file(s) deleted", deleted);
+        return Ok(new { success = true, deleted });
     }
 
     [HttpPost("Library/ScanTargeted")]

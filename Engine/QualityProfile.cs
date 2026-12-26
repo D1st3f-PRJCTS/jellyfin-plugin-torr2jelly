@@ -16,6 +16,9 @@ public sealed class QualityProfile
 {
     private const long Megabyte = 1024L * 1024;
 
+    /// <summary>How far a release's own size may exceed a size limit before the files are read.</summary>
+    internal const double LargeMargin = 1.25;
+
     public string UkrainianAudio { get; init; } = "preferred";
     public int MaxResolution { get; init; }
     public string Hdr { get; init; } = "any";
@@ -51,8 +54,8 @@ public sealed class QualityProfile
 
     /// <summary>
     /// Judges <paramref name="release"/> by its name. <paramref name="episode"/> selects the episode size limit, applied
-    /// to <see cref="ReleaseLabelsDto.SizePerEpisode"/> (when the name does not say, the size is checked later against
-    /// the files, see <see cref="CheckSize"/>). <paramref name="forceUkrainian"/>: the release must carry Ukrainian
+    /// to <see cref="ReleaseLabelsDto.SizePerEpisode"/>; the exact size check comes once the files are known
+    /// (<see cref="CheckSize"/>). <paramref name="forceUkrainian"/>: the release must carry Ukrainian
     /// audio whatever the profile says (the switch to a Ukrainian version).
     /// </summary>
     public Verdict Evaluate(TorrentSearchResult release, bool episode, bool forceUkrainian = false)
@@ -74,11 +77,22 @@ public sealed class QualityProfile
             return new Verdict("dv_without_hdr", "Dolby Vision без шару HDR10", 0);
         }
 
+        // Before the .torrent is read only the release's size is known: the whole torrent (extras, other audio,
+        // samples), or for a pack an estimate per episode. "Too small" is certain from it (a file is never larger than
+        // its torrent); "too large" only past a margin, and exactly once the files are known (CheckSize).
         var size = episode ? labels.SizePerEpisode : release.Size > 0 ? release.Size : null;
-        var sizeVerdict = CheckSize(size, episode);
-        if (sizeVerdict != null)
+        if (size is > 0)
         {
-            return sizeVerdict.Value;
+            if (!episode && MinMovieBytes > 0 && size < MinMovieBytes)
+            {
+                return new Verdict("too_small", $"{Gb(size.Value)} < {Gb(MinMovieBytes)}", 0);
+            }
+
+            var max = episode ? MaxEpisodeBytes : MaxMovieBytes;
+            if (max > 0 && size > max * LargeMargin)
+            {
+                return new Verdict("too_large", $"≈{Gb(size.Value)} > {Gb(max)}{(episode ? " на серію" : string.Empty)}", 0);
+            }
         }
 
         return new Verdict(null, null, Score(release, labels));

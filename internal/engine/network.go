@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/anacrolix/dht/v2"
+	"github.com/anacrolix/torrent"
 
 	"t2j-stream/internal/netswitch"
 	"t2j-stream/internal/store"
@@ -124,16 +125,51 @@ func (e *Engine) reconcileNetwork(why string) {
 	}
 }
 
+// moveSockets moves the sockets to nw (and port; 0 keeps it). On a change of network, every peer
+// connection of the loaded torrents is closed as well: netswitch closes the TCP ones it tracks,
+// and this catches uTP ones (their socket changes under them) and anything else the client holds.
+func (e *Engine) moveSockets(nw netswitch.Network, port int) error {
+	changed := e.socks.Network() != nw
+	if err := e.socks.Rebind(nw, port); err != nil {
+		return err
+	}
+	if changed {
+		e.closePeerConns()
+	}
+	return nil
+}
+
+func (e *Engine) closePeerConns() int {
+	e.mu.Lock()
+	ts := make([]*torrent.Torrent, 0, len(e.active))
+	for _, a := range e.active {
+		ts = append(ts, a.t)
+	}
+	e.mu.Unlock()
+	n := 0
+	for _, t := range ts {
+		for _, pc := range t.PeerConns() {
+			pc.Close()
+			n++
+		}
+	}
+	return n
+}
+
 // reconnectTunnel (the retry loop, a changed WireGuard config) is reconcileNetwork.
 func (e *Engine) reconnectTunnel(why string) { e.reconcileNetwork(why) }
 
 // toDirectLocked moves the sockets to the host network and closes the tunnel. e.ns.reconn is held.
 func (e *Engine) toDirectLocked(why string) {
+	if e.tunnelMode() {
+		// The mode went back to tunnel meanwhile: never leave fail-closed for nothing.
+		return
+	}
 	if e.socks.Network().Name() != "direct" {
 		port := e.socks.Port()
-		if err := e.socks.Rebind(netswitch.Host{}, port); err != nil {
+		if err := e.moveSockets(netswitch.Host{}, port); err != nil {
 			e.log.Error("moving sockets to the host network", "err", err)
-			if err := e.socks.Rebind(netswitch.Host{}, 0); err != nil {
+			if err := e.moveSockets(netswitch.Host{}, 0); err != nil {
 				e.log.Error("moving sockets to the host network on a random port", "err", err)
 				return
 			}
@@ -182,7 +218,7 @@ func (e *Engine) reconnectTunnelLocked(why string) {
 	// Nothing leaves outside the tunnel while it is being (re)built.
 	port := e.socks.Port()
 	if e.socks.Network().Name() == "direct" {
-		_ = e.socks.Rebind(netswitch.Down{}, port)
+		_ = e.moveSockets(netswitch.Down{}, port)
 	}
 	nw := e.startTunnel(ctx)
 	if !e.tunnelMode() {
@@ -196,9 +232,9 @@ func (e *Engine) reconnectTunnelLocked(why string) {
 		e.toDirectLocked("mode changed during tunnel start")
 		return
 	}
-	if err := e.socks.Rebind(nw, port); err != nil {
+	if err := e.moveSockets(nw, port); err != nil {
 		e.log.Error("moving sockets to the new tunnel", "err", err)
-		_ = e.socks.Rebind(netswitch.Down{}, port)
+		_ = e.moveSockets(netswitch.Down{}, port)
 	}
 	if old != nil {
 		e.ns.mu.Lock()
@@ -272,43 +308,90 @@ func (e *Engine) natpmpGateway(t *tunnel.Tunnel) (netip.Addr, error) {
 }
 
 // clientTrackers is the tracker list given to the client for a torrent:
-//   - nothing while its info is unknown: anacrolix would announce left=-1 (a magnet's metadata
-//     then has to come from the DHT, which is off by default; add private torrents from .torrent);
-//   - for a private torrent, when network.private_tracker_hosts is set, only trackers on those
-//     hosts (a hard guard against foreign trackers, BEP 27);
+//   - private torrent (known from its info), network.private_tracker_hosts set: only trackers on
+//     those hosts (a hard guard against foreign trackers, BEP 27);
+//   - info not known yet (a magnet or bare hash), so privacy is not known either: the link's
+//     trackers except those on private_tracker_hosts (public trackers take the left=-1 anacrolix
+//     announces until the info is in). A record imported from TorrServer without info is likely
+//     private: only trackers on private_tracker_hosts, or none when that is not set;
 //   - UDP tracker host names resolved here, on the current network: anacrolix resolves them with
 //     the system resolver, which in tunnel mode would leak the lookups, and after a move from
-//     direct to tunnel would leak the "stopped" to the old names too;
+//     direct to tunnel would leak the "stopped" to the old names too. With resolve false, names
+//     are left out and counted in pending (the caller resolves them later, off the engine lock);
 //   - no wss trackers (WebTorrent is off).
-//
-// The second result is how many trackers were left out because their name did not resolve; the
-// housekeeping loop tries those again.
-func (e *Engine) clientTrackers(rec *store.Record, haveInfo bool) ([][]string, int) {
-	if rec == nil || !haveInfo {
+func (e *Engine) clientTrackers(rec *store.Record, haveInfo, resolve bool) (trs [][]string, pending int) {
+	if rec == nil {
 		return nil, 0
 	}
 	allow := e.conf().PrivateTrackerHosts
-	var out [][]string
-	unresolved := 0
-	for _, tier := range rec.Trackers {
-		var t []string
-		for _, tr := range tier {
-			if rec.Private && len(allow) > 0 && !hostInList(tr, allow) {
+	keep := func(tr string) bool {
+		switch {
+		case haveInfo && rec.Private:
+			if len(allow) > 0 && !hostInList(tr, allow) {
 				e.log.Warn("private torrent: tracker not in private_tracker_hosts, skipped", "hash", rec.Hash, "tracker", trimSecret(tr))
+				return false
+			}
+			return true
+		case haveInfo:
+			return true
+		case rec.Source == "torrserver":
+			return len(allow) > 0 && hostInList(tr, allow)
+		default:
+			return !hostInList(tr, allow)
+		}
+	}
+	// Pick, then resolve the UDP names of the picked ones in parallel.
+	type slot struct {
+		tier, i int
+		url     string
+	}
+	tiers := make([][]string, len(rec.Trackers))
+	var udp []slot
+	for ti, tier := range rec.Trackers {
+		for _, tr := range tier {
+			if !keep(tr) {
 				continue
 			}
-			r, ok, retry := e.resolveTracker(tr)
-			if ok {
-				t = append(t, r)
-			} else if retry {
-				unresolved++
+			kind, ok := trackerKind(tr)
+			if !ok {
+				continue
+			}
+			if kind == "udp-name" {
+				udp = append(udp, slot{ti, len(tiers[ti]), tr})
+			}
+			tiers[ti] = append(tiers[ti], tr)
+		}
+	}
+	resolved := make([]string, len(udp))
+	if resolve && len(udp) > 0 {
+		var wg sync.WaitGroup
+		for i, sl := range udp {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				resolved[i] = e.resolveUDPTracker(sl.url)
+			}()
+		}
+		wg.Wait()
+	}
+	for i, sl := range udp {
+		tiers[sl.tier][sl.i] = resolved[i] // "" when not resolved (or not tried)
+		if resolved[i] == "" {
+			pending++
+		}
+	}
+	for _, tier := range tiers {
+		var t []string
+		for _, tr := range tier {
+			if tr != "" {
+				t = append(t, tr)
 			}
 		}
 		if len(t) > 0 {
-			out = append(out, t)
+			trs = append(trs, t)
 		}
 	}
-	return out, unresolved
+	return trs, pending
 }
 
 func hostInList(trackerURL string, hosts []string) bool {
@@ -320,38 +403,46 @@ func hostInList(trackerURL string, hosts []string) bool {
 	return false
 }
 
-// resolveTracker returns the URL to give the client. retry: it was left out because its name did
-// not resolve (worth trying again).
-func (e *Engine) resolveTracker(tr string) (out string, ok, retry bool) {
+// trackerKind sorts a tracker URL: "http" (dialled through the network, names included), "udp"
+// (an IP literal), "udp-name" (a host name to resolve); ok false for anything else (wss).
+func trackerKind(tr string) (string, bool) {
 	u, err := url.Parse(tr)
 	if err != nil {
-		return "", false, false
+		return "", false
 	}
 	switch strings.ToLower(u.Scheme) {
-	case "udp", "udp4", "udp6":
 	case "http", "https":
-		return tr, true, false
-	default:
-		return "", false, false
+		return "http", true
+	case "udp", "udp4", "udp6":
+		if _, err := netip.ParseAddr(u.Hostname()); err == nil {
+			return "udp", true
+		}
+		return "udp-name", true
 	}
-	host := u.Hostname()
-	if _, err := netip.ParseAddr(host); err == nil {
-		return tr, true, false
+	return "", false
+}
+
+// resolveUDPTracker returns the URL with the host name replaced by an IPv4 address resolved on the
+// current network, or "".
+func (e *Engine) resolveUDPTracker(tr string) string {
+	u, err := url.Parse(tr)
+	if err != nil {
+		return ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	addrs, err := e.socks.LookupHost(ctx, host)
+	addrs, err := e.socks.LookupHost(ctx, u.Hostname())
 	if err != nil {
 		e.log.Warn("tracker host not resolved, skipped for now", "tracker", trimSecret(tr), "network", e.socks.Network().Name(), "err", err)
-		return "", false, true
+		return ""
 	}
 	for _, a := range addrs {
 		if ip, err := netip.ParseAddr(a); err == nil && ip.Is4() {
 			u.Host = net.JoinHostPort(ip.String(), u.Port())
-			return u.String(), true, false
+			return u.String()
 		}
 	}
-	return "", false, true
+	return ""
 }
 
 // retrackAll gives loaded torrents their tracker lists again (after the network changed, the
@@ -373,7 +464,7 @@ func (e *Engine) retrack(a *Active) {
 	if rec == nil {
 		return
 	}
-	trs, unresolved := e.clientTrackers(rec, a.t.Info() != nil)
+	trs, unresolved := e.clientTrackers(rec, a.t.Info() != nil, true)
 	a.t.ModifyTrackers(trs)
 	e.mu.Lock()
 	a.unresolved = unresolved

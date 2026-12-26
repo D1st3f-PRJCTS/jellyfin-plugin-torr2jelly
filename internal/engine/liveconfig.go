@@ -244,7 +244,7 @@ func (e *Engine) applyLive(old, run *config.Config, reread bool) {
 		if run.NetworkMode == "tunnel" {
 			// Fail-closed from this moment: host-network sockets and connections go now, the
 			// tunnel comes up in the background.
-			if err := e.socks.Rebind(netswitch.Down{}, e.socks.Port()); err != nil {
+			if err := e.moveSockets(netswitch.Down{}, e.socks.Port()); err != nil {
 				e.log.Error("leaving the host network", "err", err)
 			}
 		}

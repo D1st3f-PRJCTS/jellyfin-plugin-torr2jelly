@@ -13,6 +13,7 @@ import (
 
 	"t2j-stream/internal/cache"
 	"t2j-stream/internal/compat"
+	"t2j-stream/internal/config"
 	"t2j-stream/internal/store"
 )
 
@@ -63,7 +64,9 @@ func (e *Engine) load(h metainfo.Hash, reason string) (*Active, error) {
 		return nil, ErrNotFound
 	}
 	t, _ := e.cl.AddTorrentOpt(torrent.AddTorrentOpts{InfoHash: h, InfoBytes: info})
-	trs, unresolved := e.clientTrackers(rec, len(info) > 0)
+	// No name lookups under the engine lock: HTTP trackers and UDP IP literals now, UDP names
+	// resolved in the background and given by retrack.
+	trs, unresolved := e.clientTrackers(rec, len(info) > 0, false)
 	if len(trs) > 0 {
 		t.AddTrackers(trs)
 	}
@@ -80,6 +83,9 @@ func (e *Engine) load(h metainfo.Hash, reason string) (*Active, error) {
 	// anacrolix turns data download off for good after a failed write; resume it once the disk
 	// has room again instead.
 	t.SetOnWriteChunkError(func(err error) { e.onWriteError(a, err) })
+	if unresolved > 0 {
+		e.goBg(func() { e.retrack(a) })
+	}
 
 	e.M.TorrentLoads.WithLabelValues(reason).Inc()
 	e.log.Info("torrent loaded", "hash", hash, "title", rec.Title, "reason", reason, "has_info", t.Info() != nil,
@@ -187,11 +193,13 @@ func (e *Engine) addStats(hash string, du, dd int64) {
 // asks the cache to make room; housekeeping resumes it.
 func (e *Engine) onWriteError(a *Active, err error) {
 	e.M.WriteErrors.Inc()
+	// Off first, then marked: resumeWrites must never see the mark before the download is off,
+	// or it could turn the download back on only to have this turn it off for good.
+	a.t.DisallowDataDownload()
 	e.mu.Lock()
 	first := !a.writeBlocked
 	a.writeBlocked = true
 	e.mu.Unlock()
-	a.t.DisallowDataDownload()
 	e.cache.Kick()
 	if first {
 		e.log.Warn("piece write failed, download paused until the disk has room", "hash", a.hashStr, "err", err)
@@ -388,9 +396,17 @@ func (e *Engine) seedPolicy(rec *store.Record) (ratio float64, d time.Duration) 
 	if !c.SeedEnabled {
 		return 0, 0
 	}
-	ratio, d = c.SeedRatio, c.SeedTime
+	if rule, ok := e.seedRule(rec); ok {
+		return rule.Ratio, time.Duration(rule.Hours * float64(time.Hour))
+	}
+	return c.SeedRatio, c.SeedTime
+}
+
+// seedRule is the first seeding rule whose tracker host matches one of the torrent's trackers (a
+// rule with hours 0 turns seeding off for that host).
+func (e *Engine) seedRule(rec *store.Record) (config.SeedRule, bool) {
 	if rec == nil {
-		return
+		return config.SeedRule{}, false
 	}
 	for _, rule := range e.conf().SeedRules {
 		if rule.TrackerHost == "" {
@@ -399,12 +415,12 @@ func (e *Engine) seedPolicy(rec *store.Record) (ratio float64, d time.Duration) 
 		for _, tier := range rec.Trackers {
 			for _, tr := range tier {
 				if hostMatches(tr, rule.TrackerHost) {
-					return rule.Ratio, time.Duration(rule.Hours * float64(time.Hour))
+					return rule, true
 				}
 			}
 		}
 	}
-	return
+	return config.SeedRule{}, false
 }
 
 func hostMatches(trackerURL, host string) bool {
@@ -456,7 +472,11 @@ func (e *Engine) reap() {
 				a.seedPin.Set([2]int{0, a.t.NumPieces()})
 				a.seedPinRank = rec.SeedUntil
 			}
-			seeders = append(seeders, seeder{a, rec.SeedUntil, a.t.BytesMissing() > 0})
+			// A torrent owed seeding by a tracker rule (hit-and-run hosts) is exempt from the limit
+			// on incomplete seeders: stopping it early is what the rule is there to prevent.
+			rule, ruled := e.seedRule(rec)
+			ruled = ruled && rule.Hours > 0
+			seeders = append(seeders, seeder{a, rec.SeedUntil, a.t.BytesMissing() > 0 && !ruled})
 		}
 		if why != "seeding" && a.seedPin != nil {
 			a.seedPin.Release()

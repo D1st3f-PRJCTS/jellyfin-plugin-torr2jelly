@@ -484,6 +484,30 @@ public static partial class Phase3Tests
             check(rec2.Got.Count == 3, "health: a zero threshold turns the disk check off");
             await n2.StopAsync(default);
             await notifier.StopAsync(default);
+
+            // the name of the backend follows the mode
+            var oldMode = cfg.Engine.Mode;
+            try
+            {
+                foreach (var (mode, down, back) in new[] { ("Embedded", "⚠️ Вбудований двигун недоступний", "✅ Вбудований двигун знову доступний"), ("External", "⚠️ TorrServer недоступний", "✅ TorrServer знову доступний") })
+                {
+                    cfg.Engine.Mode = mode;
+                    var rec3 = new RecordingChannel();
+                    var n3 = new Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier(new[] { rec3 }, NullLogger<Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.Notifier>.Instance) { Clock = () => t, SendGap = TimeSpan.Zero };
+                    await n3.StartAsync(default);
+                    var up3 = false;
+                    var m3 = new Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.HealthMonitor(n3, daemon, tasks, f.AppPaths, NullLogger<Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.HealthMonitor>.Instance)
+                    { Clock = () => t, IsTorrServerUp = () => up3, FreeBytes = _ => free };
+                    m3.Check(); t = t.AddMinutes(6); m3.Check();
+                    up3 = true; t = t.AddMinutes(1); m3.Check();
+                    n3.Publish(Jellyfin.Plugin.Torr2Jelly.Engine.Notifications.NotificationKind.Test, "end3" + mode);
+                    for (var i = 0; i < 200 && !rec3.Got.ToArray().Any(g => g.Text == "end3" + mode); i++) await Task.Delay(10);
+                    var got = rec3.Got.ToArray().Select(g => g.Text).ToList();
+                    check(got.Any(x => x.StartsWith(down)) && got.Any(x => x.StartsWith(back)), $"backend name: in the {mode} mode the outage and recovery messages say '{down.Substring(3)}'");
+                    await n3.StopAsync(default);
+                }
+            }
+            finally { cfg.Engine.Mode = oldMode; }
         }
         finally { cfg.NotifyLowDiskSpaceGb = oldDisk; }
     }

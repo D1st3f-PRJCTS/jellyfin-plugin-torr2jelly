@@ -182,8 +182,51 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
     // plugin's desired values change.
     private string? _stuckFingerprint;
 
+    /// <summary>A port file written this recently means the VPN's own script is setting TorrServer's port right now.</summary>
+    internal static readonly TimeSpan PortFileSettleTime = TimeSpan.FromSeconds(30);
+
+    /// <summary>True when one of the configured port files was written within <paramref name="window"/> of <paramref name="nowUtc"/>.</summary>
+    internal static bool PortFileChangedWithin(string? paths, TimeSpan window, DateTime nowUtc)
+    {
+        if (string.IsNullOrWhiteSpace(paths))
+        {
+            return false;
+        }
+
+        foreach (var candidate in paths.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            try
+            {
+                if (!Path.IsPathRooted(candidate))
+                {
+                    continue;
+                }
+
+                var info = new FileInfo(candidate);
+                if (info.Exists && nowUtc - info.LastWriteTimeUtc < window)
+                {
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                // an unreadable candidate is simply not a recent change
+            }
+        }
+
+        return false;
+    }
+
     private async Task PushSettingsAsync(PluginConfiguration config, CancellationToken cancellationToken)
     {
+        // The VPN's port-forwarding script (gluetun) sends its own "/settings set" when the port changes. Stay out of
+        // its way for a moment instead of racing it with a second set; the next cycle picks the new port up.
+        if (PortFileChangedWithin(config.ForwardedPortFilePath, PortFileSettleTime, DateTime.UtcNow))
+        {
+            _logger.LogDebug("The forwarded port file changed less than {Seconds} s ago; checking TorrServer settings next cycle", PortFileSettleTime.TotalSeconds);
+            return;
+        }
+
         var effectiveUrl = GetEffectiveUrl();
 
         var rootObj = await ReadServerSettingsAsync(effectiveUrl, cancellationToken);

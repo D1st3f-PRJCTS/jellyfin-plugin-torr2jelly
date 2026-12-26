@@ -331,6 +331,23 @@ public static partial class HotfixTests
             norm.ReaderReadAHeadPercent == 5 && norm.CacheSizeMb == 1 && norm.TorrentDisconnectTimeout == 1,
             "F11: saved settings keep ReadAhead >= 5, CacheSizeMb >= 1 and TorrentDisconnectTimeout >= 1");
 
+        // a port file the VPN script has just written: the cycle is skipped
+        var portDir = Path.Combine(Path.GetTempPath(), "t2j-port-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(portDir);
+        try
+        {
+            var portFile = Path.Combine(portDir, "forwarded_port");
+            File.WriteAllText(portFile, "45007");
+            var nowUtc = DateTime.UtcNow;
+            File.SetLastWriteTimeUtc(portFile, nowUtc.AddSeconds(-5));
+            check(TorrServerDaemonManager.PortFileChangedWithin(Path.Combine(portDir, "missing") + ";" + portFile, TimeSpan.FromSeconds(30), nowUtc), "F11: a port file written 5 s ago counts as a fresh change");
+            File.SetLastWriteTimeUtc(portFile, nowUtc.AddMinutes(-2));
+            check(!TorrServerDaemonManager.PortFileChangedWithin(portFile, TimeSpan.FromSeconds(30), nowUtc), "F11: a port file written 2 min ago does not");
+            check(!TorrServerDaemonManager.PortFileChangedWithin("", TimeSpan.FromSeconds(30), nowUtc) && !TorrServerDaemonManager.PortFileChangedWithin("relative/port", TimeSpan.FromSeconds(30), nowUtc),
+                "F11: no or relative port files never skip a cycle");
+        }
+        finally { try { Directory.Delete(portDir, true); } catch (IOException) { } }
+
         // ---- integration through the daemon manager
         var root = Path.Combine(Path.GetTempPath(), "t2j-settings-test-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(root, "data")); Directory.CreateDirectory(Path.Combine(root, "config"));

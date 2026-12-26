@@ -276,9 +276,16 @@ public sealed class RequestStore
         items.RemoveAll(r => (r.IsWithdrawn && r.CreatedUtc < withdrawnCutoff) ||
                              (!r.IsWithdrawn && r.Status == RequestStatus.Rejected && (r.DecidedUtc ?? r.CreatedUtc) < cutoff) ||
                              (!r.IsWithdrawn && r.ReadyUtc != null && r.ReadyUtc < cutoff));
-        if (items.Count > MaxRequests)
+        // Still too many: the oldest withdrawn, then the oldest closed (rejected, fulfilled) requests go. An open request
+        // is never dropped to make room: the quota is what bounds those.
+        var excess = items.Count - MaxRequests;
+        if (excess > 0)
         {
-            items.RemoveRange(0, items.Count - MaxRequests);
+            var drop = items.Where(r => r.IsWithdrawn).OrderBy(r => r.CreatedUtc)
+                .Concat(items.Where(r => !r.IsWithdrawn && (r.Status == RequestStatus.Rejected || r.ReadyUtc != null)).OrderBy(r => r.CreatedUtc))
+                .Take(excess)
+                .ToHashSet();
+            items.RemoveAll(drop.Contains);
         }
     }
 

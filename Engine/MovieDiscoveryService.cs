@@ -134,7 +134,7 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
             }
 
             var candidates = verified.OrderByDescending(c => c.Score).ThenByDescending(c => c.Release.Seeders)
-                .ThenBy(c => c.Release.Title, StringComparer.Ordinal).Select(c => c.Release).DistinctBy(r => r.DownloadUrl).Take(8).ToList();
+                .ThenBy(c => c.Release.Title, StringComparer.Ordinal).Select(c => c.Release).DistinctBy(r => TorrentGrabMemory.KeyOf(r) ?? r.DownloadUrl).Take(8).ToList();
             var metadataFailed = false;
             List<TorrTorrent>? serverList = null;
             foreach (var release in candidates)
@@ -198,7 +198,7 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
             result.Reason = searchFailed ? "search_failed" : metadataFailed ? "metadata_unavailable" : candidates.Count > 0 ? "no_verified_files" : "no_verified_release";
             return Finish(result);
         }
-        finally { _addLock.Release(); }
+        finally { grabs?.Flush(); _addLock.Release(); }
     }
 
     private async Task<string> CommitAsync(DiscoveryMovieDto movie, TorrentSearchResult release, byte[] bytes, TorrentMetadata metadata,

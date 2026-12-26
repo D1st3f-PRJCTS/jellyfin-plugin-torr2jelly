@@ -218,6 +218,7 @@ public sealed class NewEpisodesService
         }
         finally
         {
+            _grabs?.Flush();
             _gate.Release();
         }
     }
@@ -512,7 +513,7 @@ public sealed class NewEpisodesService
             .ThenByDescending(c => c.Score)
             .ThenByDescending(c => c.Release.Seeders)
             .ThenBy(c => c.Release.Title, StringComparer.Ordinal)
-            .DistinctBy(c => c.Release.DownloadUrl)
+            .DistinctBy(c => TorrentGrabMemory.KeyOf(c.Release) ?? c.Release.DownloadUrl)
             .Take(MaxCandidates)
             .ToList();
         if (ranked.Count == 0)

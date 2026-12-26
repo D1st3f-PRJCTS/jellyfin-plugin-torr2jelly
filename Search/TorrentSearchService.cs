@@ -402,9 +402,14 @@ public class TorrentSearchService
                 keys.Add("link:" + result.DownloadUrl.Trim());
             }
 
-            if (!string.IsNullOrWhiteSpace(result.Id))
+            if (!string.IsNullOrWhiteSpace(result.Id) && !result.IdIsGenerated)
             {
                 keys.Add("id:" + result.Indexer + "\u001f" + result.Id.Trim());
+            }
+            else if (result.IdIsGenerated && Engine.TorrentGrabMemory.KeyOf(result) is { } release)
+            {
+                // A made-up id and a proxied link differ in every answer: the indexer, the name and the size do not.
+                keys.Add("release:" + release);
             }
 
             if (keys.Any(seen.Contains))

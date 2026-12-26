@@ -375,6 +375,7 @@ public sealed class UkrUpgradeService
         }
         finally
         {
+            _grabs?.Flush();
             _gate.Release();
         }
     }
@@ -736,7 +737,7 @@ public sealed class UkrUpgradeService
             ?? (release.Labels?.Ukrainian == true ? null : "no_ukrainian"));
 
         var ranked = candidates.OrderByDescending(c => c.Score).ThenByDescending(c => c.Release.Seeders)
-            .Select(c => c.Release).DistinctBy(r => r.DownloadUrl).Take(MaxCandidates).ToList();
+            .Select(c => c.Release).DistinctBy(r => TorrentGrabMemory.KeyOf(r) ?? r.DownloadUrl).Take(MaxCandidates).ToList();
         if (ranked.Count == 0)
         {
             outcome.Reason = Explain(recorder);
@@ -903,7 +904,7 @@ public sealed class UkrUpgradeService
         NoteNotFreeleech(notFree, recorder, release => Screen(release) ?? (release.Labels?.Ukrainian == true ? null : "no_ukrainian"));
 
         var ranked = candidates.OrderByDescending(c => c.Score).ThenByDescending(c => c.Release.Seeders)
-            .Select(c => c.Release).DistinctBy(r => r.DownloadUrl).Take(MaxCandidates).ToList();
+            .Select(c => c.Release).DistinctBy(r => TorrentGrabMemory.KeyOf(r) ?? r.DownloadUrl).Take(MaxCandidates).ToList();
         if (ranked.Count == 0)
         {
             outcome.Reason = Explain(recorder);

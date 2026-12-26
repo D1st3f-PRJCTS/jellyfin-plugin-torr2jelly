@@ -35,6 +35,7 @@ public sealed class TorrentGrabMemory
     private readonly string _path;
     private readonly object _lock = new();
     private Dictionary<string, GrabRecord>? _records;
+    private bool _dirty;
 
     public TorrentGrabMemory(IApplicationPaths paths, ILogger<TorrentGrabMemory> logger)
     {
@@ -92,7 +93,15 @@ public sealed class TorrentGrabMemory
     /// name and size); the download link is no key, it may change with every answer. Null for a nameless release
     /// without an id.
     /// </summary>
+    /// The key is stored as its SHA-256: an indexer's id may be a tracker URL that carries a personal passkey.
     public static string? KeyOf(TorrentSearchResult release)
+    {
+        var raw = RawKeyOf(release);
+        return raw == null ? null : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw))).ToLowerInvariant();
+    }
+
+    /// <summary>The key before hashing (see <see cref="KeyOf"/>).</summary>
+    internal static string? RawKeyOf(TorrentSearchResult release)
     {
         var size = "|" + release.Size.ToString(CultureInfo.InvariantCulture);
         if (!string.IsNullOrWhiteSpace(release.Id) && !release.IdIsGenerated)
@@ -105,7 +114,8 @@ public sealed class TorrentGrabMemory
 
     /// <summary>
     /// Marks a remembered release as seen now (its torrent is in TorrServer or the library): a release that is held
-    /// is never downloaded again only because the record grew old.
+    /// is never downloaded again only because the record grew old. Written with the next <see cref="Remember"/> or
+    /// <see cref="Flush"/> (at the end of a run), not on every hit.
     /// </summary>
     public void Refresh(TorrentSearchResult release)
     {
@@ -120,7 +130,19 @@ public sealed class TorrentGrabMemory
             if (Load().TryGetValue(key, out var record))
             {
                 record.AtUtc = Clock();
-                Save(_records!);
+                _dirty = true;
+            }
+        }
+    }
+
+    /// <summary>Writes what <see cref="Refresh"/> changed, if anything.</summary>
+    public void Flush()
+    {
+        lock (_lock)
+        {
+            if (_dirty && _records != null)
+            {
+                Save(_records);
             }
         }
     }
@@ -258,6 +280,7 @@ public sealed class TorrentGrabMemory
 
     private void Save(Dictionary<string, GrabRecord> records)
     {
+        _dirty = false;
         try
         {
             var temp = _path + ".tmp";

@@ -12,6 +12,10 @@ namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 /// <summary>The caller of a request action.</summary>
 public sealed record RequestUser(Guid Id, string Name, bool IsAdmin);
 
+/// <summary>Something an administrator may want to hear about (a channel such as Telegram subscribes to it).</summary>
+/// <param name="Kind">new_request (waits for approval) | approved | start_failed.</param>
+public sealed record RequestNotice(string Kind, string Title, int? Year, string UserName);
+
 /// <summary>The outcome of <see cref="RequestService.CreateAsync"/>: an error code, or the request.</summary>
 public sealed record RequestCreateResult(string? Error, RequestViewDto? Request, Guid? ItemId = null);
 
@@ -64,6 +68,9 @@ public sealed class RequestService
     }
 
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
+
+    /// <summary>Raised for new requests and failed fulfilments. Handlers must return quickly and not throw.</summary>
+    public event Action<RequestNotice>? Notice;
 
     /// <summary>Pause between two looks for the series item a new placeholder becomes (tests shorten it).</summary>
     internal TimeSpan SeriesScanPoll { get; set; } = TimeSpan.FromSeconds(15);
@@ -211,6 +218,7 @@ public sealed class RequestService
             return new RequestCreateResult(null, await ApproveAsync(request.Id, user.IsAdmin ? user : new RequestUser(Guid.Empty, "auto", true), ct));
         }
 
+        Raise(new RequestNotice("new_request", request.Title, request.Year, request.UserName));
         return new RequestCreateResult(null, View(request, user));
     }
 
@@ -260,6 +268,7 @@ public sealed class RequestService
             var code = ex is TmdbException tmdb ? tmdb.Code : ex is DiscoveryException discovery ? discovery.Code : "start_failed";
             var failed = _store.Update(id, r => r.Problem = code) ?? request;
             run?.Fail(ex);
+            Raise(new RequestNotice("start_failed", failed.Title, failed.Year, failed.UserName));
             return View(failed, admin);
         }
     }
@@ -636,6 +645,18 @@ public sealed class RequestService
         catch (Exception ex)
         {
             _logger.LogWarning("Checking the requested series failed ({Type})", ex.GetType().Name);
+        }
+    }
+
+    private void Raise(RequestNotice notice)
+    {
+        try
+        {
+            Notice?.Invoke(notice);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "A request notice listener failed");
         }
     }
 

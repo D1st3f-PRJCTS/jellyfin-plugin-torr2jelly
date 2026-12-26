@@ -282,6 +282,11 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	meta := engine.Meta{Title: unescapeQuery(q.Get("title")), Poster: unescapeQuery(q.Get("poster")), Category: unescapeQuery(q.Get("category")), Save: save}
 
 	h, ok := engine.ParseHash(link)
+	// Without credentials /stream only plays what is already there (a .strm carries a bare hash):
+	// adding by magnet or link, and saving, are mutations.
+	if (!ok || save) && !s.authorized(w, r) {
+		return
+	}
 	if !ok {
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		spec, err := s.e.SpecFromLink(ctx, link)

@@ -209,6 +209,34 @@ public sealed class UkrUpgradeService
         }
     }
 
+    /// <summary>
+    /// Sends a movie (or the season <paramref name="season"/> of a series) that needs attention back to the search: it
+    /// is due at the next run. The torrents that brought no Ukrainian audio stay refused. Returns how many entries
+    /// were reset (0: nothing of the kind for this item).
+    /// </summary>
+    public int Reset(Guid itemId, int? season)
+    {
+        lock (_stateLock)
+        {
+            var reset = 0;
+            foreach (var entry in LoadState().Items.Where(i => i.ItemId == itemId && (season == null || i.Season == season) && i.State is "attention" or "error"))
+            {
+                entry.State = "waiting";
+                entry.AddedHash = null;
+                entry.NextCheckUtc = null;
+                entry.Message = "скинуто вручну: шукаємо знову";
+                reset++;
+            }
+
+            if (reset > 0)
+            {
+                SaveState();
+            }
+
+            return reset;
+        }
+    }
+
     /// <summary>What is waiting for a Ukrainian version (and what got one lately), the ones still waiting first.</summary>
     public List<UkrWaitDto> Status()
     {

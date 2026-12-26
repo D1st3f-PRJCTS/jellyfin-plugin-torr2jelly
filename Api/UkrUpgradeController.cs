@@ -38,6 +38,20 @@ public class UkrUpgradeController : ControllerBase
         return Ok(new { running = Volatile.Read(ref _running) > 0, enabled, items });
     }
 
+    /// <summary>
+    /// Sends a movie or season that needs attention (a Ukrainian version was added and brought none) back to the
+    /// search; it is looked at in the next run (or <c>POST Check</c>). <paramref name="season"/> narrows a series to one
+    /// season. 404 when the item has nothing to reset.
+    /// </summary>
+    [HttpPost("Reset")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult Reset([FromQuery] Guid itemId, [FromQuery] int? season)
+    {
+        var reset = _service.Reset(itemId, season);
+        return reset > 0 ? Ok(new { reset }) : NotFound(new { error = "Nothing to reset for this item." });
+    }
+
     /// <summary>Starts a check in the background, ignoring the per-item schedule; <c>GET UkrUpgrade</c> shows the result.</summary>
     [HttpPost("Check")]
     [ProducesResponseType(StatusCodes.Status202Accepted)]

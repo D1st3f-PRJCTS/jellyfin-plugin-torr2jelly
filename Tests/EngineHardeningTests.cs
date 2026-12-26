@@ -29,6 +29,7 @@ public static class EngineHardeningTests
         await FollowUpsAsync(check);
         TrackerHostParsing(check);
         await TrackerHostsAsync(check);
+        await BackendSecretAsync(check);
     }
 
     private static bool UnixWithPython => OperatingSystem.IsLinux() && new[] { "/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3" }.Any(File.Exists);
@@ -663,6 +664,115 @@ public static class EngineHardeningTests
             File.Delete(trackers);
             var missing = await env.Stack.Controller.SuggestPrivateTrackerHosts(CancellationToken.None);
             check(missing is ObjectResult { StatusCode: 501 }, "suggest: 501 when the engine has no such list");
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------ the external backend's secret
+
+    private static async Task BackendSecretAsync(Action<bool, string> check)
+    {
+        var root = EngineTests.Temp();
+        var previous = Plugin.Instance;
+        try
+        {
+            var appPaths = EngineModeTests.AppPaths(root);
+            var plugin = EngineModeTests.NewPlugin(appPaths);
+            var cfg = plugin.Configuration;
+            var paths = new EnginePaths(root);
+            paths.EnsureRoot();
+            string engineToken = new('e', 40);
+            EnginePaths.WritePrivateFile(paths.TokenFile, engineToken + "\n");
+            var capture = new Capture();
+            using var invoker = new HttpMessageInvoker(new BackendAuthHandler(paths) { InnerHandler = capture });
+            async Task<string?> Call(string url, AuthenticationHeaderValue? preset = null)
+            {
+                capture.Auth = null;
+                using var request = new HttpRequestMessage(HttpMethod.Post, url);
+                if (preset != null) request.Headers.Authorization = preset;
+                using var response = await invoker.SendAsync(request, CancellationToken.None);
+                return capture.Auth;
+            }
+
+            string Basic(string v) => "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(v));
+            cfg.ExternalTorrServerUrl = "http://ts.test:8090";
+            check(await Call("http://ts.test:8090/torrents") == null, "backend auth: without any secret no header is added");
+            cfg.ExternalTorrServerToken = "tok123abc";
+            check(await Call("http://ts.test:8090/torrents") == "Bearer tok123abc", "backend auth: a token is sent as Bearer");
+            cfg.ExternalTorrServerToken = "  tok123abc \n";
+            check(await Call("http://ts.test:8090/torrents") == "Bearer tok123abc", "backend auth: the token is trimmed");
+            cfg.ExternalTorrServerToken = "user:pa:ss";
+            check(await Call("http://ts.test:8090/torrents") == Basic("user:pa:ss"), "backend auth: user:password (with more colons) is sent as Basic");
+            cfg.ExternalTorrServerToken = "";
+            cfg.ExternalTorrServerUrl = "http://user:p%40ss@ts.test:8090";
+            check(await Call("http://ts.test:8090/torrents") == Basic("user:p@ss"), "backend auth: the credentials of the URL are decoded and sent as Basic");
+            cfg.ExternalTorrServerUrl = "http://user@ts.test:8090";
+            check(await Call("http://ts.test:8090/torrents") == Basic("user:"), "backend auth: a user without a password is 'user:'");
+            cfg.ExternalTorrServerUrl = "http://user:p%40ss@ts.test:8090";
+            cfg.ExternalTorrServerToken = "tok123abc";
+            check(await Call("http://ts.test:8090/torrents") == "Bearer tok123abc", "backend auth: the token wins over the URL's credentials");
+
+            check(await Call("http://other.test:8090/torrents") == null && await Call("http://ts.test:9999/torrents") == null && await Call("https://ts.test:8090/torrents") == null && await Call("http://127.0.0.1:8090/torrents") == null, "backend auth: another host, port or scheme gets no secret");
+            check(await Call("http://TS.test:8090/torrents") == "Bearer tok123abc", "backend auth: the host is compared case-insensitively");
+            check(await Call("http://ts.test:8090/torrents", new AuthenticationHeaderValue("Bearer", "preset")) == "Bearer preset", "backend auth: an Authorization header already on the request is kept");
+
+            cfg.Engine.Enabled = true; cfg.Engine.ApiPort = 9000;
+            check(await Call("http://127.0.0.1:9000/torrents") == "Bearer " + engineToken, "backend auth: a call to the embedded engine carries the engine's token, not the external secret");
+            cfg.Engine.Enabled = false;
+            check(await Call("http://127.0.0.1:9000/torrents") == null, "backend auth: with the engine off nothing goes to 127.0.0.1");
+            cfg.Engine.Mode = "Embedded";
+            cfg.ExternalTorrServerUrl = "http://127.0.0.1:9000";
+            check(await Call("http://127.0.0.1:9000/torrents") == "Bearer " + engineToken, "backend auth: even if the external URL names the engine's address, the engine's token wins");
+            cfg.Engine.Mode = "External";
+
+            // ---- the endpoints
+            cfg.Engine.Enabled = false; cfg.ExternalTorrServerToken = "";
+            cfg.ExternalTorrServerUrl = "http://user:p%40ss@ts.test:8090/";
+            cfg.TorrServerStreamUrl = "";
+            check(EngineEndpoints.ApiBase(cfg) == "http://ts.test:8090" && EngineEndpoints.ExternalApiBase(cfg) == "http://ts.test:8090", "endpoints: the API base carries no user or password");
+            check(EngineEndpoints.ExternalStreamBase(cfg) == "http://user:p%40ss@ts.test:8090" && EngineEndpoints.StreamBase(cfg) == "http://user:p%40ss@ts.test:8090", "endpoints: with no stream URL the .strm base keeps the credentials (ffmpeg sends them)");
+            cfg.TorrServerStreamUrl = "http://stream.test:8090/";
+            check(EngineEndpoints.StreamBase(cfg) == "http://stream.test:8090" && EngineEndpoints.ApiBase(cfg) == "http://ts.test:8090", "endpoints: an explicit stream URL is used as written");
+            cfg.Engine.Mode = "Embedded"; cfg.Engine.ApiPort = 9100;
+            check(EngineEndpoints.ApiBase(cfg) == "http://127.0.0.1:9100" && EngineEndpoints.StreamBase(cfg) == "http://127.0.0.1:9100" && EngineEndpoints.ExternalApiBase(cfg) == "http://ts.test:8090", "endpoints: the embedded mode shows no external credentials anywhere");
+            cfg.Engine.Mode = "External";
+            check(EngineEndpoints.ExternalUrlCredentials(cfg) == "user:p@ss", "credentials: user:password is decoded");
+            cfg.ExternalTorrServerUrl = "http://user@ts.test:8090";
+            check(EngineEndpoints.ExternalUrlCredentials(cfg) == "user:", "credentials: a user without a password is 'user:'");
+            cfg.ExternalTorrServerUrl = "http://ts.test:8090";
+            check(EngineEndpoints.ExternalUrlCredentials(cfg) == null, "credentials: no userinfo is null");
+            cfg.ExternalTorrServerUrl = "";
+            check(EngineEndpoints.ExternalUrlCredentials(cfg) == null && EngineEndpoints.ExternalApiBase(cfg) == EngineEndpoints.DefaultTorrServerUrl, "credentials: the default URL has none");
+
+            // ---- the daemon manager's URL (what the status page shows)
+            cfg.ExternalTorrServerUrl = "http://user:p%40ss@ts.test:8090";
+            var daemon = new Jellyfin.Plugin.Torr2Jelly.Daemon.TorrServerDaemonManager(NullLogger<Jellyfin.Plugin.Torr2Jelly.Daemon.TorrServerDaemonManager>.Instance, new EngineTests.PlainFactory(), appPaths);
+            var effective = daemon.GetEffectiveUrl();
+            check(effective == "http://ts.test:8090" && !effective.Contains("user") && !effective.Contains("p%40ss") && !effective.Contains("p@ss"), "daemon manager: the effective URL has no credentials");
+            cfg.TorrServerStreamUrl = "";
+            check(daemon.GetStreamBaseUrl() == "http://user:p%40ss@ts.test:8090", "daemon manager: the stream base keeps them for ffmpeg");
+
+            // ---- the settings page
+            var stored = new PluginConfiguration { ExternalTorrServerToken = "secret-token-value" };
+            var view = SettingsMerger.ToPublicView(stored);
+            check((string?)view["ExternalTorrServerToken"] == "" && (bool)view["HasExternalTorrServerToken"]! && !view.ToJsonString().Contains("secret-token-value"), "settings: the token is masked and its Has flag is true");
+            check(!(bool)SettingsMerger.ToPublicView(new PluginConfiguration())["HasExternalTorrServerToken"]!, "settings: Has flag is false without a token");
+            PluginConfiguration Merge(PluginConfiguration current, string json)
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                return SettingsMerger.TryMerge(current, doc.RootElement, out var merged, out _) ? merged : throw new InvalidOperationException("merge refused");
+            }
+
+            check(Merge(stored, "{\"ExternalTorrServerToken\":\"\"}").ExternalTorrServerToken == "secret-token-value" && Merge(stored, "{\"ExternalTorrServerToken\":\"   \"}").ExternalTorrServerToken == "secret-token-value" && Merge(stored, "{\"ExternalTorrServerUrl\":\"http://x.test:1\"}").ExternalTorrServerToken == "secret-token-value", "settings: an empty or missing token in the payload keeps the stored one");
+            check(Merge(stored, "{\"ExternalTorrServerToken\":\"  new-token \"}").ExternalTorrServerToken == "new-token", "settings: a new token replaces it (trimmed)");
+            check(Merge(stored, "{\"ClearExternalTorrServerToken\":true}").ExternalTorrServerToken == "" && stored.ExternalTorrServerToken == "secret-token-value", "settings: Clear removes it, and the current object is not changed");
+            check(Merge(stored, "{\"ClearExternalTorrServerToken\":false}").ExternalTorrServerToken == "secret-token-value", "settings: Clear=false keeps it");
+            check(Merge(stored, "{\"ClearExternalTorrServerToken\":true,\"ExternalTorrServerToken\":\"again\"}").ExternalTorrServerToken == "again", "settings: a new token passed together with Clear wins");
+            await Task.CompletedTask;
+        }
+        finally
+        {
+            typeof(Plugin).GetProperty(nameof(Plugin.Instance))!.SetValue(null, previous);
+            EngineTests.Rm(root);
         }
     }
 }

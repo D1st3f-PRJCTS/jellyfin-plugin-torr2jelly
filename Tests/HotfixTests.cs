@@ -5,8 +5,13 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Jellyfin.Plugin.Torr2Jelly;
 using Jellyfin.Plugin.Torr2Jelly.Api;
+using Jellyfin.Plugin.Torr2Jelly.Api.Dtos;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
 using Jellyfin.Plugin.Torr2Jelly.Search;
+using Jellyfin.Plugin.Torr2Jelly.Search.Models;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Jellyfin.Plugin.Torr2Jelly.Daemon;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Model.Serialization;
@@ -22,6 +27,7 @@ public static partial class HotfixTests
         await NoGetAsync(check);
         await SettingsPlanAsync(check);
         Secrets(check);
+        await UserApiAsync(check);
     }
 
     private static string H(int n) => "ab" + n.ToString("x38");
@@ -409,5 +415,87 @@ public static partial class HotfixTests
         check(ProwlarrLinks.RestoreApiKey(baseUrl + "/1/download", baseUrl, "a b&c") == baseUrl + "/1/download?apikey=a%20b%26c", "F9: the key is escaped");
         check(ProwlarrLinks.IsDownloadPath("/1/download") && ProwlarrLinks.IsDownloadPath("/a/b/12/download") && ProwlarrLinks.IsDownloadPath("/api/v1/indexer/3/download") && ProwlarrLinks.IsDownloadPath("/dl/x/") && ProwlarrLinks.IsDownloadPath("/jackett/dl/x/y"), "F9: IsDownloadPath accepts download links");
         check(!ProwlarrLinks.IsDownloadPath("/api/v1/system/status") && !ProwlarrLinks.IsDownloadPath("/api/v1/indexer") && !ProwlarrLinks.IsDownloadPath("/1/api") && !ProwlarrLinks.IsDownloadPath("/dl") && !ProwlarrLinks.IsDownloadPath("/1/../download") && !ProwlarrLinks.IsDownloadPath("/x/download") && !ProwlarrLinks.IsDownloadPath("") && !ProwlarrLinks.IsDownloadPath(null), "F9: IsDownloadPath rejects other paths");
+    }
+
+    // ---------------------------------------------------------------- F7 / S7
+
+    private static Torr2JellyUserApiController UserController(Fixture f, bool admin)
+    {
+        var c = new Torr2JellyUserApiController(NullLogger<Torr2JellyUserApiController>.Instance, f.Client, f.Engine, f.Search,
+            DispatchProxy.Create<MediaBrowser.Controller.Library.ILibraryManager, Proxy>(), new TorrentLinkResolver(NullLogger<TorrentLinkResolver>.Instance, f));
+        var identity = new ClaimsIdentity(admin ? new[] { new Claim(ClaimTypes.Role, "Administrator"), new Claim(ClaimTypes.Name, "admin") } : new[] { new Claim(ClaimTypes.Name, "bob") }, "test", ClaimTypes.Name, ClaimTypes.Role);
+        c.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { User = new ClaimsPrincipal(identity) } };
+        return c;
+    }
+
+    private static int Status(IActionResult r) => r switch { ObjectResult o => o.StatusCode ?? 200, StatusCodeResult s => s.StatusCode, _ => -1 };
+
+    private static async Task UserApiAsync(Action<bool, string> check)
+    {
+        using var f = new Fixture();
+        var cfg = Plugin.Instance!.Configuration;
+        check(!cfg.AllowNonAdminSearch && !cfg.AllowNonAdminAdd, "F7: non-admin search and add are off by default");
+
+        var admin = UserController(f, true);
+        var user = UserController(f, false);
+
+        T Caps<T>(Torr2JellyUserApiController c, string name)
+        {
+            var ok = (OkObjectResult)c.GetCapabilities();
+            return (T)ok.Value!.GetType().GetProperty(name)!.GetValue(ok.Value)!;
+        }
+        check(Caps<bool>(admin, "IsAdmin") && Caps<bool>(admin, "CanSearch") && Caps<bool>(admin, "CanAdd"), "F7: capabilities of an administrator");
+        check(!Caps<bool>(user, "IsAdmin") && !Caps<bool>(user, "CanSearch") && !Caps<bool>(user, "CanAdd"), "F7: capabilities of a user by default");
+
+        var add = new AddTorrentRequestDto { Link = "magnet:?xt=urn:btih:" + new string('a', 40) };
+        var uploads = f.Uploads;
+        check(Status((await user.Search("matrix", null, null, null, default)).Result!) == 403, "F7: Search is 403 for a user by default");
+        check(Status((await user.AddTorrent(add, default)).Result!) == 403, "F7: AddTorrent is 403 for a user by default");
+        check(f.Uploads == uploads && f.Searches.Count == 0, "F7: nothing was searched or added for a refused user");
+
+        check(Status((await admin.Search("matrix", null, null, null, default)).Result!) == 200, "F7: Search is allowed for an administrator");
+        check(Status((await admin.AddTorrent(add, default)).Result!) != 403, "F7: AddTorrent is not 403 for an administrator");
+
+        cfg.AllowNonAdminSearch = true;
+        check(Caps<bool>(user, "CanSearch") && !Caps<bool>(user, "CanAdd"), "F7: capabilities with only search allowed");
+        check(Status((await user.AddTorrent(add, default)).Result!) == 403, "F7: AddTorrent stays 403 when only search is allowed");
+        var found = (await user.Search("The Matrix", null, null, null, default)).Result as OkObjectResult;
+        var list = found?.Value as List<TorrentSearchResult>;
+        check(list != null && list.Count > 0, "F7: a user may search when allowed");
+        if (list != null)
+        {
+            check(list.All(r => !r.DownloadUrl.Contains("indexer.test") && !r.MagnetUrl.Contains("magnet:") && !r.DownloadUrl.Contains("apikey")), "S7: a user's results carry no raw links");
+            check(list.All(r => r.DownloadUrl.StartsWith("t2j-result:")), "S7: a user's download links are opaque");
+        }
+        var adminList = ((await admin.Search("The Matrix", null, null, null, default)).Result as OkObjectResult)?.Value as List<TorrentSearchResult>;
+        check(adminList != null && adminList.Any(r => r.DownloadUrl.Contains("indexer.test")), "S7: an administrator still gets the real links");
+
+        cfg.AllowNonAdminSearch = false; cfg.AllowNonAdminAdd = true;
+        check(!Caps<bool>(user, "CanSearch") && Caps<bool>(user, "CanAdd"), "F7: capabilities with only add allowed");
+        check(Status((await user.Search("matrix", null, null, null, default)).Result!) == 403, "F7: Search stays 403 when only add is allowed");
+        check(Status((await user.AddTorrent(add, default)).Result!) != 403, "F7: a user may add when allowed");
+        cfg.AllowNonAdminAdd = false;
+
+        // ---- UserResultLinks
+        var original = new TorrentSearchResult { Id = "tracker:42", Title = "T", DownloadUrl = "http://tracker.test/dl?passkey=SECRET", MagnetUrl = "magnet:?xt=urn:btih:" + new string('b', 40) + "&tr=http://t/announce?passkey=SECRET" };
+        var red = UserResultLinks.Redact(original);
+        check(original.DownloadUrl == "http://tracker.test/dl?passkey=SECRET" && original.Id == "tracker:42" && original.MagnetUrl.StartsWith("magnet:"), "S7: Redact does not change the original");
+        check(!ReferenceEquals(red, original) && red.Title == "T", "S7: Redact returns a copy that keeps the other fields");
+        check(red.DownloadUrl.StartsWith("t2j-result:") && red.MagnetUrl.StartsWith("t2j-result:") && red.DownloadUrl != red.MagnetUrl, "S7: both links become distinct opaque ids");
+        check(!red.Id.Contains("42") && !red.Id.Contains("tracker") && red.Id.Length > 10, "S7: the result id is hashed");
+        check(!JsonSerializer.Serialize(red).Contains("SECRET"), "S7: the redacted result serializes without the passkey");
+        check(UserResultLinks.Resolve(red.DownloadUrl) == original.DownloadUrl && UserResultLinks.Resolve(red.MagnetUrl) == original.MagnetUrl, "S7: Resolve returns the original links");
+        check(UserResultLinks.Resolve("t2j-result:0000") == null && UserResultLinks.Resolve("http://x") == null && UserResultLinks.Resolve(null) == null, "S7: an unknown token or a plain link resolves to null");
+        check(UserResultLinks.IsOpaque(red.DownloadUrl) && !UserResultLinks.IsOpaque("magnet:?x"), "S7: IsOpaque");
+        var empty = UserResultLinks.Redact(new TorrentSearchResult { Id = "", DownloadUrl = "", MagnetUrl = "" });
+        check(empty.DownloadUrl == "" && empty.MagnetUrl == "" && empty.Id == "", "S7: empty links stay empty");
+        // add through an opaque id
+        var opaque = new AddTorrentRequestDto { Link = UserResultLinks.Prefix + "ffff" };
+        cfg.AllowNonAdminAdd = true;
+        var expired = await user.AddTorrent(opaque, default);
+        check(Status(expired.Result!) == 400, "S7: an unknown opaque id is a 400, not a fetch");
+        var foreign = await user.AddTorrent(new AddTorrentRequestDto { Link = "http://evil.example/x.torrent" }, default);
+        check(Status(foreign.Result!) == 400, "S7: a user may not hand the server a link of a foreign host");
+        cfg.AllowNonAdminAdd = false;
     }
 }

@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.14.0.0",
+        "changelog": "A fresh installation streams with the built-in engine right away: the plugin downloads and verifies the engine for its platform and starts it, with no separate TorrServer to set up. An existing installation keeps its streaming backend, so anyone on an external TorrServer stays on it. New README with screenshots; details moved to docs/.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f/jellyfin-plugin-torr2jelly/releases/download/v1.14.0.0/Torr2Jelly_1.14.0.0.zip",
+        "checksum": "a4456eae2c6627fcb60a8d84c45df69b",
+        "timestamp": "2026-12-26T15:57:34Z"
+      },
+      {
         "version": "1.13.0.0",
         "changelog": "Library changes reach Jellyfin much faster: instead of reporting whole folders (which made Jellyfin rescan a category for about a minute after a merge or a new series), the plugin asks Jellyfin to refresh only the changed files, once per set of changes. A new version of a movie or an episode shows up within seconds without a full scan. While the plugin writes, Jellyfin's real-time monitor looks away from those folders, so it no longer starts a second, full refresh.",
         "targetAbi": "10.9.0.0",

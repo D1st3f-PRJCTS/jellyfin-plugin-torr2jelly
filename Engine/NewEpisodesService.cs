@@ -3,6 +3,7 @@ using System.Text.Json;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.Torr2Jelly.Api.Dtos;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using Jellyfin.Plugin.Torr2Jelly.Engine.Notifications;
 using Jellyfin.Plugin.Torr2Jelly.Search;
 using Jellyfin.Plugin.Torr2Jelly.Search.Models;
 using MediaBrowser.Common.Configuration;
@@ -32,6 +33,14 @@ public sealed class EpisodeWatchDto
 
     /// <summary>When the episodes now missing were first seen missing: the longer ago, the rarer the search.</summary>
     public DateTime? MissingSinceUtc { get; set; }
+
+    /// <summary>The releases the last search looked at and what was made of them (see <see cref="PickCandidateDto"/>).</summary>
+    public List<PickCandidateDto> Candidates { get; set; } = new();
+
+    /// <summary>How many releases the last search refused for each reason.</summary>
+    public Dictionary<string, int> RejectionCounts { get; set; } = new();
+
+    public DateTime? LastCandidatesUtc { get; set; }
 }
 
 public sealed class EpisodesRunReport
@@ -65,6 +74,8 @@ public sealed class NewEpisodesService
     private static readonly TimeSpan RetryError = TimeSpan.FromHours(1);
 
     private readonly WatchedStateGuard? _guard;
+    private readonly Notifier? _notifier;
+    private readonly UkrUpgradeService? _ukr;
     private readonly TmdbClient _tmdb;
     private readonly StrmEngine _engine;
     private readonly TorrentSearchService _search;
@@ -96,9 +107,13 @@ public sealed class NewEpisodesService
         ILibraryManager library,
         IApplicationPaths paths,
         ILogger<NewEpisodesService> logger,
-        WatchedStateGuard? guard = null)
+        WatchedStateGuard? guard = null,
+        Notifier? notifier = null,
+        UkrUpgradeService? ukr = null)
     {
         _guard = guard;
+        _notifier = notifier;
+        _ukr = ukr;
         _tmdb = tmdb;
         _engine = engine;
         _search = search;
@@ -112,7 +127,7 @@ public sealed class NewEpisodesService
 
     private sealed record SeriesRef(Guid ItemId, string Name, string? OriginalTitle, int? Year, string Dir, string? Imdb, int? Tvdb, int? Tmdb);
 
-    private sealed record Candidate(TorrentSearchResult Release, bool SameRelease, bool Ukrainian);
+    private sealed record Candidate(TorrentSearchResult Release, bool SameRelease, double Score);
 
     // ------------------------------------------------------------------------------------------------------------
     // Public surface
@@ -284,11 +299,19 @@ public sealed class NewEpisodesService
 
         // Episodes often come one torrent each: keep going while a pass adds something.
         var outcome = new AddOutcome();
+        var recorder = new PickRecorder();
         for (var pass = 0; pass < MaxPassesPerSeries && missing.Count > 0; pass++)
         {
             var target = missing.Min.Season;
             var wanted = missing.Where(m => m.Season == target).ToHashSet();
-            var step = await FindAndAddAsync(item, airing, real, elsewhere, wanted, target, config, ct);
+            AddOutcome step;
+            using (var drops = SearchDropScope.Begin())
+            {
+                step = await FindAndAddAsync(item, airing, real, elsewhere, wanted, target, config, recorder, drops, ct);
+            }
+
+            (state.Candidates, state.RejectionCounts) = recorder.Build();
+            state.LastCandidatesUtc = Clock();
             outcome.Reason = step.Reason;
             outcome.Transient = step.Transient;
             if (step.Added.Count == 0)
@@ -299,6 +322,7 @@ public sealed class NewEpisodesService
             outcome.Added.UnionWith(step.Added);
             outcome.Replaced += step.Replaced;
             outcome.ReleaseTitle = step.ReleaseTitle;
+            outcome.Picked = step.Picked;
             missing.ExceptWith(step.Added);
             real = _engine.ListSeriesEpisodes(item.Dir).Where(f => f.Hash != null).ToList();
         }
@@ -316,6 +340,8 @@ public sealed class NewEpisodesService
             report.Added += outcome.Added.Count;
             report.Changes.Add($"{item.Name}: {added}");
             _logger.LogInformation("New episodes of '{Name}': {Episodes} ({Release})", item.Name, added, outcome.ReleaseTitle);
+            var labels = outcome.Picked?.Labels;
+            _notifier?.Publish(NotificationKind.EpisodeAdded, $"📺 {item.Name}: додано {added}\n{ReleaseLabels.Summary(labels)}\n{outcome.ReleaseTitle}".Replace("\n\n", "\n"));
             return true;
         }
 
@@ -330,6 +356,7 @@ public sealed class NewEpisodesService
         public HashSet<(int Season, int Episode)> Added { get; } = new();
         public int Replaced { get; set; }
         public string? ReleaseTitle { get; set; }
+        public TorrentSearchResult? Picked { get; set; }
         public string Reason { get; set; } = "на трекерах ще немає роздачі з цими серіями";
 
         /// <summary>The search or TorrServer failed: try again soon instead of backing off.</summary>
@@ -344,9 +371,12 @@ public sealed class NewEpisodesService
         HashSet<(int Season, int Episode)> wanted,
         int season,
         PluginConfiguration config,
+        PickRecorder recorder,
+        SearchDropScope drops,
         CancellationToken ct)
     {
         var outcome = new AddOutcome();
+        var profile = QualityProfile.Current;
         var ids = new MediaSearchIds(true, item.Imdb, airing.TmdbId, item.Tvdb);
         var titles = new[] { item.OriginalTitle, airing.OriginalName, item.Name, airing.Name }
             .Where(t => !string.IsNullOrWhiteSpace(t)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -385,49 +415,91 @@ public sealed class NewEpisodesService
         var library = _engine.BuildStrmIndex();
         bool Held(string hash) => before.Any(t => TorrentHash.Equal(t.Hash, hash)) || (library.TryGetValue(hash, out var used) && used.Any(File.Exists));
 
-        var candidates = new List<Candidate>();
-        foreach (var release in results)
+        // Why a release is not a candidate (null: it is), before the quality profile looks at it.
+        string? Screen(TorrentSearchResult release, out string? detail, out bool same)
         {
+            detail = null;
+            same = false;
             if (!Uri.TryCreate(release.DownloadUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
             {
-                continue;
+                return "no_torrent_file";
             }
 
             // The right series: its id on the release, or (trackers that file no ids) its exact title in the name.
             var idMatch = ids.Matches(release.ImdbId, release.TmdbId, release.TvdbId);
-            if (idMatch == false || (idMatch == null && SearchTitles.Match(release.Title, phrases) != TitleMatch.Exact))
+            if (idMatch == false)
             {
-                continue;
+                return "id_conflict";
+            }
+
+            if (idMatch == null && SearchTitles.Match(release.Title, phrases) != TitleMatch.Exact)
+            {
+                return "title_mismatch";
             }
 
             var tag = SeasonTag.Parse(release.Title);
             if (tag.Seasons.Count > 0 && !tag.Seasons.Contains(season))
             {
-                continue;
+                detail = $"{string.Join(", ", tag.Seasons.Take(5).Select(n => $"S{n:D2}"))}, а потрібен S{season:D2}";
+                return "wrong_season";
             }
 
             if (tag.Seasons.Count == 1 && tag.LastEpisode is { } last && last <= haveLast)
             {
-                continue; // says itself it has nothing we lack
+                detail = $"до E{last:D2}, а є до E{haveLast:D2}";
+                return "nothing_new"; // says itself it has nothing we lack
             }
 
             if (!string.IsNullOrWhiteSpace(release.InfoHash) && Held(release.InfoHash))
             {
-                continue; // a torrent we already have, here or elsewhere
+                return "already_held"; // a torrent we already have, here or elsewhere
             }
 
-            var same = ownerKeys.Contains(SeasonTag.ReleaseKey(release.Title));
+            same = ownerKeys.Contains(SeasonTag.ReleaseKey(release.Title));
             if (!same && owners.Count > 0 && !config.AutoEpisodesAllowOtherRelease)
             {
+                return "other_release";
+            }
+
+            return null;
+        }
+
+        var candidates = new List<Candidate>();
+        foreach (var release in results)
+        {
+            var rejection = Screen(release, out var detail, out var same);
+            if (rejection != null)
+            {
+                recorder.Reject(release, rejection, detail);
                 continue;
             }
 
-            candidates.Add(new Candidate(release, same, MovieReleaseVerifier.HasUkrainianAudioHint(release)));
+            // The right series and season: now the quality profile (Ukrainian audio, resolution, size per episode).
+            var verdict = profile.Evaluate(release, episode: true);
+            if (!verdict.Accepted)
+            {
+                recorder.Reject(release, verdict.Rejection!, verdict.Detail);
+                continue;
+            }
+
+            recorder.Accept(release, verdict.Score);
+            candidates.Add(new Candidate(release, same, verdict.Score));
         }
 
+        // Releases the search dropped as not freeleech: said as such when they would have been candidates.
+        foreach (var release in drops.NotFreeleech)
+        {
+            if (recorder.Find(release) == null)
+            {
+                var rejection = Screen(release, out var detail, out _);
+                recorder.Reject(release, rejection ?? "not_freeleech", rejection == null ? null : detail);
+            }
+        }
+
+        // The release the season comes from first (same picture, same voices), then the profile's score.
         var ranked = candidates
             .OrderByDescending(c => c.SameRelease)
-            .ThenByDescending(c => c.Ukrainian)
+            .ThenByDescending(c => c.Score)
             .ThenByDescending(c => c.Release.Seeders)
             .ThenBy(c => c.Release.Title, StringComparer.Ordinal)
             .DistinctBy(c => c.Release.DownloadUrl)
@@ -435,6 +507,7 @@ public sealed class NewEpisodesService
             .ToList();
         if (ranked.Count == 0)
         {
+            outcome.Reason = ExplainNoCandidate(recorder) ?? outcome.Reason;
             return outcome;
         }
 
@@ -466,14 +539,26 @@ public sealed class NewEpisodesService
             catch (Exception)
             {
                 outcome.Transient = true;
+                recorder.Reject(release, "metadata_unavailable");
                 continue;
             }
 
             var metadata = bytes == null ? null : TorrentMetadata.Read(bytes);
-            if (metadata == null ||
-                (!string.IsNullOrWhiteSpace(release.InfoHash) && !TorrentHash.Equal(metadata.Hash, release.InfoHash)) ||
-                Held(metadata.Hash))
+            if (metadata == null)
             {
+                recorder.Reject(release, bytes == null ? "no_torrent_file" : "metadata_unavailable");
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(release.InfoHash) && !TorrentHash.Equal(metadata.Hash, release.InfoHash))
+            {
+                recorder.Reject(release, "hash_mismatch");
+                continue;
+            }
+
+            if (Held(metadata.Hash))
+            {
+                recorder.Reject(release, "already_held");
                 continue;
             }
 
@@ -482,6 +567,14 @@ public sealed class NewEpisodesService
             if (gain.Count == 0)
             {
                 sawNothingNew = true;
+                recorder.Reject(release, "no_wanted_episodes");
+                continue;
+            }
+
+            // The name rarely says how big one episode is: the files do.
+            if (profile.CheckSize(EpisodeBytes(metadata, gain), episode: true) is { } sizeVerdict)
+            {
+                recorder.Reject(release, sizeVerdict.Rejection!, sizeVerdict.Detail);
                 continue;
             }
 
@@ -500,6 +593,7 @@ public sealed class NewEpisodesService
             {
                 outcome.Transient = true;
                 outcome.Reason = "TorrServer не прийняв торент";
+                recorder.Reject(release, "torrserver_rejected");
                 continue;
             }
 
@@ -534,6 +628,7 @@ public sealed class NewEpisodesService
 
                 outcome.Transient = true;
                 outcome.Reason = added.Pending ? "TorrServer ще не прочитав список файлів торента" : "не вдалося записати серії, див. журнал Jellyfin";
+                recorder.Reject(release, added.Pending ? "metadata_pending" : "write_failed");
                 continue;
             }
 
@@ -548,10 +643,20 @@ public sealed class NewEpisodesService
             }
 
             // Episodes that were not in the library before must not arrive marked watched (see WatchedStateGuard).
-            _guard?.MarkFresh(_engine.ListSeriesEpisodes(item.Dir)
+            var freshFiles = _engine.ListSeriesEpisodes(item.Dir)
                 .Where(f => TorrentHash.Equal(f.Hash, metadata.Hash) && Enumerable.Range(f.Episode, Math.Max(1, f.LastEpisode - f.Episode + 1)).Any(e => outcome.Added.Contains((f.Season, e))))
-                .Select(f => f.Path));
+                .Select(f => f.Path)
+                .ToList();
+            _guard?.MarkFresh(freshFiles);
 
+            // Taken without Ukrainian audio: the switch to a Ukrainian version looks for one later.
+            if (release.Labels?.Ukrainian != true)
+            {
+                _ukr?.NoteAddedWithoutUkrainian(_engine.ListSeriesEpisodes(item.Dir).Where(f => TorrentHash.Equal(f.Hash, metadata.Hash)).Select(f => f.Path), release.Title);
+            }
+
+            recorder.Pick(release);
+            outcome.Picked = release;
             outcome.Replaced = superseded.Count;
             outcome.ReleaseTitle = release.Title;
             outcome.Transient = false;
@@ -575,12 +680,60 @@ public sealed class NewEpisodesService
         state.State = code;
         state.Message = message;
         state.NextCheckUtc = next;
+        state.Candidates = new List<PickCandidateDto>();
+        state.RejectionCounts = new Dictionary<string, int>();
         if (code != "complete")
         {
             state.Missing = new List<string>();
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// The message for a search whose releases were all refused, when the reason is one the user can act on: the
+    /// releases exist, but without Ukrainian audio, outside the quality profile, or not freeleech.
+    /// </summary>
+    internal static string? ExplainNoCandidate(PickRecorder recorder)
+    {
+        var (_, counts) = recorder.Build(0);
+        if (counts.ContainsKey("no_ukrainian"))
+        {
+            return "роздачі з цими серіями вже є, але без української озвучки; чекаємо на реліз з UKR";
+        }
+
+        if (counts.Keys.Any(k => k is "resolution_too_high" or "too_large" or "too_small" or "dv_without_hdr"))
+        {
+            return "роздачі з цими серіями є, але жодна не підходить під профіль якості";
+        }
+
+        if (counts.ContainsKey("not_freeleech"))
+        {
+            return "роздачі з цими серіями є, але не freeleech";
+        }
+
+        return null;
+    }
+
+    /// <summary>The size of one of the <paramref name="episodes"/> in the torrent: its video files, on average.</summary>
+    internal static long? EpisodeBytes(TorrentMetadata metadata, IReadOnlySet<(int Season, int Episode)> episodes)
+    {
+        var videos = metadata.Files.Where(f => EpisodeMatcher.IsVideoFile(f.Path)).OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
+        var infos = videos.Select(f => EpisodeMatcher.ParseEpisodeInfo(f.Path, 0)).ToList();
+        EpisodeMatcher.AssignFallbackEpisodeNumbers(infos);
+        var sizes = new List<long>();
+        for (var i = 0; i < videos.Count; i++)
+        {
+            var info = infos[i];
+            var last = info.EndEpisodeNumber is { } end && end > info.EpisodeNumber ? end : info.EpisodeNumber;
+            var count = last - info.EpisodeNumber + 1;
+            if (Enumerable.Range(info.EpisodeNumber, count).Any(e => episodes.Contains((info.SeasonNumber, e))))
+            {
+                sizes.Add(videos[i].Length / Math.Max(1, count));
+            }
+        }
+
+        return sizes.Count == 0 ? null : (long)sizes.Average();
     }
 
     private static TimeSpan Interval(PluginConfiguration config) => TimeSpan.FromMinutes(Math.Max(15, config.AutoEpisodesIntervalMinutes));

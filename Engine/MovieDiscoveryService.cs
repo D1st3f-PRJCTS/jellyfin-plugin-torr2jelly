@@ -66,6 +66,16 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
             var result = new DiscoveryAddResultDto { ItemId = FindItem(id, movie.ImdbId) };
             var releases = new List<TorrentSearchResult>();
             var searchFailed = false;
+            // Every release looked at, with its verdict: the "why is it not there" panel shows them.
+            var recorder = new PickRecorder();
+            var profile = QualityProfile.Current;
+            DiscoveryAddResultDto Finish(DiscoveryAddResultDto done)
+            {
+                (done.Candidates, done.RejectionCounts) = recorder.Build();
+                return done;
+            }
+
+            using var drops = SearchDropScope.Begin();
             // By id first: indexers that support it return every release of this movie, each carrying the ids the
             // verifier requires. Then by name, for the indexers that only search release names.
             var ids = new MediaSearchIds(false, movie.ImdbId, id);
@@ -88,15 +98,41 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
                 }
             }
             // No hash dedup before identity checks: one indexer may omit IDs that another supplies.
-            var verified = new List<TorrentSearchResult>();
+            // Identity first, then the quality profile: a better picture never makes another title acceptable.
+            var verified = new List<(TorrentSearchResult Release, double Score)>();
             foreach (var release in releases)
             {
                 var rejection = MovieReleaseVerifier.CheckResult(movie, release, config.AutoPickAllowTitleMatch);
-                if (rejection == null) verified.Add(release);
-                else Reject(result, rejection);
+                if (rejection != null)
+                {
+                    Reject(result, rejection);
+                    recorder.Reject(release, rejection, RejectionDetail(movie, release, rejection));
+                    continue;
+                }
+
+                var verdict = profile.Evaluate(release, episode: false);
+                if (!verdict.Accepted)
+                {
+                    Reject(result, verdict.Rejection!);
+                    recorder.Reject(release, verdict.Rejection!, verdict.Detail);
+                    continue;
+                }
+
+                verified.Add((release, verdict.Score));
+                recorder.Accept(release, verdict.Score);
             }
-            var candidates = verified.OrderByDescending(MovieReleaseVerifier.HasUkrainianAudioHint).ThenByDescending(r => r.Seeders)
-                .ThenBy(r => r.Title, StringComparer.Ordinal).DistinctBy(r => r.DownloadUrl).Take(8).ToList();
+
+            // What the search dropped as not freeleech: said as such only when it is this movie otherwise.
+            foreach (var release in drops.NotFreeleech)
+            {
+                var probe = new TorrentSearchResult { Title = release.Title, ImdbId = release.ImdbId, TmdbId = release.TmdbId, Seeders = release.Seeders, IsFreeleech = true };
+                var rejection = MovieReleaseVerifier.CheckResult(movie, probe, config.AutoPickAllowTitleMatch) ?? "not_freeleech";
+                if (rejection == "not_freeleech") Reject(result, rejection);
+                if (recorder.Find(release) == null) recorder.Reject(release, rejection, RejectionDetail(movie, release, rejection));
+            }
+
+            var candidates = verified.OrderByDescending(c => c.Score).ThenByDescending(c => c.Release.Seeders)
+                .ThenBy(c => c.Release.Title, StringComparer.Ordinal).Select(c => c.Release).DistinctBy(r => r.DownloadUrl).Take(8).ToList();
             var metadataFailed = false;
             foreach (var release in candidates)
             {
@@ -105,15 +141,18 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
                 bool fetchFailed;
                 try { (bytes, fetchFailed) = await DownloadMetadataAsync(release.DownloadUrl, ct); }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-                catch (Exception) { metadataFailed = true; Reject(result, "metadata_unavailable"); continue; }
+                catch (Exception) { metadataFailed = true; Reject(result, "metadata_unavailable"); recorder.Reject(release, "metadata_unavailable"); continue; }
                 // The download failed (not "no torrent in the answer"): the movie is retried as metadata_unavailable.
-                if (fetchFailed) { metadataFailed = true; Reject(result, "metadata_unavailable"); continue; }
+                if (fetchFailed) { metadataFailed = true; Reject(result, "metadata_unavailable"); recorder.Reject(release, "metadata_unavailable"); continue; }
                 var metadata = bytes == null ? null : TorrentMetadata.Read(bytes);
-                if (metadata == null) { Reject(result, "metadata_unavailable"); continue; }
+                if (metadata == null) { Reject(result, "metadata_unavailable"); recorder.Reject(release, "metadata_unavailable"); continue; }
                 if (!string.IsNullOrWhiteSpace(release.InfoHash) && !TorrentHash.Equal(metadata.Hash, release.InfoHash))
-                { Reject(result, "hash_mismatch"); continue; }
+                { Reject(result, "hash_mismatch"); recorder.Reject(release, "hash_mismatch"); continue; }
                 var fileError = MovieReleaseVerifier.CheckFiles(movie, metadata, out var main);
-                if (fileError != null) { Reject(result, fileError); continue; }
+                if (fileError != null) { Reject(result, fileError); recorder.Reject(release, fileError, FileDetail(metadata, fileError)); continue; }
+                // The name may not say the size of the movie itself: the file does.
+                if (profile.CheckSize(main!.Length, episode: false) is { } sizeVerdict)
+                { Reject(result, sizeVerdict.Rejection!); recorder.Reject(release, sizeVerdict.Rejection!, sizeVerdict.Detail); continue; }
                 var commitReason = await CommitAsync(movie, release, bytes!, metadata, main!, placeholder.Folder, category.Name, ct);
                 if (commitReason == "stream")
                 {
@@ -123,14 +162,16 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
                     result.Seeders = release.Seeders;
                     result.Size = main!.Length;
                     result.ItemId = FindItem(id, movie.ImdbId);
-                    return result;
+                    recorder.Pick(release);
+                    return Finish(result);
                 }
                 if (commitReason == "in_library") return new() { Status = "exists", Reason = "in_library", ItemId = FindItem(id, movie.ImdbId) };
                 Reject(result, commitReason);
-                if (commitReason is "torrserver_unavailable" or "rollback_pending" or "write_failed") { result.Reason = commitReason; return result; }
+                recorder.Reject(release, commitReason);
+                if (commitReason is "torrserver_unavailable" or "rollback_pending" or "write_failed") { result.Reason = commitReason; return Finish(result); }
             }
             result.Reason = searchFailed ? "search_failed" : metadataFailed ? "metadata_unavailable" : candidates.Count > 0 ? "no_verified_files" : "no_verified_release";
-            return result;
+            return Finish(result);
         }
         finally { _addLock.Release(); }
     }
@@ -284,6 +325,22 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
         IncludeItemTypes = new[] { Jellyfin.Data.Enums.BaseItemKind.Movie }, Recursive = true
     }).FirstOrDefault(item => item.GetProviderId(MetadataProvider.Tmdb) == tmdbId.ToString(System.Globalization.CultureInfo.InvariantCulture) ||
         (imdbId != null && item.GetProviderId(MetadataProvider.Imdb) == imdbId))?.Id;
+
+    // A few words for the "why is it not there" panel where the code alone does not tell enough.
+    private static string? RejectionDetail(DiscoveryMovieDto movie, TorrentSearchResult release, string code) => code switch
+    {
+        "id_conflict" => !string.IsNullOrWhiteSpace(release.ImdbId) && !string.Equals(release.ImdbId, movie.ImdbId, StringComparison.OrdinalIgnoreCase)
+            ? $"IMDb {release.ImdbId} ≠ {movie.ImdbId}" : $"TMDb {release.TmdbId} ≠ {movie.TmdbId}",
+        "title_or_year_mismatch" when movie.Year != null => $"потрібно «{movie.OriginalTitle ?? movie.Title}» ({movie.Year})",
+        "no_seeders" => "0 сідів",
+        _ => null
+    };
+
+    private static string? FileDetail(TorrentMetadata metadata, string code) => code switch
+    {
+        "ambiguous_files" => $"відеофайлів: {metadata.Files.Count(f => EpisodeMatcher.IsVideoFile(f.Path))}",
+        _ => null
+    };
 
     private static void Reject(DiscoveryAddResultDto result, string reason)
     {

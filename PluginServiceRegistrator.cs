@@ -1,6 +1,7 @@
 using System;
 using System.Net;
 using System.Net.Http;
+using System.Threading;
 using MediaBrowser.Common;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
@@ -49,6 +50,17 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<PlaceholderMoviesService>();
         serviceCollection.AddSingleton<WatchedStateGuard>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<WatchedStateGuard>());
+        // Phase 3 features: notifications, next-episode prewarm, the switch to Ukrainian audio.
+        serviceCollection.AddHttpClient(Engine.Notifications.TelegramChannel.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20));
+        serviceCollection.AddSingleton<Engine.Notifications.INotificationChannel, Engine.Notifications.TelegramChannel>();
+        serviceCollection.AddSingleton<Engine.Notifications.Notifier>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<Engine.Notifications.Notifier>());
+        serviceCollection.AddSingleton<Engine.Notifications.HealthMonitor>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<Engine.Notifications.HealthMonitor>());
+        serviceCollection.AddSingleton<UkrUpgradeService>();
+        serviceCollection.AddHttpClient(NextEpisodePrewarmer.HttpClientName, client => client.Timeout = Timeout.InfiniteTimeSpan);
+        serviceCollection.AddSingleton<NextEpisodePrewarmer>();
+        serviceCollection.AddHostedService(sp => sp.GetRequiredService<NextEpisodePrewarmer>());
         serviceCollection.AddSingleton<ProwlarrSearchProvider>();
         serviceCollection.AddSingleton<TorznabSearchProvider>();
         serviceCollection.AddSingleton<TorrentSearchService>();

@@ -1,6 +1,9 @@
 using System.Globalization;
 using System.Text.Json;
+using Jellyfin.Plugin.Torr2Jelly.Api.Dtos;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using Jellyfin.Plugin.Torr2Jelly.Engine.Notifications;
+using Jellyfin.Plugin.Torr2Jelly.Search;
 using MediaBrowser.Common.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -23,6 +26,14 @@ public sealed class MovieWatchDto
 
     /// <summary>When the movie was first found without a release: the longer ago, the rarer the search.</summary>
     public DateTime? WaitingSinceUtc { get; set; }
+
+    /// <summary>The releases the last search looked at and what was made of them (see <see cref="PickCandidateDto"/>).</summary>
+    public List<PickCandidateDto> Candidates { get; set; } = new();
+
+    /// <summary>How many releases the last search refused for each reason.</summary>
+    public Dictionary<string, int> RejectionCounts { get; set; } = new();
+
+    public DateTime? LastCandidatesUtc { get; set; }
 }
 
 public sealed class MoviesRunReport
@@ -54,6 +65,8 @@ public sealed class PlaceholderMoviesService
     };
 
     private readonly WatchedStateGuard? _guard;
+    private readonly Notifier? _notifier;
+    private readonly UkrUpgradeService? _ukr;
     private readonly TmdbClient _tmdb;
     private readonly StrmEngine _engine;
     private readonly MovieDiscoveryService _discovery;
@@ -68,9 +81,11 @@ public sealed class PlaceholderMoviesService
 
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
-    public PlaceholderMoviesService(TmdbClient tmdb, StrmEngine engine, MovieDiscoveryService discovery, IApplicationPaths paths, ILogger<PlaceholderMoviesService> logger, WatchedStateGuard? guard = null)
+    public PlaceholderMoviesService(TmdbClient tmdb, StrmEngine engine, MovieDiscoveryService discovery, IApplicationPaths paths, ILogger<PlaceholderMoviesService> logger, WatchedStateGuard? guard = null, Notifier? notifier = null, UkrUpgradeService? ukr = null)
     {
         _guard = guard;
+        _notifier = notifier;
+        _ukr = ukr;
         _tmdb = tmdb;
         _engine = engine;
         _discovery = discovery;
@@ -172,11 +187,24 @@ public sealed class PlaceholderMoviesService
 
         var result = await _discovery.AddAsync(tmdbId.Value, ct);
         now = Clock();
+        state.Candidates = result.Candidates;
+        state.RejectionCounts = result.RejectionCounts;
+        state.LastCandidatesUtc = result.Status == "exists" ? null : now;
         if (result.Status == "stream")
         {
             // The movie was only a placeholder until now: it must not arrive marked watched (see WatchedStateGuard).
-            _guard?.MarkFresh(Directory.EnumerateFiles(placeholder.Folder, "*.strm")
-                .Where(path => TorrentHash.TryExtractFromStrm(File.ReadAllText(path), out _)));
+            var streams = Directory.EnumerateFiles(placeholder.Folder, "*.strm")
+                .Where(path => TorrentHash.TryExtractFromStrm(File.ReadAllText(path), out _))
+                .ToList();
+            _guard?.MarkFresh(streams);
+            var picked = result.Candidates.FirstOrDefault(c => c.Picked);
+            if (picked?.Labels?.Ukrainian != true)
+            {
+                // Taken without Ukrainian audio: the switch to a Ukrainian version looks for one later.
+                _ukr?.NoteAddedWithoutUkrainian(streams, result.ReleaseTitle);
+            }
+
+            _notifier?.Publish(NotificationKind.PlaceholderFilled, $"🎬 Заглушку заповнено: {state.Name}\n{ReleaseLabels.Summary(picked?.Labels)}\n{result.ReleaseTitle}".Replace("\n\n", "\n"));
             state.State = "added";
             state.ReleaseTitle = result.ReleaseTitle;
             state.AddedUtc = now;
@@ -208,6 +236,13 @@ public sealed class PlaceholderMoviesService
 
     private static string Explain(string reason, IReadOnlyCollection<string> rejections) => reason switch
     {
+        // The closest refusals first: a release of this movie that only the quality profile turned down.
+        "no_verified_release" or "no_verified_files" when rejections.Contains("no_ukrainian") =>
+            "роздачі цього фільму є, але без української озвучки; чекаємо на реліз з UKR",
+        "no_verified_release" or "no_verified_files" when rejections.Any(r => r is "resolution_too_high" or "too_large" or "too_small" or "dv_without_hdr") =>
+            "роздачі цього фільму є, але жодна не підходить під профіль якості",
+        "no_verified_release" when rejections.Contains("id_missing") && rejections.Contains("not_freeleech") =>
+            "є роздачі цього фільму не freeleech, а також роздачі без id, які бере лише перемикач «дозволити без id»",
         "no_verified_release" when rejections.Contains("id_missing") =>
             "є лише роздачі без id (Toloka, Mazepa); їх бере перемикач «дозволити без id» в «Популярне зараз»",
         "no_verified_release" when rejections.Contains("not_freeleech") => "є лише роздачі не freeleech",

@@ -147,6 +147,56 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>TMDb ids of series that are not watched for new episodes.</summary>
     public List<string> AutoEpisodesDisabledSeries { get; set; } = new();
 
+    // Quality profile (Engine/QualityProfile.cs): how the automatic picks (new episodes, placeholder movies, "Trending
+    // now" Add, the switch to Ukrainian audio) choose between releases. Manual adds are never filtered by it.
+
+    /// <summary>Ukrainian audio: "required" (other releases are refused), "preferred" (ranked first) or "any".</summary>
+    public string QualityUkrainianAudio { get; set; } = "preferred";
+
+    /// <summary>Highest resolution taken (720, 1080, 2160...); 0 = no limit. A release that does not say is allowed.</summary>
+    public int QualityMaxResolution { get; set; } = 0;
+
+    /// <summary>HDR / Dolby Vision: "prefer", "avoid" or "any".</summary>
+    public string QualityHdrPreference { get; set; } = "any";
+
+    /// <summary>Refuse Dolby Vision releases that name no HDR10 layer (they play with wrong colours without DV).</summary>
+    public bool QualityRejectDolbyVisionWithoutHdr { get; set; } = false;
+
+    /// <summary>Size limits of a movie and of one episode, in MB; 0 = no limit.</summary>
+    public int QualityMinMovieSizeMb { get; set; } = 0;
+
+    public int QualityMaxMovieSizeMb { get; set; } = 0;
+
+    public int QualityMaxEpisodeSizeMb { get; set; } = 0;
+
+    // Ukrainian audio (Engine/UkrUpgradeService.cs): items known to lack it get a Ukrainian version once one appears.
+    public bool UkrUpgradeEnabled { get; set; } = true;
+
+    /// <summary>Movies and seasons searched per run of the Ukrainian-audio task.</summary>
+    public int UkrUpgradeMaxPerRun { get; set; } = 5;
+
+    // Next-episode prewarm (Engine/NextEpisodePrewarmer.cs): while an episode plays, TorrServer fetches the start of the next.
+    public bool PrewarmNextEpisodeEnabled { get; set; } = true;
+
+    /// <summary>How much of the start of the next episode is fetched, in MB (its last 8 MB are fetched too).</summary>
+    public int PrewarmMegabytes { get; set; } = 64;
+
+    /// <summary>Seconds an episode must have played before the next one is prewarmed (short sessions wake nothing).</summary>
+    public int PrewarmAfterSeconds { get; set; } = 120;
+
+    // Notifications (Engine/Notifications): Telegram, active once a bot token and a chat id are set. Both are secrets.
+    public bool TelegramEnabled { get; set; } = true;
+    public string TelegramBotToken { get; set; } = string.Empty;
+    public string TelegramChatId { get; set; } = string.Empty;
+    public bool NotifyNewEpisodes { get; set; } = true;
+    public bool NotifyPlaceholderFilled { get; set; } = true;
+    public bool NotifyUkrUpgrade { get; set; } = true;
+    public bool NotifyRequests { get; set; } = true;
+    public bool NotifyFailures { get; set; } = true;
+
+    /// <summary>Warn when the free space of the media or cache disk drops below this many GB; 0 = never.</summary>
+    public int NotifyLowDiskSpaceGb { get; set; } = 20;
+
     // Renaming toggles
     public bool EnableMovieRenaming { get; set; } = true;
     public bool EnableShowRenaming { get; set; } = true;

@@ -36,6 +36,12 @@ public sealed class DiscoveryAddResultDto
     public int? Seeders { get; set; }
     public long? Size { get; set; }
     public List<string> Rejections { get; set; } = new();
+
+    /// <summary>Every release looked at and what was made of it (see <see cref="PickCandidateDto"/>), best first.</summary>
+    public List<PickCandidateDto> Candidates { get; set; } = new();
+
+    /// <summary>How many releases were refused for each reason, including those not listed in <see cref="Candidates"/>.</summary>
+    public Dictionary<string, int> RejectionCounts { get; set; } = new();
 }
 
 public sealed record DiscoveryJobDto(Guid JobId, int TmdbId, string Status, DiscoveryAddResultDto? Result, string? Code);

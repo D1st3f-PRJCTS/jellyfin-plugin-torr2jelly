@@ -277,10 +277,12 @@ public class TorrentSearchService
         // de-duplication, so a non-free copy of a release can never shadow its free copy.
         if (config.FreeleechOnly)
         {
+            SearchDropScope.NoteNotFreeleech(results.Where(r => !r.IsFreeleech));
             results = results.Where(r => r.IsFreeleech).ToList();
         }
 
         var deduped = reportErrors ? results : DeduplicateByHash(results);
+        ReleaseLabels.Annotate(deduped);
 
         return deduped
             .OrderByDescending(r => r.Seeders)

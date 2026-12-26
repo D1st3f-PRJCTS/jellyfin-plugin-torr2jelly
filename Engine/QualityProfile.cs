@@ -1,0 +1,153 @@
+using System.Globalization;
+using Jellyfin.Plugin.Torr2Jelly.Api.Dtos;
+using Jellyfin.Plugin.Torr2Jelly.Configuration;
+using Jellyfin.Plugin.Torr2Jelly.Search;
+using Jellyfin.Plugin.Torr2Jelly.Search.Models;
+
+namespace Jellyfin.Plugin.Torr2Jelly.Engine;
+
+/// <summary>
+/// The user's quality and audio profile, as the automatic picks apply it. A rule the user set as a limit
+/// ("Ukrainian required", maximum resolution, size limits, no Dolby Vision without HDR10) refuses a release; a
+/// preference only ranks it. The score is used after a release has proven to be the right title: identity is
+/// checked before the profile, never weighed against it.
+/// </summary>
+public sealed class QualityProfile
+{
+    private const long Megabyte = 1024L * 1024;
+
+    public string UkrainianAudio { get; init; } = "preferred";
+    public int MaxResolution { get; init; }
+    public string Hdr { get; init; } = "any";
+    public bool RejectDolbyVisionWithoutHdr { get; init; }
+    public long MinMovieBytes { get; init; }
+    public long MaxMovieBytes { get; init; }
+    public long MaxEpisodeBytes { get; init; }
+
+    public bool RequiresUkrainian => UkrainianAudio == "required";
+
+    public static QualityProfile FromConfig(PluginConfiguration? config)
+    {
+        config ??= new PluginConfiguration();
+        return new QualityProfile
+        {
+            UkrainianAudio = (config.QualityUkrainianAudio ?? "preferred").Trim().ToLowerInvariant(),
+            MaxResolution = Math.Max(0, config.QualityMaxResolution),
+            Hdr = (config.QualityHdrPreference ?? "any").Trim().ToLowerInvariant(),
+            RejectDolbyVisionWithoutHdr = config.QualityRejectDolbyVisionWithoutHdr,
+            MinMovieBytes = Math.Max(0, config.QualityMinMovieSizeMb) * Megabyte,
+            MaxMovieBytes = Math.Max(0, config.QualityMaxMovieSizeMb) * Megabyte,
+            MaxEpisodeBytes = Math.Max(0, config.QualityMaxEpisodeSizeMb) * Megabyte
+        };
+    }
+
+    public static QualityProfile Current => FromConfig(Plugin.Instance?.Configuration);
+
+    /// <summary>The verdict on one release: a rejection code (with a short explanation), or null and a score.</summary>
+    public readonly record struct Verdict(string? Rejection, string? Detail, double Score)
+    {
+        public bool Accepted => Rejection == null;
+    }
+
+    /// <summary>
+    /// Judges <paramref name="release"/> by its name. <paramref name="episode"/> selects the episode size limit, applied
+    /// to <see cref="ReleaseLabelsDto.SizePerEpisode"/> (when the name does not say, the size is checked later against
+    /// the files, see <see cref="CheckSize"/>). <paramref name="forceUkrainian"/>: the release must carry Ukrainian
+    /// audio whatever the profile says (the switch to a Ukrainian version).
+    /// </summary>
+    public Verdict Evaluate(TorrentSearchResult release, bool episode, bool forceUkrainian = false)
+    {
+        var labels = release.Labels ??= ReleaseLabels.Parse(release);
+        if ((RequiresUkrainian || forceUkrainian) && !labels.Ukrainian)
+        {
+            return new Verdict("no_ukrainian", labels.UkrainianSubtitles ? "лише українські субтитри" : null, 0);
+        }
+
+        var height = ReleaseLabels.Height(labels);
+        if (MaxResolution > 0 && height > MaxResolution)
+        {
+            return new Verdict("resolution_too_high", $"{height}p > {MaxResolution}p", 0);
+        }
+
+        if (RejectDolbyVisionWithoutHdr && labels.Hdr.Contains("DV") && !labels.Hdr.Any(h => h is "HDR10" or "HDR10+" or "HDR"))
+        {
+            return new Verdict("dv_without_hdr", "Dolby Vision без шару HDR10", 0);
+        }
+
+        var size = episode ? labels.SizePerEpisode : release.Size > 0 ? release.Size : null;
+        var sizeVerdict = CheckSize(size, episode);
+        if (sizeVerdict != null)
+        {
+            return sizeVerdict.Value;
+        }
+
+        return new Verdict(null, null, Score(release, labels));
+    }
+
+    /// <summary>The size limits alone, for a size learnt from the torrent's files; null when <paramref name="bytes"/> fits.</summary>
+    public Verdict? CheckSize(long? bytes, bool episode)
+    {
+        if (bytes is not > 0)
+        {
+            return null;
+        }
+
+        var max = episode ? MaxEpisodeBytes : MaxMovieBytes;
+        if (max > 0 && bytes > max)
+        {
+            return new Verdict("too_large", $"{Gb(bytes.Value)} > {Gb(max)}{(episode ? " на серію" : string.Empty)}", 0);
+        }
+
+        if (!episode && MinMovieBytes > 0 && bytes < MinMovieBytes)
+        {
+            return new Verdict("too_small", $"{Gb(bytes.Value)} < {Gb(MinMovieBytes)}", 0);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Higher is better. Ukrainian audio (when preferred) outweighs everything else; then the picture (resolution,
+    /// HDR as the profile asks, source) and the swarm (seeders start the stream sooner) weigh about the same.
+    /// </summary>
+    public double Score(TorrentSearchResult release, ReleaseLabelsDto labels)
+    {
+        double score = 0;
+        if (UkrainianAudio != "any" && labels.Ukrainian)
+        {
+            score += 100;
+        }
+
+        score += ReleaseLabels.Height(labels) switch
+        {
+            >= 2160 => 20,
+            >= 1440 => 17,
+            >= 1080 => 15,
+            >= 720 => 10,
+            > 0 => 4,
+            _ => 8
+        };
+
+        var hdr = labels.Hdr.Count > 0;
+        score += Hdr switch
+        {
+            "prefer" => hdr ? 15 : 0,
+            "avoid" => hdr ? -15 : 0,
+            _ => 0
+        };
+
+        score += labels.Source switch
+        {
+            "Remux" or "BluRay" => 4,
+            "WEB-DL" => 3,
+            "BDRip" or "WEBRip" => 2,
+            "CAM" => -40,
+            _ => 0
+        };
+
+        score += 3 * Math.Log2(Math.Max(0, release.Seeders) + 1);
+        return Math.Round(score, 1);
+    }
+
+    private static string Gb(long bytes) => (bytes / (1024.0 * 1024 * 1024)).ToString("0.0", CultureInfo.InvariantCulture) + " GB";
+}

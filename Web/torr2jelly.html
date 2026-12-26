@@ -855,6 +855,7 @@
             dupPlanBtn: 'Dry run',
             dupPlanSummary: '{m} episode file(s) would move into "{t}" ({v} of them as second versions of episodes it already has), {r} placeholder(s) would be removed. Nothing has been changed yet.',
             dupLeft: 'These files are not the plugin\'s: they stay where they are, and so does their folder:',
+            dupSameFile: 'already there, the copy goes',
             dupApplyBtn: 'Merge',
             dupConfirm: 'Move {m} episode file(s) into "{t}"? Jellyfin shows the merged series after its refresh.',
             dupDone: 'Merged: {m} episode file(s) moved.',
@@ -1118,6 +1119,7 @@
             dupPlanBtn: 'Сухий прогін',
             dupPlanSummary: 'У «{t}» буде перенесено {m} файл(ів) серій (з них {v} як другі версії наявних серій), прибрано {r} заглушок. Поки нічого не змінено.',
             dupLeft: 'Ці файли не належать плагіну: вони лишаються на місці разом зі своєю текою:',
+            dupSameFile: 'вже є, копію буде прибрано',
             dupApplyBtn: 'Об\'єднати',
             dupConfirm: 'Перенести {m} файл(ів) серій у «{t}»? Jellyfin покаже об\'єднаний серіал після оновлення.',
             dupDone: 'Об\'єднано: перенесено {m} файл(ів) серій.',
@@ -3616,7 +3618,7 @@
             var targetName = request.TargetDir.split(/[\\/]/).pop();
             var vars = { m: (plan.Moves || []).length, v: (plan.Moves || []).filter(function (x) { return x.SecondVersion; }).length, r: (plan.Removed || []).length, t: targetName };
             var html = '<div class="fieldDescription">' + escapeHtml(fmtT(t.dupPlanSummary, vars)) + '</div>';
-            html += '<div class="t2j-orphan-list">' + (plan.Moves || []).map(function (x) { return '<div>' + escapeHtml(x.From) + ' → ' + escapeHtml(x.To) + (x.SecondVersion ? ' (2)' : '') + '</div>'; }).join('') + '</div>';
+            html += '<div class="t2j-orphan-list">' + (plan.Moves || []).map(function (x) { return '<div>' + escapeHtml(x.From) + ' → ' + escapeHtml(x.To) + (x.SameFile ? ' (' + escapeHtml(t.dupSameFile) + ')' : x.SecondVersion ? ' (2)' : '') + '</div>'; }).join('') + '</div>';
             if ((plan.Left || []).length) {
                 html += '<div class="fieldDescription">' + escapeHtml(t.dupLeft) + '</div><div class="t2j-orphan-list">' + plan.Left.map(function (x) { return '<div>' + escapeHtml(x) + '</div>'; }).join('') + '</div>';
             }

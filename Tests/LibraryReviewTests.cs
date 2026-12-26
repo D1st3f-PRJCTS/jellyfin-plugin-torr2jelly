@@ -663,5 +663,46 @@ public static class LibraryReviewTests
             File.Delete(Path.Combine(f.Media, "movies", "Chi (2011)", "Chi (2011).strm"));
             check(f.Engine.IsTorrentReferenced(H('1')), "final review: a torrent played only from '#Phi (2020)' is still referenced (TorrServer keeps it)");
         }
+
+        // M-B. A merge never writes over another file of the same torrent; the same file already in the target is only
+        // a copy to drop. The dry run says which.
+        using (var f = new GoldenFixture(Small(
+            new object[]
+            {
+                new { p = "shows/Psi (2010)/Season 01/Psi - S01E01.strm", h = H('6'), i = 1 },
+                new { p = "shows/Psi (2010)/Season 01/Psi - S01E03.strm", h = H('6'), i = 7 },
+                new { p = "shows/Psi (2010)/tvshow.nfo" },
+                new { p = "shows/Psi Dup/tvshow.nfo" },
+                new { p = "shows/Psi Dup/Season 01/Psi S01E01.strm", h = H('6'), i = 5 },
+                new { p = "shows/Psi Dup/Season 01/Psi S01E02.strm", h = H('8'), i = 2 },
+                new { p = "shows/Psi Dup/Season 01/Psi S01E03.strm", h = H('6'), i = 7 },
+            },
+            new[]
+            {
+                T(H('6'), "Psi (2010) S01 1080p+720p", "Shows", "1080p/Psi.S01E01.mkv", "x2", "x3", "x4", "720p/Psi.S01E01.mkv", "x6", "Psi.S01E03.mkv"),
+                T(H('8'), "Psi (2010) S01E02", "Shows", "x1", "Psi.S01E02.mkv"),
+            })))
+        {
+            foreach (var dir in new[] { "Psi (2010)", "Psi Dup" })
+            {
+                File.WriteAllText(Path.Combine(f.Media, "shows", dir, "tvshow.nfo"), "<tvshow><title>Psi</title><uniqueid type=\"tmdb\">4242</uniqueid></tvshow>");
+            }
+
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var target = Path.Combine(f.Media, "shows", "Psi (2010)");
+            var s01 = Path.Combine(target, "Season 01");
+            var e1 = File.ReadAllBytes(Path.Combine(s01, "Psi - S01E01.strm"));
+            var e3 = File.ReadAllBytes(Path.Combine(s01, "Psi - S01E03.strm"));
+            var plan = f.Engine.PlanSeriesMerge(target, new[] { Path.Combine(f.Media, "shows", "Psi Dup") });
+            var other = plan.Moves.SingleOrDefault(m => m.From.EndsWith("Psi S01E01.strm", StringComparison.Ordinal));
+            var same = plan.Moves.SingleOrDefault(m => m.From.EndsWith("Psi S01E03.strm", StringComparison.Ordinal));
+            check(plan.Refused == null && other != null && other.SecondVersion && !other.SameFile && other.To == Path.Combine(s01, "Psi - S01E01 [66666666].strm") &&
+                  same != null && same.SameFile && !same.SecondVersion && same.To == Path.Combine(s01, "Psi - S01E03.strm"),
+                "final review: the dry run puts another file of the same torrent next to the episode, and marks the same file as a copy to drop " + plan.Refused);
+            var done = await f.Engine.MergeSeriesAsync(target, plan.Sources, plan.Token);
+            check(done.Refused == null && File.ReadAllBytes(Path.Combine(s01, "Psi - S01E01.strm")).SequenceEqual(e1) && File.ReadAllBytes(Path.Combine(s01, "Psi - S01E03.strm")).SequenceEqual(e3) &&
+                  File.ReadAllText(Path.Combine(s01, "Psi - S01E01 [66666666].strm")).Contains("index=5&", StringComparison.Ordinal) && !Directory.Exists(Path.Combine(f.Media, "shows", "Psi Dup")),
+                "final review: the merge keeps the target's own files of that torrent as they were " + done.Refused);
+        }
     }
 }

@@ -53,6 +53,9 @@ public sealed class SeriesMergeMove
 
     /// <summary>The target already has this episode from another torrent: the moved file becomes a second version of it.</summary>
     public bool SecondVersion { get; set; }
+
+    /// <summary>The target already has this very file (same torrent, same file): the source's copy is only removed.</summary>
+    public bool SameFile { get; set; }
 }
 
 /// <summary>What merging series folders would do (a dry run), or did.</summary>
@@ -415,10 +418,10 @@ public partial class StrmEngine
                     continue;
                 }
 
-                var to = MergeTarget(config, target, tokens, seasonFolders, file, used);
-                var second = Enumerable.Range(file.Episode, Math.Max(1, file.LastEpisode - file.Episode + 1)).Any(e => have.Contains((file.Season, e)));
+                var (to, sameFile) = MergeTarget(config, target, tokens, seasonFolders, file, used);
+                var second = !sameFile && Enumerable.Range(file.Episode, Math.Max(1, file.LastEpisode - file.Episode + 1)).Any(e => have.Contains((file.Season, e)));
                 used.Add(to);
-                plan.Moves.Add(new SeriesMergeMove { From = file.Path, To = to, Hash = file.Hash, Season = file.Season, Episode = file.Episode, SecondVersion = second });
+                plan.Moves.Add(new SeriesMergeMove { From = file.Path, To = to, Hash = file.Hash, Season = file.Season, Episode = file.Episode, SecondVersion = second, SameFile = sameFile });
             }
 
             // Anything that is neither a .strm nor disposable metadata (a real video, subtitles, ...) stays with its folder.
@@ -437,8 +440,11 @@ public partial class StrmEngine
     }
 
     // Where an episode .strm of a source folder goes in the target: the target's season folder for that season (an
-    // existing one first), the episode name of the templates, and a free name when that is taken.
-    private string MergeTarget(PluginConfiguration config, string target, Dictionary<string, string> tokens, IReadOnlyDictionary<int, string> seasonFolders,
+    // existing one first), the episode name of the templates, and a free name when that is taken. A name is free when
+    // nothing is there, or when the target already has this very file there (same torrent, same file index: SameFile).
+    // Another file of the same torrent is never written over (as FreePathFor in a sync). Always the same answer for the
+    // same folders: the merge plans again and compares with the dry run's token.
+    private (string Path, bool SameFile) MergeTarget(PluginConfiguration config, string target, Dictionary<string, string> tokens, IReadOnlyDictionary<int, string> seasonFolders,
         SeriesEpisodeFile file, HashSet<string> used)
     {
         var tag = file.LastEpisode > file.Episode
@@ -449,29 +455,40 @@ public partial class StrmEngine
         var name = config.EnableShowRenaming ? Path.GetFileName(planned) : Path.GetFileName(file.Path);
         var folder = seasonFolders.TryGetValue(file.Season, out var existing) ? existing : Path.GetDirectoryName(planned)!;
         var candidate = Path.Combine(folder, name);
-        bool Taken(string p) => used.Contains(p) || (File.Exists(p) && !FileOwnedBy(p, file.Hash!));
+        var fileIndex = LibraryIndex.ParseStrm(file.Path, TryReadStrmText(file.Path)).FileIndex;
+        bool Same(string p) => fileIndex != null && LibraryIndex.ParseStrm(p, TryReadStrmText(p)) is { Hash: { } owner, FileIndex: { } idx } &&
+            TorrentHash.Equal(owner, file.Hash!) && idx == fileIndex;
+        bool Taken(string p) => used.Contains(p) || (File.Exists(p) && !Same(p));
         if (!Taken(candidate))
         {
-            return candidate;
+            return (candidate, File.Exists(candidate));
         }
 
-        foreach (var suffix in new[] { $" [{file.Hash![..8]}]", $" [{file.Hash![..8]}-{file.Season}x{file.Episode}]" })
+        var hash8 = file.Hash![..8];
+        foreach (var suffix in new[] { $" [{hash8}]", $" [{hash8}-{file.Season}x{file.Episode}]" })
         {
             var other = Path.Combine(folder, LayoutPlanner.InsertBeforeExtension(name, suffix));
             if (!Taken(other))
             {
-                return other;
+                return (other, File.Exists(other));
             }
         }
 
-        return Path.Combine(folder, LayoutPlanner.InsertBeforeExtension(name, $" [{file.Hash![..8]}-{Guid.NewGuid().ToString("N")[..6]}]"));
+        for (var n = 2; ; n++)
+        {
+            var other = Path.Combine(folder, LayoutPlanner.InsertBeforeExtension(name, $" [{hash8}-{n}]"));
+            if (!Taken(other))
+            {
+                return (other, File.Exists(other));
+            }
+        }
     }
 
     private static string PlanToken(SeriesMergePlan plan)
     {
         var text = new StringBuilder().Append(plan.Target).Append('\n');
         foreach (var source in plan.Sources) text.Append("S ").Append(source).Append('\n');
-        foreach (var move in plan.Moves) text.Append("M ").Append(move.From).Append(" > ").Append(move.To).Append('\n');
+        foreach (var move in plan.Moves) text.Append("M ").Append(move.From).Append(" > ").Append(move.To).Append(move.SameFile ? " =" : move.SecondVersion ? " +" : string.Empty).Append('\n');
         foreach (var removed in plan.Removed) text.Append("R ").Append(removed).Append('\n');
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))[..16].ToLowerInvariant();
     }
@@ -513,8 +530,13 @@ public partial class StrmEngine
                 foreach (var move in plan.Moves)
                 {
                     ct.ThrowIfCancellationRequested();
-                    var content = LibraryIndex.ReadText(move.From, MaxStrmReadChars) ?? throw new IOException("Cannot read " + move.From);
-                    await tx.WriteTextIfChangedAsync(move.To, content, ct);
+                    if (!move.SameFile)
+                    {
+                        // The same file already in the target keeps its own content (its stream address may be newer).
+                        var content = LibraryIndex.ReadText(move.From, MaxStrmReadChars) ?? throw new IOException("Cannot read " + move.From);
+                        await tx.WriteTextIfChangedAsync(move.To, content, ct);
+                    }
+
                     tx.DeleteFile(move.From);
                     var sidecar = Path.ChangeExtension(move.From, ".nfo");
                     if (File.Exists(sidecar))

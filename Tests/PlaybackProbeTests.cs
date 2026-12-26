@@ -28,6 +28,7 @@ public static class PlaybackProbeTests
         BackfillSelection(check);
         CacheFailures(check);
         MovieTargets(check);
+        await NoEventAsync(check);
     }
 
     private static void Routing(Action<bool, string> check)
@@ -542,6 +543,49 @@ public static class PlaybackProbeTests
         finally
         {
             try { Directory.Delete(root, true); } catch { }
+        }
+    }
+
+    private static async Task NoEventAsync(Action<bool, string> check)
+    {
+        using (var f = new Fixture())
+        {
+            var raised = new List<string>();
+            f.Engine.StrmFilesWritten += paths => raised.AddRange(paths);
+
+            var created = await f.Engine.CreateMoviePlaceholderAsync("Movies", "Synthetic Film", 2020, "tt0000001", null);
+            var placeholders = Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories);
+            check(created.Folder != null && placeholders.Length == 1 && raised.Count == 0, "a movie placeholder is written without StrmFilesWritten");
+
+            // a torrent whose file list is still empty: the placeholder .strm is written, no event
+            var empty = f.ActualTorrent();
+            empty.FileStats = new();
+            var r = await f.Engine.SyncTorrentAsync(empty, category: "Movies", customTitle: "Another Film 2021", forceCategory: true);
+            var strm = Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories).Where(x => File.ReadAllText(x).Contains("link=" + f.Metadata.Hash)).ToList();
+            check(r.Success && strm.Count == 1 && File.ReadAllText(strm[0]).Contains("index=1") && raised.Count == 0, "a sync with an empty file list writes a placeholder .strm (index 1) without StrmFilesWritten");
+
+            // the same hash with a real file list rewrites the .strm: now the event is raised
+            var real = f.ActualTorrent();
+            var r2 = await f.Engine.SyncTorrentAsync(real, category: "Movies", customTitle: "Another Film 2021", forceCategory: true);
+            var after = Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories).Where(x => File.ReadAllText(x).Contains("link=" + f.Metadata.Hash)).ToList();
+            check(r2.Success && after.Count == 1 && File.ReadAllText(after[0]).Contains("index=17") && raised.Count == 1 && raised[0] == after[0], "the sync with the real file list rewrites the .strm and raises StrmFilesWritten with its path");
+
+            // IsPathInsideCategoryRoots
+            check(f.Engine.IsPathInsideCategoryRoots(after[0]), "IsPathInsideCategoryRoots: a .strm in a category folder");
+            var outside = Path.Combine(f.Root, "media", "other-library", "Film (2020)", "Film (2020).strm");
+            var sibling = Path.Combine(Path.GetTempPath(), "t2j-outside-" + Guid.NewGuid().ToString("N"), "Film.strm");
+            check(!f.Engine.IsPathInsideCategoryRoots(outside) && !f.Engine.IsPathInsideCategoryRoots(sibling), "IsPathInsideCategoryRoots: false in the library root outside a category and in a sibling dir");
+            check(!f.Engine.IsPathInsideCategoryRoots(Path.Combine("movies", "Film (2020)", "Film (2020).strm")), "IsPathInsideCategoryRoots: false for a relative path");
+            check(!f.Engine.IsPathInsideCategoryRoots("") && !f.Engine.IsPathInsideCategoryRoots(null!), "IsPathInsideCategoryRoots: false for empty and null");
+        }
+
+        using (var f = new SeriesFixture())
+        {
+            var raised = new List<string>();
+            f.Engine.StrmFilesWritten += paths => raised.AddRange(paths);
+            var created = await f.Engine.CreateSeriesPlaceholderAsync("Shows", "Synthetic Show", 2022, "tt0000002", null, null);
+            var strms = Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories).Where(x => File.ReadAllText(x).Contains(StrmEngine.PlaceholderMarker)).ToList();
+            check(created.Folder != null && strms.Count >= 1 && raised.Count == 0, "a series placeholder is written without StrmFilesWritten");
         }
     }
 }

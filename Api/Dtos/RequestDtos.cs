@@ -53,6 +53,15 @@ public sealed class RequestViewDto
     /// <summary>When the title was first seen in the library with a stream.</summary>
     public DateTime? ReadyUtc { get; set; }
 
+    /// <summary>Ready, but in a library the caller may not open (their own request, approved by an administrator).</summary>
+    public bool ReadyElsewhere { get; set; }
+
+    /// <summary>
+    /// Administrators only: the title is already in the library, in a library the requester may not open; the
+    /// requester was not told.
+    /// </summary>
+    public bool InHiddenLibrary { get; set; }
+
     /// <summary>The Jellyfin item, once it exists (placeholder or real).</summary>
     public Guid? ItemId { get; set; }
 }

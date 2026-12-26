@@ -202,6 +202,8 @@ window._t2jCreateRequests = function (host) {
             if (why) parts.push(why);
             if (r.Reason === 'auto_off') parts.push(reasonText('auto_off'));
             else if (r.NextCheckUtc) parts.push(t('наступна перевірка ', 'next check ') + fmtDate(r.NextCheckUtc));
+        } else if (r.State === 'ready' && r.ReadyElsewhere) {
+            parts.push(t('у бібліотеці, до якої у вас немає доступу; зверніться до адміністратора', 'in a library you have no access to; ask the administrator'));
         } else if (r.State === 'rejected' && r.Note) {
             parts.push(r.Note);
         } else if (r.State === 'searching' && r.Reason !== 'auto_off') {

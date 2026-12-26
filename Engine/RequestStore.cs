@@ -67,6 +67,12 @@ public sealed class WatchRequest
 
     /// <summary>When the request was first seen fulfilled (a real stream in the library).</summary>
     public DateTime? ReadyUtc { get; set; }
+
+    /// <summary>
+    /// The title was already in the library when the request came, in a library the requester may not open. The user
+    /// was not told; an administrator decides (such a request is never approved automatically).
+    /// </summary>
+    public bool InHiddenLibrary { get; set; }
 }
 
 public static class RequestStatus

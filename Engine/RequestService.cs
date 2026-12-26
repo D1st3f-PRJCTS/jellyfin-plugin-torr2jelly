@@ -141,10 +141,18 @@ public sealed class RequestService
         }
 
         var (snapshot, items) = Library(refresh: true);
+        var inHiddenLibrary = false;
         if (snapshot.Lookup(normalized, tmdbId, null) == LibraryIdSnapshot.AsStream)
         {
             var inLibraryItem = ItemOf(items, normalized, tmdbId);
-            return new RequestCreateResult("in_library", null, Visible(user, inLibraryItem) ? inLibraryItem : null);
+            if (Visible(user, inLibraryItem))
+            {
+                return new RequestCreateResult("in_library", null, inLibraryItem);
+            }
+
+            // In a library this user may not open. They are never told: the request goes on like any other (quota
+            // included) and waits for an administrator, who sees that the title is there.
+            inHiddenLibrary = true;
         }
 
         var open = _store.FindOpen(normalized, tmdbId);
@@ -206,7 +214,8 @@ public sealed class RequestService
                 UserId = user.Id,
                 CreatedBy = user.Id,
                 UserName = Truncate(user.Name, 100) ?? string.Empty,
-                CreatedUtc = Clock()
+                CreatedUtc = Clock(),
+                InHiddenLibrary = inHiddenLibrary
             },
             limit,
             since);
@@ -224,7 +233,9 @@ public sealed class RequestService
         var request = stored!;
         _logger.LogInformation("Request from {User}: {Kind} {Title} ({Year})", request.UserName, request.Kind, request.Title, request.Year);
 
-        if (user.IsAdmin || config.RequestsAutoApprove)
+        // Never automatically for a title in a hidden library: starting it could put a second copy of a series into
+        // another category. An administrator decides.
+        if (user.IsAdmin || (config.RequestsAutoApprove && !inHiddenLibrary))
         {
             return new RequestCreateResult(null, await ApproveAsync(request.Id, user.IsAdmin ? user : new RequestUser(Guid.Empty, "auto", true), ct));
         }
@@ -281,7 +292,11 @@ public sealed class RequestService
         using var budget = new CancellationTokenSource(StartBudget);
         try
         {
-            if (request.Kind == "movie")
+            if (Library(refresh: true).Snapshot.Lookup(request.Kind, request.TmdbId, null) == LibraryIdSnapshot.AsStream)
+            {
+                // Already in the library (a hidden library, or it arrived meanwhile): nothing to fetch.
+            }
+            else if (request.Kind == "movie")
             {
                 StartMovie(request);
             }
@@ -400,16 +415,23 @@ public sealed class RequestService
         {
             var kind = m.Kind == "series" ? "series" : "movie";
             var request = open.FirstOrDefault(r => r.Kind == kind && r.TmdbId == m.TmdbId);
-            var view = request == null ? null : View(request, user, context);
 
-            // A regular user only learns that a title is in the library when they may see its item.
+            // A regular user only learns that a title is in the library when they may see its item: not from the
+            // library state, and not from the state of somebody else's request for it either.
             var itemId = ItemOf(items, kind, m.TmdbId);
             var inLibrary = snapshot.Lookup(kind, m.TmdbId, null);
             if (!Visible(user, itemId))
             {
+                if (inLibrary != null && request != null && !IsMine(request, user))
+                {
+                    request = null;
+                }
+
                 itemId = null;
                 inLibrary = null;
             }
+
+            var view = request == null ? null : View(request, user, context);
 
             list.Add(new RequestSearchResultDto
             {
@@ -424,7 +446,7 @@ public sealed class RequestService
                 ItemId = itemId,
                 RequestId = request?.Id,
                 RequestState = view?.State,
-                RequestedByMe = request != null && (request.UserId == user.Id || request.AlsoRequestedBy.Contains(user.Id))
+                RequestedByMe = request != null && IsMine(request, user)
             });
         }
 
@@ -472,6 +494,7 @@ public sealed class RequestService
             Note = r.Note
         };
 
+        view.InHiddenLibrary = user.IsAdmin && r.InHiddenLibrary;
         if (r.Status == RequestStatus.Rejected)
         {
             view.State = "rejected";
@@ -487,10 +510,20 @@ public sealed class RequestService
         var (snapshot, items) = context.Library;
         var inLibrary = snapshot.Lookup(r.Kind, r.TmdbId, null);
         var itemId = ItemOf(items, r.Kind, r.TmdbId);
-        view.ItemId = Visible(user, itemId) ? itemId : null;
+        var visible = Visible(user, itemId);
+        view.ItemId = visible ? itemId : null;
+        if (!visible && inLibrary != null && r.Creator != user.Id)
+        {
+            // Somebody else's request that this user joined, for a title in a library they may not open: what
+            // happened to it would tell them the title is there. For them it still waits for the administrator.
+            view.State = "pending";
+            return view;
+        }
+
         if (inLibrary == LibraryIdSnapshot.AsStream)
         {
             view.State = "ready";
+            view.ReadyElsewhere = !visible;
             view.ReadyUtc = r.ReadyUtc;
             if (r.ReadyUtc == null)
             {
@@ -761,6 +794,8 @@ public sealed class RequestService
 
         return (snapshot, items);
     }
+
+    private static bool IsMine(WatchRequest r, RequestUser user) => r.UserId == user.Id || r.AlsoRequestedBy.Contains(user.Id);
 
     // Administrators see every item; a regular user only the items Jellyfin shows them (library access, ratings).
     private bool Visible(RequestUser user, Guid? itemId) =>

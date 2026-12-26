@@ -11,7 +11,9 @@ namespace Jellyfin.Plugin.Torr2Jelly.Search;
 public static class MovieReleaseVerifier
 {
     private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
-    private static readonly Regex Episodes = Rx(@"(?:^|[^\p{L}\d])(?:s\d{1,2}(?:e\d+)?|\d{1,2}x\d{1,2}|(?:season|сезон|епізод|серія|серия)[\s._-]*\d+)(?:$|[^\p{L}\d])");
+    // An edition in parentheses ("(Remastered 2021)") and a bitrate ("2000kbps") carry numbers that are not years.
+    private static readonly Regex EditionGroup = Rx(@"\([^)]*(?:remaster|restor|edition|anniversary|re-?release|upscale|ремастер|реставр)[^)]*\)");
+    private static readonly Regex Bitrate = Rx(@"(?<![\p{L}\d])[0-9]{3,5}\s*(?:kbps|kb/s|кбіт|кбит)");
     private static readonly Regex Packs = Rx(@"(?:^|[^\p{L}\d])(?:collection|anthology|duology|trilogy|tetralogy|колекція|коллекция|трилогія|трилогия)(?:$|[^\p{L}\d])");
     private static readonly Regex Extras = Rx(@"(?:^|[/\\])(?:samples?|trailers?|extras?|featurettes?|bonus)(?:[/\\]|\.(?:mkv|mp4|avi|mov|m4v|webm|ts|wmv)$)");
     // A language token on its own, or behind a track count ("2xUkr/Eng", "[3xUKR_ENG]").
@@ -37,14 +39,14 @@ public static class MovieReleaseVerifier
         if ((hasImdb && !string.Equals(release.ImdbId, movie.ImdbId, StringComparison.OrdinalIgnoreCase)) ||
             (hasTmdb && release.TmdbId != movie.TmdbId)) return "id_conflict";
         if (!hasImdb && !hasTmdb && !allowTitleMatch) return "id_missing";
-        if (Episodes.IsMatch(release.Title) || Packs.IsMatch(release.Title)) return "not_single_movie";
+        if (ReleaseNameParser.HasEpisodeMarker(release.Title) || Packs.IsMatch(release.Title)) return "not_single_movie";
         return TitleMatches(movie, release.Title, requireYear: true) ? null : "title_or_year_mismatch";
     }
 
     public static string? CheckFiles(DiscoveryMovieDto movie, TorrentMetadata metadata, out TorrTorrentFile? main)
     {
         main = null;
-        if (metadata.Files.Any(f => Episodes.IsMatch(f.Path) || Packs.IsMatch(f.Path))) return "not_single_movie";
+        if (metadata.Files.Any(f => ReleaseNameParser.HasEpisodeMarker(f.Path) || Packs.IsMatch(f.Path))) return "not_single_movie";
         if (metadata.Files.Any(f => new[] { ".exe", ".scr", ".bat", ".cmd", ".com", ".lnk" }.Contains(Path.GetExtension(f.Path).ToLowerInvariant()))) return "unsafe_files";
         // ISO / disc images need their own verification; a misleading disc filename is insufficient evidence.
         var videos = metadata.Files.Where(f => EpisodeMatcher.IsVideoFile(f.Path) && !Extras.IsMatch(f.Path)).ToList();
@@ -79,7 +81,7 @@ public static class MovieReleaseVerifier
     {
         if (title.Length > 2048 || !movie.Year.HasValue) return false;
         var aliases = movie.Titles.Concat(new[] { movie.Title, movie.OriginalTitle ?? "" }).Select(Normalize).Where(t => t.Length > 0).ToHashSet(StringComparer.Ordinal);
-        title = Brackets.Replace(title, " ");
+        title = Bitrate.Replace(EditionGroup.Replace(Brackets.Replace(title, " "), " "), " ");
         var year = movie.Year.Value.ToString(CultureInfo.InvariantCulture);
         var yearMatches = Regex.Matches(title, @"(?<!\d)" + year + @"(?!\d)", RegexOptions.CultureInvariant, RegexTimeout);
         foreach (Match yearMatch in yearMatches)
@@ -87,8 +89,10 @@ public static class MovieReleaseVerifier
             var prefix = title[..yearMatch.Index];
             if (prefix.Split(new[] { '/', '|' }).Any(p => aliases.Contains(Normalize(p))))
             {
-                // Another year after the release year is a pack/remake conflict, not a quality hint.
-                if (Regex.IsMatch(title[(yearMatch.Index + 4)..], @"(?<![\dx])(?:18|19|20)\d{2}(?![\dx])", RegexOptions.IgnoreCase, RegexTimeout)) return false;
+                // Another year after the release year is a pack/remake conflict, not a quality hint. The same year again
+                // ("Матриця (1999) / The Matrix (1999)") is the other title's.
+                var later = Regex.Matches(title[(yearMatch.Index + 4)..], @"(?<![\dx])(?:18|19|20)[0-9]{2}(?![\dx])", RegexOptions.IgnoreCase, RegexTimeout);
+                if (later.Any(m => m.Value != year)) return false;
                 return true;
             }
         }
@@ -98,5 +102,5 @@ public static class MovieReleaseVerifier
         return aliases.Contains(Normalize(bare));
     }
 
-    private static string Normalize(string text) => Regex.Replace(text.Normalize(NormalizationForm.FormKC).ToLowerInvariant(), @"[^\p{L}\p{Nd}]+", " ", RegexOptions.CultureInvariant, RegexTimeout).Trim();
+    private static string Normalize(string text) => TitleNormalizer.Normalize(text);
 }

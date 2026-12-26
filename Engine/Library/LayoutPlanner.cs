@@ -297,7 +297,7 @@ internal static class LayoutPlanner
         var seasonFolderTemplate = !string.IsNullOrWhiteSpace(config.ShowSeasonFolderTemplate) ? config.ShowSeasonFolderTemplate : DefaultSeasonFolderTemplate;
         var epFileTemplate = !string.IsNullOrWhiteSpace(config.ShowEpisodeFileTemplate) ? config.ShowEpisodeFileTemplate : DefaultEpisodeFileTemplate;
 
-        var ordered = videoFiles.OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
+        var ordered = videoFiles.OrderBy(f => f.Path, NaturalOrder.Instance).ToList();
         var episodeInfos = ordered.Select(f => EpisodeMatcher.ParseEpisodeInfo(f.Path, 0)).ToList();
         EpisodeMatcher.AssignFallbackEpisodeNumbers(episodeInfos);
 

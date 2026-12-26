@@ -15,14 +15,18 @@ public static partial class TitleCleaner
     [GeneratedRegex(@"(?i)\(?\b(19\d\d|20\d\d)\s*[-–—]\s*(19\d\d|20\d\d)\b\)?", RegexOptions.Compiled)]
     private static partial Regex YearRangeRegex();
 
-    [GeneratedRegex(@"(?i)\(?\b(сезон[иа]?|seasons?)\s*[\d\-\s,+–—]+\)?|\(?\bS\d+(?:\s*[-–—]\s*(?:S)?\d+)?\)?", RegexOptions.Compiled)]
-    private static partial Regex SeasonNoiseRegex();
-
     [GeneratedRegex(@"(?i)\b(2160p|1080p|1080i|720p|576p|480p|4k|uhd|8k|bdremux|uhdremux|remux|bluray(-?remux)?|blu-ray(-?remux)?|bdrip|brrip|dvdrip|web-?dlrip|web-?rip|web-?dl|hdtvrip|hdtv|tvrip|satrip|camrip|telesync|x264|x265|h264|h265|hevc|avc|av1|xvid|divx|10bit|hdr|hdr10\+?|dv|dovi|dolby\s*vision|proper|repack|rerip|imax|ddp?5\.1|dd5\.1|ac3|dts(-hd)?|truehd|atmos|aac\d?|flac|mp3)\b", RegexOptions.Compiled)]
     private static partial Regex NoiseTokensRegex();
 
     [GeneratedRegex(@"\[[^\]]*\]", RegexOptions.Compiled)]
     private static partial Regex SquareBracketContentRegex();
+
+    // Edition words: a year after one of them is the edition's ("Remastered 2017"), not the release year.
+    [GeneratedRegex(@"(?i)\b(remaster(ed)?|restored|director'?s\s*cut|extended|unrated|uncut|theatrical|anniversary|edition|criterion|re-?release)\b", RegexOptions.Compiled)]
+    private static partial Regex EditionWordsRegex();
+
+    [GeneratedRegex(@"(?i)\s+a\.?k\.?a\.?\s+", RegexOptions.Compiled)]
+    private static partial Regex AkaRegex();
 
     [GeneratedRegex(@"[._]+", RegexOptions.Compiled)]
     private static partial Regex DotsAndUnderscoresRegex();
@@ -95,6 +99,19 @@ public static partial class TitleCleaner
         return !string.IsNullOrWhiteSpace(translit) ? translit.Trim() : cleanTitle.Trim();
     }
 
+    /// <summary>
+    /// The title, an original title (the other half of "Укр назва / Original Title") and the year of a release name
+    /// (audit S6). Rules, in order:
+    /// <list type="number">
+    /// <item>[...] tags go first, so a year inside them ("[Remastered 2017]") is never the year.</item>
+    /// <item>A year range ("(2002-2007)") gives its first year; otherwise the year is the last one that comes before
+    /// the first quality or edition word ("Terminator 2 1991 Remastered 2017" → 1991; "2001 A Space Odyssey 1968" →
+    /// 1968), else the last one anywhere.</item>
+    /// <item>Everything from the year on is release information and is cut ("Hellboy (2004) Director's Cut" →
+    /// "Hellboy"); without a year, the name is cut at the first quality word, as long as that leaves a title.</item>
+    /// <item>Season markers ("(S1)", "2 сезон", "S01E07"), audio tags and an "AKA ..." alias go.</item>
+    /// </list>
+    /// </summary>
     public static (string CleanTitle, string? OriginalTitle, int? Year) CleanTitleAndExtractYear(string rawTitle)
     {
         if (string.IsNullOrWhiteSpace(rawTitle))
@@ -103,47 +120,9 @@ public static partial class TitleCleaner
         }
 
         var text = rawTitle.Trim();
+        var maxYear = DateTime.UtcNow.Year + 2;
 
-        // 1. Check for year range first e.g. (1994-2004) or 1994-2004
-        int? extractedYear = null;
-        var yearRangeMatch = YearRangeRegex().Match(text);
-        if (yearRangeMatch.Success)
-        {
-            if (int.TryParse(yearRangeMatch.Groups[1].Value, out var startYear) && startYear >= 1900 && startYear <= DateTime.UtcNow.Year + 2)
-            {
-                extractedYear = startYear;
-            }
-            text = text.Remove(yearRangeMatch.Index, yearRangeMatch.Length);
-        }
-
-        // 2. Pre-extract single year before noise cutoff so years after quality/noise tokens are captured
-        if (!extractedYear.HasValue)
-        {
-            var yearMatches = YearRegex().Matches(text);
-            if (yearMatches.Count > 0)
-            {
-                for (var i = yearMatches.Count - 1; i >= 0; i--)
-                {
-                    if (int.TryParse(yearMatches[i].Value, out var y) && y >= 1900 && y <= DateTime.UtcNow.Year + 2)
-                    {
-                        extractedYear = y;
-                        break;
-                    }
-                }
-            }
-        }
-
-        // 3. Cut off everything from first quality / release noise token
-        var noiseMatch = NoiseTokensRegex().Match(text);
-        if (noiseMatch.Success && noiseMatch.Index > 2)
-        {
-            text = text.Substring(0, noiseMatch.Index);
-        }
-
-        // 4. Remove subtitle suffix e.g. "| Sub Ukr/Eng"
-        text = SubtitleSuffixRegex().Replace(text, string.Empty);
-
-        // 5. Remove square bracket content (tracker tags, groups, audio tags like [Hurtom], [3xUKR_ENG])
+        // 1. Square-bracket tags (tracker, group, audio, "[Remastered 2017]") go before anything is read from the name.
         var bracketMatches = SquareBracketContentRegex().Matches(text);
         if (bracketMatches.Count > 0)
         {
@@ -154,16 +133,72 @@ public static partial class TitleCleaner
             }
         }
 
-        // 6. Remove Season markers e.g. (Сезон 1-8), (Season 1-3), (S1-8)
-        text = SeasonNoiseRegex().Replace(text, string.Empty);
-
-        // 7. Remove audio language tags e.g. 4xUkr/Eng
-        text = AudioLangsRegex().Replace(text, string.Empty);
-
-        // Remove extracted year string from title text
-        if (extractedYear.HasValue)
+        // 2. The year, and where the title ends.
+        int? extractedYear = null;
+        var cutAt = -1;
+        var yearRangeMatch = YearRangeRegex().Match(text);
+        if (yearRangeMatch.Success &&
+            int.TryParse(yearRangeMatch.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var startYear) &&
+            startYear >= 1900 && startYear <= maxYear)
         {
-            var yearStr = extractedYear.Value.ToString();
+            extractedYear = startYear;
+            cutAt = yearRangeMatch.Index;
+        }
+        else
+        {
+            var firstNoise = NoiseTokensRegex().Match(text);
+            var firstEdition = EditionWordsRegex().Match(text);
+            var limit = Math.Min(firstNoise.Success ? firstNoise.Index : int.MaxValue, firstEdition.Success ? firstEdition.Index : int.MaxValue);
+            Match? chosen = null;
+            Match? lastAnywhere = null;
+            foreach (Match m in YearRegex().Matches(text))
+            {
+                if (!int.TryParse(m.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var y) || y < 1900 || y > maxYear)
+                {
+                    continue;
+                }
+
+                lastAnywhere = m;
+                if (m.Index < limit)
+                {
+                    chosen = m;
+                }
+            }
+
+            chosen ??= lastAnywhere;
+            if (chosen != null)
+            {
+                extractedYear = int.Parse(chosen.Value, NumberStyles.None, CultureInfo.InvariantCulture);
+                cutAt = chosen.Index > 0 && text[chosen.Index - 1] == '(' ? chosen.Index - 1 : chosen.Index;
+            }
+        }
+
+        if (cutAt > 0)
+        {
+            // 3. From the year on, it is release information.
+            text = text[..cutAt];
+        }
+        else if (!extractedYear.HasValue)
+        {
+            // Without a year: cut at the first quality / release noise token.
+            var noiseMatch = NoiseTokensRegex().Match(text);
+            if (noiseMatch.Success && noiseMatch.Index > 2)
+            {
+                text = text[..noiseMatch.Index];
+            }
+        }
+
+        // 4. Subtitle suffix ("| Sub Ukr/Eng"), season markers, audio language tags, other mentions of the year.
+        text = SubtitleSuffixRegex().Replace(text, string.Empty);
+        text = ReleaseNameParser.RemoveSeasonMarkers(text);
+        text = AudioLangsRegex().Replace(text, string.Empty);
+        if (extractedYear.HasValue && cutAt > 0)
+        {
+            text = Regex.Replace(text, @"\(?\b" + extractedYear.Value.ToString(CultureInfo.InvariantCulture) + @"\b\)?", " ");
+        }
+        else if (extractedYear.HasValue)
+        {
+            var yearStr = extractedYear.Value.ToString(CultureInfo.InvariantCulture);
             var yearIdx = text.LastIndexOf(yearStr, StringComparison.Ordinal);
             if (yearIdx >= 0)
             {
@@ -171,42 +206,49 @@ public static partial class TitleCleaner
             }
         }
 
+        // 5. "Title AKA Other Title": the first name is the title.
+        var aka = AkaRegex().Match(text);
+        if (aka.Success && aka.Index > 1)
+        {
+            text = text[..aka.Index];
+        }
+
         // Clean dots and underscores
         text = DotsAndUnderscoresRegex().Replace(text, " ");
         text = text.Trim(' ', '-', '_', '.', '/', '\\', '(', ')', ':');
         text = MultipleSpacesRegex().Replace(text, " ").Trim();
 
-        // 8. Handle dual titles separated by "/" or "|"
+        if (text.Length == 0 && extractedYear.HasValue && rawTitle.TrimStart().StartsWith(extractedYear.Value.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
+        {
+            // The title is the year ("2012"): keep it as the title.
+            return (extractedYear.Value.ToString(CultureInfo.InvariantCulture), null, null);
+        }
+
+        // 6. Handle dual titles separated by "/" or "|"
         // e.g. "Матриця: Воскресіння / The Matrix Resurrections"
         string cleanTitle = text;
         string? originalTitle = null;
 
-        var slashParts = text.Split(new[] { '/', '|' }, StringSplitOptions.RemoveEmptyEntries);
-        if (slashParts.Length >= 2)
+        var slashParts = text.Split(new[] { '/', '|' }, StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => MultipleSpacesRegex().Replace(p.Trim(' ', '-', '_', '.', '(', ')'), " ").Trim())
+            .Where(p => p.Length > 0)
+            .ToList();
+        if (slashParts.Count >= 2)
         {
-            var p0 = MultipleSpacesRegex().Replace(slashParts[0].Trim(' ', '-', '_', '.', '(', ')'), " ").Trim();
-            var p1 = MultipleSpacesRegex().Replace(slashParts[1].Trim(' ', '-', '_', '.', '(', ')'), " ").Trim();
-
-            if (!string.IsNullOrWhiteSpace(p0) && !string.IsNullOrWhiteSpace(p1))
+            // "Укр назва / Інша укр назва / Original Title": the first Cyrillic part is the title, the last part without
+            // Cyrillic the original. With no such pair, the first two parts as they come.
+            static bool HasCyrillic(string part) => part.Any(c => c >= 0x0400 && c <= 0x04FF);
+            var cyrillic = slashParts.FirstOrDefault(HasCyrillic);
+            var latin = slashParts.LastOrDefault(p => !HasCyrillic(p));
+            if (cyrillic != null && latin != null)
             {
-                var p0HasCyr = p0.Any(c => c >= 0x0400 && c <= 0x04FF);
-                var p1HasCyr = p1.Any(c => c >= 0x0400 && c <= 0x04FF);
-
-                if (p0HasCyr && !p1HasCyr)
-                {
-                    cleanTitle = p0;
-                    originalTitle = p1;
-                }
-                else if (!p0HasCyr && p1HasCyr)
-                {
-                    cleanTitle = p1;
-                    originalTitle = p0;
-                }
-                else
-                {
-                    cleanTitle = p0;
-                    originalTitle = p1;
-                }
+                cleanTitle = cyrillic;
+                originalTitle = latin;
+            }
+            else
+            {
+                cleanTitle = slashParts[0];
+                originalTitle = slashParts[1];
             }
         }
 

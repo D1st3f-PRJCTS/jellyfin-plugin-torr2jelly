@@ -339,30 +339,7 @@ public class PlaceholderTitleResolver
     }
 
     /// <summary>Case-, punctuation- and diacritics-insensitive form of a title: only its letters and digits remain.</summary>
-    internal static string Normalize(string? title)
-    {
-        if (string.IsNullOrWhiteSpace(title))
-        {
-            return string.Empty;
-        }
-
-        var sb = new StringBuilder(title.Length);
-        foreach (var c in title.Normalize(NormalizationForm.FormD))
-        {
-            var category = CharUnicodeInfo.GetUnicodeCategory(c);
-            if (category == UnicodeCategory.NonSpacingMark)
-            {
-                continue;
-            }
-
-            if (char.IsLetterOrDigit(c))
-            {
-                sb.Append(char.ToLowerInvariant(c));
-            }
-        }
-
-        return sb.ToString();
-    }
+    internal static string Normalize(string? title) => TitleNormalizer.Compact(title);
 
     /// <summary>True when the title has letters and all of them are Latin (Basic Latin through Latin Extended, incl. accents).</summary>
     internal static bool IsLatinTitle(string? title)

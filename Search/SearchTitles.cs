@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using Jellyfin.Plugin.Torr2Jelly.Engine;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Search;
 
@@ -97,50 +98,8 @@ internal static class SearchTitles
     /// <paramref name="keepBoundaries"/>, brackets, slashes and pipes (the places where a release name ends one of
     /// its parts) are kept as <see cref="Boundary"/> entries.
     /// </summary>
-    public static string[] Tokenize(string? text, bool keepBoundaries = false)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return Array.Empty<string>();
-        }
-
-        var tokens = new List<string>();
-        var current = new StringBuilder();
-
-        void Flush()
-        {
-            if (current.Length > 0)
-            {
-                tokens.Add(current.ToString());
-                current.Clear();
-            }
-        }
-
-        foreach (var ch in text.Normalize(NormalizationForm.FormKD))
-        {
-            var category = CharUnicodeInfo.GetUnicodeCategory(ch);
-            if (category == UnicodeCategory.NonSpacingMark || ch is '\'' or '\u2019' or '`')
-            {
-                continue;
-            }
-
-            if (char.IsLetterOrDigit(ch))
-            {
-                current.Append(char.ToLowerInvariant(ch));
-                continue;
-            }
-
-            Flush();
-            if (keepBoundaries && ch is '(' or ')' or '[' or ']' or '/' or '|' &&
-                (tokens.Count == 0 || !ReferenceEquals(tokens[^1], Boundary)))
-            {
-                tokens.Add(Boundary);
-            }
-        }
-
-        Flush();
-        return tokens.ToArray();
-    }
+    public static string[] Tokenize(string? text, bool keepBoundaries = false) =>
+        TitleNormalizer.Words(text, keepBoundaries ? Boundary : null).ToArray();
 
     /// <summary>
     /// How a release name relates to the titles of an item (each given as its words): <see cref="TitleMatch.Exact"/>
@@ -187,6 +146,50 @@ internal static class SearchTitles
                 }
 
                 best = TitleMatch.Contained;
+            }
+
+            // The same title written with other spacing ("DAN DA DAN" / "Dandadan", "Spider Man" / "Spiderman"):
+            // consecutive words of the name that join to the joined title. Only for titles of a few letters more than
+            // one short word, so "It" never matches "I T".
+            var joined = string.Concat(phrase);
+            if (joined.Length < 6)
+            {
+                continue;
+            }
+
+            for (var start = 0; start < words.Length; start++)
+            {
+                if (ReferenceEquals(words[start], Boundary))
+                {
+                    continue;
+                }
+
+                var built = string.Empty;
+                for (var end = start; end < words.Length && !ReferenceEquals(words[end], Boundary) && built.Length < joined.Length; end++)
+                {
+                    built += words[end];
+                    if (built.Length != joined.Length)
+                    {
+                        continue;
+                    }
+
+                    if (!string.Equals(built, joined, StringComparison.Ordinal))
+                    {
+                        break;
+                    }
+
+                    var startsPart = start == 0 || ReferenceEquals(words[start - 1], Boundary);
+                    var endsPart = end + 1 == words.Length || EndsTitle(words[end + 1]);
+                    if (startsPart && endsPart)
+                    {
+                        return TitleMatch.Exact;
+                    }
+
+                    if (best == TitleMatch.None)
+                    {
+                        best = TitleMatch.Contained;
+                    }
+                }
             }
         }
 

@@ -513,6 +513,7 @@ await ReviewTests3.RunAsync(Check);
 await ReviewTests4.RunAsync(Check);
 await GoldenLayoutTests.RunAsync(Check);
 await LibraryCoreTests.RunAsync(Check);
+await ParserCorpusTests.RunAsync(Check);
 Console.WriteLine($"{passed} checks passed.");
 
 public class Proxy : DispatchProxy

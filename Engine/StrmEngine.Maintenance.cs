@@ -111,21 +111,69 @@ public partial class StrmEngine
 
     private const int MaxNfoBytes = 1024 * 1024;
 
+    private static readonly System.Text.RegularExpressions.Regex SeasonFolderName = new(
+        @"^(?:(?:season|series|staffel|saison|temporada|stagione|сезон)[\s._-]*\d{1,3}|s\d{1,3}|specials?|спецвипуски)$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     /// <summary>
-    /// True when <paramref name="folder"/> lies inside a category folder and holds a placeholder .strm of the plugin
-    /// (the marker and no torrent), directly or in a folder right below it.
+    /// True when <paramref name="folder"/> is a folder inside a category folder (not the category folder itself) that
+    /// holds one placeholder of the plugin and nothing else: see <see cref="IsPlaceholderOnly"/>. The automatic picks
+    /// write a placeholder's state only into such a folder, never into a real item of the user's.
     /// </summary>
-    private static bool HoldsPlaceholder(string folder, IReadOnlyList<CategoryRoot> categoryRoots)
+    public bool IsPlaceholderOnlyFolder(string folder)
     {
-        if (FindContainingRoot(categoryRoots, folder) == null || categoryRoots.Any(r => PathEquals(r.Dir, folder)))
+        var canonical = Canonicalize(folder);
+        if (canonical == null || !Directory.Exists(canonical))
         {
             return false;
         }
 
+        var roots = GetCategoryRoots();
+        return FindContainingRoot(roots, canonical) != null && !roots.Any(r => PathEquals(r.Dir, canonical)) && IsPlaceholderOnly(canonical);
+    }
+
+    /// <summary>
+    /// True when <paramref name="folder"/> is only a placeholder: it holds a placeholder .strm of the plugin (the
+    /// marker, no torrent) directly or in a season folder right below it ("Season 01", the layout of a series
+    /// placeholder), and no video file and no other .strm anywhere below it. A real item of the user's (videos, streams)
+    /// or a folder of several items (a placeholder in a folder that is no season folder) is not.
+    /// </summary>
+    internal static bool IsPlaceholderOnly(string folder)
+    {
         try
         {
-            return Directory.EnumerateFiles(folder, "*.strm", SearchOption.TopDirectoryOnly).Any(IsPlaceholderStrmFile) ||
-                Directory.EnumerateDirectories(folder).Any(sub => Directory.EnumerateFiles(sub, "*.strm", SearchOption.TopDirectoryOnly).Any(IsPlaceholderStrmFile));
+            var placeholder = false;
+            foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+            {
+                var isStrm = string.Equals(Path.GetExtension(file), ".strm", StringComparison.OrdinalIgnoreCase);
+                if (!isStrm)
+                {
+                    if (EpisodeMatcher.IsVideoFile(file))
+                    {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                if (!IsPlaceholderStrmFile(file))
+                {
+                    return false;
+                }
+
+                // Directly in the folder, or in a season folder right below it; anywhere else it is another item.
+                var dir = Path.GetDirectoryName(file) ?? string.Empty;
+                var inFolder = PathEquals(dir, folder);
+                var inSeason = PathEquals(Path.GetDirectoryName(dir) ?? string.Empty, folder) && SeasonFolderName.IsMatch(Path.GetFileName(dir));
+                if (!inFolder && !inSeason)
+                {
+                    return false;
+                }
+
+                placeholder = true;
+            }
+
+            return placeholder;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -179,9 +227,9 @@ public partial class StrmEngine
                 return (!dirIsRoot && IsInsideOrEqual(dir, canonicalFolder)) ||
                     e.AllFiles().Any(f => PathEquals(Canonicalize(Path.GetDirectoryName(f)) ?? string.Empty, canonicalFolder));
             });
-            // Or the folder of one of the plugin's placeholders inside a category folder: a placeholder has no torrent and
-            // so no manifest entry. A series placeholder keeps its episode one folder down ("Season 01/...").
-            ours = ours || HoldsPlaceholder(canonicalFolder, GetCategoryRoots());
+            // Or a folder inside a category folder that is only a placeholder of the plugin: a placeholder has no torrent
+            // and so no manifest entry (see IsPlaceholderOnly).
+            ours = ours || IsPlaceholderOnlyFolder(canonicalFolder);
             if (!ours)
             {
                 _logger.LogWarning("Not writing {File}: the folder holds no item of the plugin", path);

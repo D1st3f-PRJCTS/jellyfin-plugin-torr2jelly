@@ -515,6 +515,7 @@ await ReviewTests3.RunAsync(Check);
 await ReviewTests4.RunAsync(Check);
 await GoldenLayoutTests.RunAsync(Check);
 await LibraryCoreTests.RunAsync(Check);
+await TargetedRefreshTests.RunAsync(Check);
 await ParserCorpusTests.RunAsync(Check);
 await LibraryReviewTests.RunAsync(Check);
 await SeriesMergeTests.RunAsync(Check);

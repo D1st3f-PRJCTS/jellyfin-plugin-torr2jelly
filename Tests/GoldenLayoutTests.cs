@@ -6,6 +6,7 @@ using Jellyfin.Plugin.Torr2Jelly;
 using Jellyfin.Plugin.Torr2Jelly.Configuration;
 using Jellyfin.Plugin.Torr2Jelly.Daemon;
 using Jellyfin.Plugin.Torr2Jelly.Engine;
+using Jellyfin.Plugin.Torr2Jelly.Search;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Serialization;
@@ -29,6 +30,8 @@ public static class GoldenLayoutTests
             Console.WriteLine("SKIP golden layout: set T2J_CORPUS to a library snapshot (" + CorpusName + "), see tools/corpus/README.md");
             return;
         }
+
+        RealNames(check, corpusPath);
 
         using (var f = new GoldenFixture(corpusPath))
         {
@@ -137,6 +140,123 @@ public static class GoldenLayoutTests
             var diff = f.Diff(before);
             check(report.Failed == 0 && diff.Count == 0, "golden: once the disk is back, the library is exactly as it was" + Describe(diff));
         }
+    }
+
+    /// <summary>
+    /// The parsers on every real release name and file of the snapshot: nothing throws, the episodes of a show torrent
+    /// do not collide, and how the new rules would name episodes compared with the files on disk (which never move).
+    /// </summary>
+    private static void RealNames(Action<bool, string> check, string corpusPath)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllText(corpusPath));
+        var corpus = doc.RootElement;
+        var onDisk = new Dictionary<(string, int), string>();
+        foreach (var e in corpus.GetProperty("layout").EnumerateArray())
+        {
+            if (e.TryGetProperty("h", out var h))
+            {
+                onDisk.TryAdd((h.GetString()!, e.GetProperty("i").GetInt32()), e.GetProperty("p").GetString()!);
+            }
+        }
+
+        var thrown = 0;
+        var collisions = new List<string>();
+        int episodes = 0, sameNumbers = 0, compared = 0;
+        foreach (var t in corpus.GetProperty("torrents").EnumerateArray())
+        {
+            var title = t.GetProperty("title").GetString()!;
+            var hash = t.GetProperty("hash").GetString()!;
+            var files = t.GetProperty("files").EnumerateArray()
+                .Select(x => new TorrTorrentFile { Id = x.GetProperty("id").GetInt32(), Path = x.GetProperty("path").GetString()! })
+                .Where(x => EpisodeMatcher.IsVideoFile(x.Path)).ToList();
+            try
+            {
+                SeasonTag.Parse(title);
+                TitleCleaner.CleanTitleAndExtractYear(title);
+                if (t.GetProperty("category").GetString() != "Shows" || files.Count < 2)
+                {
+                    continue;
+                }
+
+                var ordered = files.OrderBy(x => x.Path, NaturalOrder.Instance).ToList();
+                var infos = ordered.Select(x => EpisodeMatcher.ParseEpisodeInfo(x.Path, 0)).ToList();
+                EpisodeMatcher.AssignFallbackEpisodeNumbers(infos);
+                var seen = new HashSet<(int, int)>();
+                for (var i = 0; i < ordered.Count; i++)
+                {
+                    episodes++;
+                    if (!seen.Add((infos[i].SeasonNumber, infos[i].EpisodeNumber)))
+                    {
+                        collisions.Add(title + " → " + ordered[i].Path);
+                    }
+
+                    if (onDisk.TryGetValue((hash, ordered[i].Id), out var path) && path.Split('/').Length >= 3)
+                    {
+                        compared++;
+                        var existing = EpisodeMatcher.ParseEpisodeInfo(string.Join('/', path.Split('/').Skip(2)), 0);
+                        if (existing.SeasonNumber == infos[i].SeasonNumber && existing.EpisodeNumber == infos[i].EpisodeNumber)
+                        {
+                            sameNumbers++;
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                thrown++;
+            }
+        }
+
+        // How the folder a torrent would get today compares with the folder it has (informational: nothing moves).
+        int folders = 0, sameFolder = 0;
+        var changed = new List<string>();
+        var config = new Jellyfin.Plugin.Torr2Jelly.Configuration.PluginConfiguration();
+        var registered = corpus.GetProperty("alternateStreams").EnumerateObject().Select(p => p.Name).ToHashSet();
+        foreach (var t in corpus.GetProperty("torrents").EnumerateArray())
+        {
+            var hash = t.GetProperty("hash").GetString()!;
+            if (registered.Contains(hash))
+            {
+                // A version or a series release lives in another item's folder: not named after its own title.
+                continue;
+            }
+
+            var first = t.GetProperty("files").EnumerateArray().Select(x => x.GetProperty("id").GetInt32())
+                .Select(id => onDisk.TryGetValue((hash, id), out var p) ? p : null).FirstOrDefault(p => p != null);
+            if (first == null || first.Split('/').Length < 3)
+            {
+                continue;
+            }
+
+            var (clean, original, year) = TitleCleaner.CleanTitleAndExtractYear(t.GetProperty("title").GetString()!);
+            var fileTitle = TitleCleaner.GetEnglishOrLatinTitle(clean, original);
+            var raw = t.GetProperty("title").GetString()!;
+            var name = t.GetProperty("category").GetString() == "Shows"
+                ? LayoutPlanner.ShowFolderName(config, LayoutPlanner.ShowTokens(fileTitle, original, year, raw), raw, fileTitle, year, hash)
+                : LayoutPlanner.MovieFolderName(config, LayoutPlanner.MovieTokens(fileTitle, original, year, raw), raw, fileTitle, year, hash);
+            folders++;
+            if (name == first.Split('/')[1])
+            {
+                sameFolder++;
+            }
+            else
+            {
+                changed.Add(first.Split('/')[1] + " → " + name);
+            }
+        }
+
+        Console.WriteLine($"INFO golden parsers: {sameFolder} of {folders} torrents would get the folder they have; {folders - sameFolder} would be named differently if added today (they stay where they are)");
+        if (Environment.GetEnvironmentVariable("T2J_CORPUS_VERBOSE") == "1")
+        {
+            foreach (var line in changed)
+            {
+                Console.WriteLine("INFO   " + line);
+            }
+        }
+
+        check(thrown == 0, "golden parsers: no real release name or file makes a parser throw");
+        check(collisions.Count == 0, $"golden parsers: the episodes of every real show torrent are distinct ({episodes} episodes; collisions: {string.Join(" | ", collisions.Take(3))})");
+        Console.WriteLine($"INFO golden parsers: {sameNumbers} of {compared} episodes on disk get the same season and episode from the new parser (the files on disk stay as they are)");
     }
 
     private static string Describe(List<string> diff) =>

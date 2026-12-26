@@ -57,6 +57,7 @@ public static class SeriesMergeTests
         {
             await Routing(check);
             await Merging(check);
+            await IntoPlaceholder(check);
         }
         finally
         {
@@ -212,5 +213,60 @@ public static class SeriesMergeTests
         check(freshMerged.Refused == null && fresh.Engine.GetManifestAdoptedUtc() != null && fresh.Engine.GetManifestEntry(H('3')) is { Dir: var kept } && kept == freshTarget &&
               new[] { H('1'), H('2'), H('4') }.All(h => fresh.Engine.GetManifestEntry(h) is { IsSeries: true, AddedBy: "adopted" } e && e.Dir == freshTarget && e.Files.Count == 1),
             "merge: a merge before the first sync records the library first, then merges");
+    }
+    // A series that is only a placeholder in the target folder: real episodes moving in take the placeholder's place
+    // (its name included, with their own NFO), as in a sync; a season folder only the placeholder was in goes too.
+    private static async Task IntoPlaceholder(Action<bool, string> check)
+    {
+        const string Placeholder = "http://127.0.0.1:8091/t2j-placeholder?imdb=tt0909191&tmdb=9191&kind=tv\n";
+        foreach (var season in new[] { 1, 2 })
+        {
+            var layout = new List<object> { new { p = "shows/Show (2020)/tvshow.nfo" }, new { p = "shows/Show Dup/tvshow.nfo" } };
+            for (var e = 1; e <= 8; e++)
+            {
+                layout.Add(new { p = $"shows/Show Dup/Season {season:D2}/Show S{season:D2}E{e:D2}.strm", h = H('a'), i = e });
+            }
+
+            layout.Add(new { p = $"shows/Show Dup/Season {season:D2}/Show S{season:D2}E01.nfo" });
+            var files = Enumerable.Range(1, 8).Select(e => $"Show.S{season:D2}E{e:D2}.mkv").ToArray();
+            using var f = new GoldenFixture(Library(layout, new[] { T(H('a'), $"Show (2020) S{season:D2}", files) }));
+            foreach (var folder in new[] { "Show (2020)", "Show Dup" })
+            {
+                Nfo(f, folder, "<uniqueid type=\"tmdb\">9191</uniqueid>");
+            }
+
+            var target = Path.Combine(f.Media, "shows", "Show (2020)");
+            var s01 = Path.Combine(target, "Season 01");
+            Directory.CreateDirectory(s01);
+            var placeholder = Path.Combine(s01, "Show - S01E01.strm");
+            File.WriteAllText(placeholder, Placeholder);
+            File.WriteAllText(Path.ChangeExtension(placeholder, ".nfo"), "<episodedetails><title>Episode 1</title></episodedetails>");
+            var realNfo = Path.Combine(f.Media, "shows", "Show Dup", $"Season {season:D2}", $"Show S{season:D2}E01.nfo");
+            File.WriteAllText(realNfo, "<episodedetails><title>The real one</title></episodedetails>");
+            await f.Engine.FullSyncAsync(f.Torrents);
+
+            var plan = f.Engine.PlanSeriesMerge(target, new[] { Path.Combine(f.Media, "shows", "Show Dup") });
+            var first = plan.Moves.SingleOrDefault(m => m.Season == season && m.Episode == 1);
+            if (season == 1)
+            {
+                check(plan.Refused == null && plan.Removed.Contains(placeholder) && first != null && first.To == placeholder && !first.SecondVersion && !first.SameFile && first.Sidecar &&
+                      plan.Deleted.Contains(Path.ChangeExtension(placeholder, ".nfo")) && plan.Moves.All(m => !m.To.Contains('[', StringComparison.Ordinal)),
+                    "merge into a placeholder: the dry run removes the target's placeholder and the real S01E01 takes its name, with its own NFO " + plan.Refused);
+            }
+            else
+            {
+                check(plan.Refused == null && plan.Removed.Contains(placeholder) && plan.DeletedFolders.Contains(s01) && first != null && first.To.StartsWith(Path.Combine(target, "Season 02"), StringComparison.Ordinal),
+                    "merge into a placeholder: the target's placeholder goes even when its season gets no episode, with the season folder it alone was in " + plan.Refused);
+            }
+
+            var done = await f.Engine.MergeSeriesAsync(target, plan.Sources, plan.Token);
+            var strms = Directory.GetFiles(target, "*.strm", SearchOption.AllDirectories);
+            var e01 = Path.Combine(target, $"Season {season:D2}", $"Show - S{season:D2}E01.strm");
+            check(done.Refused == null && strms.Length == 8 && strms.All(p => !File.ReadAllText(p).Contains("t2j-placeholder", StringComparison.Ordinal) && !p.Contains('[', StringComparison.Ordinal)) &&
+                  File.ReadAllText(e01).Contains("link=" + H('a') + "&index=1&", StringComparison.Ordinal) &&
+                  File.ReadAllText(Path.ChangeExtension(e01, ".nfo")).Contains("The real one", StringComparison.Ordinal) &&
+                  !Directory.Exists(Path.Combine(f.Media, "shows", "Show Dup")) && (season == 1 || !Directory.Exists(s01)),
+                $"merge into a placeholder: 8 real episodes in the target, no placeholder and no second version left (season {season}) " + done.Refused);
+        }
     }
 }

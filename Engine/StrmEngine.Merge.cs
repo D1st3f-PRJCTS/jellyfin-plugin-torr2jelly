@@ -70,7 +70,10 @@ public sealed class SeriesMergePlan
 
     public List<SeriesMergeMove> Moves { get; set; } = new();
 
-    /// <summary>Placeholder episodes of the source folders, removed (the target has the series).</summary>
+    /// <summary>
+    /// Placeholder episodes removed: those of the source folders (the target has the series), and the target's own once
+    /// real episodes move in (they take its place, an episode under its name included, as in a sync).
+    /// </summary>
     public List<string> Removed { get; set; } = new();
 
     /// <summary>Files that are not the plugin's (real videos, foreign .strm): they stay, and so does their folder.</summary>
@@ -458,8 +461,13 @@ public partial class StrmEngine
         plan.Sources = sources;
         var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
         var tokens = LayoutPlanner.SeriesFolderTokens(target);
-        var targetEpisodes = ListSeriesEpisodes(target).Where(f => f.Hash != null).ToList();
-        var seasonFolders = targetEpisodes
+        var targetFiles = ListSeriesEpisodes(target);
+        var targetEpisodes = targetFiles.Where(f => f.Hash != null).ToList();
+
+        // The target's series placeholder: real episodes that move in take its place (as in a sync), and its season
+        // folder is the season's folder.
+        var targetPlaceholders = targetFiles.Where(f => f.IsPlaceholder).Select(f => f.Path).ToHashSet(PathComparer);
+        var seasonFolders = targetFiles.Where(f => f.Hash != null || f.IsPlaceholder)
             .Select(f => (f.Season, Dir: Path.GetDirectoryName(f.Path)!))
             .Where(x => !PathEquals(x.Dir, target))
             .GroupBy(x => x.Season)
@@ -483,7 +491,7 @@ public partial class StrmEngine
                     continue;
                 }
 
-                var (to, sameFile) = MergeTarget(config, target, tokens, seasonFolders, file, used);
+                var (to, sameFile) = MergeTarget(config, target, tokens, seasonFolders, file, used, targetPlaceholders);
                 var second = !sameFile && Enumerable.Range(file.Episode, Math.Max(1, file.LastEpisode - file.Episode + 1)).Any(e => have.Contains((file.Season, e)));
                 used.Add(to);
                 plan.Moves.Add(new SeriesMergeMove { From = file.Path, To = to, Hash = file.Hash, Season = file.Season, Episode = file.Episode, SecondVersion = second, SameFile = sameFile });
@@ -498,6 +506,11 @@ public partial class StrmEngine
                     plan.Left.Add(other);
                 }
             }
+        }
+
+        if (plan.Moves.Any(m => !m.SameFile))
+        {
+            plan.Removed.AddRange(targetPlaceholders.OrderBy(p => p, StringComparer.Ordinal));
         }
 
         PlanMergeDeletions(plan, managedRoots);
@@ -536,6 +549,18 @@ public partial class StrmEngine
     private void PlanMergeDeletions(SeriesMergePlan plan, IReadOnlyList<CategoryRoot> managedRoots)
     {
         var gone = new HashSet<string>(plan.Moves.Select(m => m.From).Concat(plan.Removed), PathComparer);
+
+        // A placeholder of the target goes with its NFO: an episode moving in under its name brings its own.
+        var targetRemoved = plan.Removed.Where(p => IsInsideOrEqual(plan.Target, p)).ToList();
+        foreach (var placeholder in targetRemoved)
+        {
+            var sidecar = Path.ChangeExtension(placeholder, ".nfo");
+            if (File.Exists(sidecar) && gone.Add(sidecar))
+            {
+                plan.Deleted.Add(sidecar);
+            }
+        }
+
         foreach (var move in plan.Moves)
         {
             var sidecar = Path.ChangeExtension(move.From, ".nfo");
@@ -545,7 +570,8 @@ public partial class StrmEngine
             }
 
             gone.Add(sidecar);
-            move.Sidecar = !File.Exists(Path.ChangeExtension(move.To, ".nfo"));
+            var there = Path.ChangeExtension(move.To, ".nfo");
+            move.Sidecar = !File.Exists(there) || gone.Contains(there);
             if (!move.Sidecar)
             {
                 plan.Deleted.Add(sidecar);
@@ -604,7 +630,10 @@ public partial class StrmEngine
             plan.Deleted.AddRange(Directory.EnumerateFiles(dir).Where(f => !gone.Contains(f)).OrderBy(f => f, StringComparer.Ordinal));
         }
 
-        var starts = gone.Select(Path.GetDirectoryName).OfType<string>().Concat(plan.Sources).Distinct(PathComparer).OrderByDescending(d => d.Length).ThenBy(d => d, StringComparer.Ordinal);
+        // Folders are cleaned up in the sources only; the target keeps its folders (see below for a season folder its
+        // placeholder alone was in).
+        var starts = gone.Select(Path.GetDirectoryName).OfType<string>().Where(d => plan.Sources.Any(s => IsInsideOrEqual(s, d)))
+            .Concat(plan.Sources).Distinct(PathComparer).OrderByDescending(d => d.Length).ThenBy(d => d, StringComparer.Ordinal);
         foreach (var start in starts)
         {
             var current = Canonicalize(start);
@@ -622,6 +651,25 @@ public partial class StrmEngine
             }
         }
 
+        // A season folder of the target that held only its placeholder (and that placeholder's NFO), and that no episode
+        // moves into, goes too.
+        foreach (var dir in targetRemoved.Select(Path.GetDirectoryName).OfType<string>().Distinct(PathComparer))
+        {
+            try
+            {
+                if (!PathEquals(dir, plan.Target) && IsInsideOrEqual(plan.Target, dir) && Directory.Exists(dir) &&
+                    !plan.Moves.Any(m => IsInsideOrEqual(dir, Path.GetDirectoryName(m.To)!)) &&
+                    Directory.EnumerateFileSystemEntries(dir).All(gone.Contains))
+                {
+                    folders.Add(dir);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Left as it is.
+            }
+        }
+
         plan.DeletedFolders.AddRange(folders.OrderByDescending(d => d.Length).ThenBy(d => d, StringComparer.Ordinal));
     }
 
@@ -633,7 +681,7 @@ public partial class StrmEngine
     // .strm written in the source folder, already in the series' numbering: a torrent's season map is not applied again
     // (it moves along with the torrent's manifest entry).
     private (string Path, bool SameFile) MergeTarget(PluginConfiguration config, string target, Dictionary<string, string> tokens, IReadOnlyDictionary<int, string> seasonFolders,
-        SeriesEpisodeFile file, HashSet<string> used)
+        SeriesEpisodeFile file, HashSet<string> used, IReadOnlySet<string> placeholders)
     {
         var tag = file.LastEpisode > file.Episode
             ? $"S{file.Season:D2}E{file.Episode:D2}-E{file.LastEpisode:D2}"
@@ -646,10 +694,11 @@ public partial class StrmEngine
         var fileIndex = LibraryIndex.ParseStrm(file.Path, TryReadStrmText(file.Path)).FileIndex;
         bool Same(string p) => fileIndex != null && LibraryIndex.ParseStrm(p, TryReadStrmText(p)) is { Hash: { } owner, FileIndex: { } idx } &&
             TorrentHash.Equal(owner, file.Hash!) && idx == fileIndex;
-        bool Taken(string p) => used.Contains(p) || (File.Exists(p) && !Same(p));
+        // A placeholder of the target is no episode: its name is free (the placeholder goes, see PlanSeriesMergeCore).
+        bool Taken(string p) => used.Contains(p) || (File.Exists(p) && !Same(p) && !placeholders.Contains(p));
         if (!Taken(candidate))
         {
-            return (candidate, File.Exists(candidate));
+            return (candidate, File.Exists(candidate) && Same(candidate));
         }
 
         var hash8 = file.Hash![..8];
@@ -658,7 +707,7 @@ public partial class StrmEngine
             var other = Path.Combine(folder, LayoutPlanner.InsertBeforeExtension(name, suffix));
             if (!Taken(other))
             {
-                return (other, File.Exists(other));
+                return (other, File.Exists(other) && Same(other));
             }
         }
 
@@ -667,7 +716,7 @@ public partial class StrmEngine
             var other = Path.Combine(folder, LayoutPlanner.InsertBeforeExtension(name, $" [{hash8}-{n}]"));
             if (!Taken(other))
             {
-                return (other, File.Exists(other));
+                return (other, File.Exists(other) && Same(other));
             }
         }
     }
@@ -722,6 +771,18 @@ public partial class StrmEngine
             using var tx = BeginTransaction("merge series into " + plan.Target);
             try
             {
+                // What goes first (placeholders, then the metadata the dry run listed): an episode may move in under a
+                // placeholder's name, with its own NFO.
+                foreach (var removed in plan.Removed)
+                {
+                    tx.DeleteFile(removed);
+                }
+
+                foreach (var deleted in plan.Deleted)
+                {
+                    tx.DeleteFile(deleted);
+                }
+
                 foreach (var move in plan.Moves)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -742,17 +803,7 @@ public partial class StrmEngine
                     }
                 }
 
-                foreach (var removed in plan.Removed)
-                {
-                    tx.DeleteFile(removed);
-                }
-
-                // Exactly what the dry run listed: its metadata, then its folders (deepest first) once they are empty.
-                foreach (var deleted in plan.Deleted)
-                {
-                    tx.DeleteFile(deleted);
-                }
-
+                // Then the folders the dry run listed (deepest first), once they are empty.
                 foreach (var folder in plan.DeletedFolders)
                 {
                     if (tx.DeleteEmptyDirectory(folder))

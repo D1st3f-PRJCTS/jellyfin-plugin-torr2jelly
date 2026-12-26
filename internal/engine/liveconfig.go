@@ -40,6 +40,7 @@ var configFields = []struct {
 	{"network.tunnel.nat_pmp", false, func(c *config.Config) any { return c.Tunnel.NATPMP }},
 	{"network.tunnel.nat_pmp_gateway", false, func(c *config.Config) any { return c.Tunnel.NATPMPGateway }},
 	{"network.tunnel.nat_pmp_interval_seconds", false, func(c *config.Config) any { return c.Tunnel.NATPMPInterval }},
+	{"network.tunnel.retry_seconds", false, func(c *config.Config) any { return c.Tunnel.RetryInterval }},
 	{"network.tunnel.fetch_links_via_tunnel", false, func(c *config.Config) any { return c.Tunnel.FetchLinksViaTunnel }},
 	{"seeding.ratio", false, func(c *config.Config) any { return c.SeedRatio }},
 	{"seeding.hours", false, func(c *config.Config) any { return c.SeedTime }},

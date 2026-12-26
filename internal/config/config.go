@@ -113,6 +113,8 @@ type TunnelConfig struct {
 	// Defaults to the first DNS server of the WireGuard config (10.2.0.1 at ProtonVPN).
 	NATPMPGateway  string
 	NATPMPInterval time.Duration
+	// How often a tunnel that is not up is tried again.
+	RetryInterval time.Duration
 	// Fetch http(s) .torrent links through the tunnel too (they usually point at Prowlarr on the
 	// local network, so by default they do not).
 	FetchLinksViaTunnel bool
@@ -128,7 +130,7 @@ func Load() (*Config, error) {
 		MinFreePercent:          5,
 		PeerPort:                0,
 		NetworkMode:             "direct",
-		Tunnel:                  TunnelConfig{NATPMP: true, NATPMPInterval: 45 * time.Second},
+		Tunnel:                  TunnelConfig{NATPMP: true, NATPMPInterval: 45 * time.Second, RetryInterval: 30 * time.Second},
 		PortFileInterval:        10 * time.Second,
 		EnableDHT:               false,
 		EnablePEX:               true,
@@ -233,6 +235,8 @@ func Load() (*Config, error) {
 	str("T2J_WG_CONF_FILE", &c.Tunnel.WireguardConfFile)
 	boolean("T2J_NAT_PMP", &c.Tunnel.NATPMP)
 	str("T2J_NAT_PMP_GATEWAY", &c.Tunnel.NATPMPGateway)
+	duration("T2J_NAT_PMP_INTERVAL", &c.Tunnel.NATPMPInterval)
+	duration("T2J_TUNNEL_RETRY", &c.Tunnel.RetryInterval)
 	boolean("T2J_DHT", &c.EnableDHT)
 	boolean("T2J_PEX", &c.EnablePEX)
 	boolean("T2J_LPD", &c.EnableLPD)
@@ -291,8 +295,17 @@ func (c *Config) Validate() error {
 	if c.LingerMax < c.Linger {
 		c.LingerMax = c.Linger
 	}
-	if c.Tunnel.NATPMPInterval < 10*time.Second {
+	switch {
+	case c.Tunnel.NATPMPInterval <= 0:
 		c.Tunnel.NATPMPInterval = 45 * time.Second
+	case c.Tunnel.NATPMPInterval < 5*time.Second:
+		c.Tunnel.NATPMPInterval = 5 * time.Second
+	}
+	switch {
+	case c.Tunnel.RetryInterval <= 0:
+		c.Tunnel.RetryInterval = 30 * time.Second
+	case c.Tunnel.RetryInterval < time.Second:
+		c.Tunnel.RetryInterval = time.Second
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("configuration: %s", strings.Join(errs, "; "))

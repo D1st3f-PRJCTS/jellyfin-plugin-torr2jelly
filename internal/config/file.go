@@ -49,6 +49,7 @@ type FileTunnel struct {
 	NATPMP                *bool   `json:"nat_pmp,omitempty"`
 	NATPMPGateway         *string `json:"nat_pmp_gateway,omitempty"`
 	NATPMPIntervalSeconds *int    `json:"nat_pmp_interval_seconds,omitempty"`
+	RetrySeconds          *int    `json:"retry_seconds,omitempty"`
 	FetchLinksViaTunnel   *bool   `json:"fetch_links_via_tunnel,omitempty"`
 }
 
@@ -162,6 +163,9 @@ func (c *Config) Apply(f *File) {
 			if t.NATPMPIntervalSeconds != nil {
 				c.Tunnel.NATPMPInterval = time.Duration(*t.NATPMPIntervalSeconds) * time.Second
 			}
+			if t.RetrySeconds != nil {
+				c.Tunnel.RetryInterval = time.Duration(*t.RetrySeconds) * time.Second
+			}
 			set(&c.Tunnel.FetchLinksViaTunnel, t.FetchLinksViaTunnel)
 		}
 	}
@@ -235,6 +239,7 @@ func (c *Config) ToFile() *File {
 				NATPMP:                p(c.Tunnel.NATPMP),
 				NATPMPGateway:         p(c.Tunnel.NATPMPGateway),
 				NATPMPIntervalSeconds: p(int(c.Tunnel.NATPMPInterval / time.Second)),
+				RetrySeconds:          p(int(c.Tunnel.RetryInterval / time.Second)),
 				FetchLinksViaTunnel:   p(c.Tunnel.FetchLinksViaTunnel),
 			},
 		},

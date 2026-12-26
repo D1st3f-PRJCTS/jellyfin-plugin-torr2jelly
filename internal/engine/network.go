@@ -81,7 +81,7 @@ func (e *Engine) startTunnel(ctx context.Context) netswitch.Network {
 // direct mode (the mode can change at runtime).
 func (e *Engine) tunnelLoop() {
 	defer e.wg.Done()
-	retry := time.NewTicker(30 * time.Second)
+	retry := time.NewTimer(e.conf().Tunnel.RetryInterval)
 	defer retry.Stop()
 	pmp := time.NewTimer(2 * time.Second)
 	defer pmp.Stop()
@@ -90,6 +90,7 @@ func (e *Engine) tunnelLoop() {
 		case <-e.stop:
 			return
 		case <-retry.C:
+			retry.Reset(e.conf().Tunnel.RetryInterval)
 			if !e.tunnelMode() {
 				continue
 			}

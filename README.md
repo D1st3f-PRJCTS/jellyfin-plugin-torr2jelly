@@ -71,7 +71,7 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
     "conns_per_torrent": 50, "upload_limit_bytes": 5242880, "download_limit_bytes": 0,
     "tunnel": {
       "wireguard_conf_file": "/path/wg.conf", "wireguard_conf": "",
-      "nat_pmp": true, "nat_pmp_gateway": "", "nat_pmp_interval_seconds": 45,
+      "nat_pmp": true, "nat_pmp_gateway": "", "nat_pmp_interval_seconds": 45, "retry_seconds": 30,
       "fetch_links_via_tunnel": false
     }
   },
@@ -101,7 +101,7 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
 - **API і каталоги:** `T2J_HTTP_ADDR`, `T2J_DATA_DIR`, `T2J_CACHE_DIR`.
 - **Кеш:** `T2J_CACHE_BUDGET` (наприклад `300G`), `T2J_MIN_FREE`, `T2J_MIN_FREE_PERCENT`.
 - **Порт:** `T2J_PEER_PORT`, `T2J_PORT_FILE`.
-- **Мережа:** `T2J_NETWORK_MODE`, `T2J_WG_CONF_FILE`, `T2J_NAT_PMP`, `T2J_NAT_PMP_GATEWAY`, `T2J_DHT`, `T2J_PEX`, `T2J_LPD`, `T2J_UTP`, `T2J_IPV6`, `T2J_CONNS_PER_TORRENT`.
+- **Мережа:** `T2J_NETWORK_MODE`, `T2J_WG_CONF_FILE`, `T2J_NAT_PMP`, `T2J_NAT_PMP_GATEWAY`, `T2J_NAT_PMP_INTERVAL` (мін. 5 с), `T2J_TUNNEL_RETRY`, `T2J_DHT`, `T2J_PEX`, `T2J_LPD`, `T2J_UTP`, `T2J_IPV6`, `T2J_CONNS_PER_TORRENT`.
 - **Швидкість:** `T2J_UPLOAD_LIMIT`, `T2J_DOWNLOAD_LIMIT`, `T2J_SEED_LIMIT_WHILE_STREAMING`.
 - **Сідування:** `T2J_SEED_RATIO`, `T2J_SEED_TIME` (`168h`), `T2J_SEED_MAX_ACTIVE`, `T2J_SEED_RESUME`.
 - **Стрім:** `T2J_LINGER`, `T2J_LINGER_MAX`, `T2J_READAHEAD`, `T2J_PROTECT_EDGES`, `T2J_METADATA_TIMEOUT`, `T2J_STALL_THRESHOLD`.
@@ -185,7 +185,7 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
   - на мережі хоста — лише UDP самого WireGuard до endpoint;
   - DNS — через DNS із конфігу, всередині тунелю. Імена UDP-трекерів двигун резолвить сам, бо anacrolix резолвив би їх системним DNS;
   - WebTorrent (wss/WebRTC), проксі з оточення, LPD, IPv6 і UPnP вимкнені.
-  - **Fail-closed:** якщо тунель не піднявся або лежить, сокети прив'язані до «мертвої» мережі — жодного з'єднання на мережі хоста. Віддача вже закешованого працює. Двигун пробує знову кожні 30 с.
+  - **Fail-closed:** якщо тунель не піднявся або лежить, сокети прив'язані до «мертвої» мережі — жодного з'єднання на мережі хоста. Віддача вже закешованого працює. Двигун пробує знову кожні `retry_seconds` (30 с).
   - **Прокидання порту (ProtonVPN):** NAT-PMP до шлюзу (за замовчуванням перший DNS з конфігу, у ProtonVPN 10.2.0.1). Запити UDP і TCP мають вигляд internal 0, suggested 1, 60 с і оновлюються кожні 45 с; отриманий порт стає портом для вхідних.
   - Завантаження `.torrent` за http-посиланням іде повз тунель (зазвичай це Prowlarr у локальній мережі), якщо не ввімкнено `fetch_links_via_tunnel`.
 

@@ -128,6 +128,7 @@ internal sealed class FileTransaction : IDisposable
             }
         }
 
+        NoteWritten(path);
         NoteFile(path, content);
         return true;
     }
@@ -157,6 +158,7 @@ internal sealed class FileTransaction : IDisposable
         EnsureDirectory(Path.GetDirectoryName(path)!);
         Record(new JournalOp { Op = "create", Path = path, New = Fingerprint(File.ReadAllBytes(temporaryPath)) });
         File.Move(temporaryPath, path, overwrite: false);
+        NoteWritten(path);
         NoteFile(path, null, written: true);
         return true;
     }
@@ -437,6 +439,17 @@ internal sealed class FileTransaction : IDisposable
                 return (ops, true);
             }
 
+            if (op.Op == "mtime")
+            {
+                var written = ops.LastOrDefault(o => RootPolicy.PathEquals(o.Path, op.Path) && o.Op is "create" or "overwrite");
+                if (written != null)
+                {
+                    written.M = op.M;
+                }
+
+                continue;
+            }
+
             if (op.Op != "begin")
             {
                 ops.Add(op);
@@ -532,17 +545,19 @@ internal sealed class FileTransaction : IDisposable
         return complete;
     }
 
-    // The file was last written around the time the change was journaled, not later by someone else.
+    // The file still carries the modification time this transaction's write gave it (journaled after the write), or,
+    // for a journal cut before that, one from around the time the change was journaled: not a later write by someone.
     private static bool WrittenBy(JournalOp op)
     {
-        if (op.T == null)
-        {
-            return true;
-        }
-
         try
         {
-            return File.GetLastWriteTimeUtc(op.Path) <= new DateTime(op.T.Value, DateTimeKind.Utc) + WriteSkew;
+            var mtime = File.GetLastWriteTimeUtc(op.Path);
+            if (op.M != null)
+            {
+                return Math.Abs((mtime - new DateTime(op.M.Value, DateTimeKind.Utc)).TotalSeconds) < 1;
+            }
+
+            return op.T == null || mtime <= new DateTime(op.T.Value, DateTimeKind.Utc) + WriteSkew;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -653,6 +668,26 @@ internal sealed class FileTransaction : IDisposable
 
     private static string Fingerprint(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
+    // The file's real modification time after the write, journaled: taking back compares with it exactly.
+    private void NoteWritten(string path)
+    {
+        try
+        {
+            var mtime = File.GetLastWriteTimeUtc(path).Ticks;
+            var op = _ops.LastOrDefault(o => RootPolicy.PathEquals(o.Path, path) && o.Op is "create" or "overwrite");
+            if (op != null)
+            {
+                op.M = mtime;
+            }
+
+            WriteLine(new JournalOp { Op = "mtime", Path = path, M = mtime });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogDebug(ex, "Could not journal the modification time of {File}", path);
+        }
+    }
+
     private void NoteFile(string path, string? content, bool written = true)
     {
         _finalState[path] = written ? content ?? string.Empty : null;
@@ -720,6 +755,10 @@ internal sealed class FileTransaction : IDisposable
         /// <summary>When the change was journaled (UTC ticks), just before it was made.</summary>
         [JsonPropertyName("t")]
         public long? T { get; set; }
+
+        /// <summary>The file's modification time right after the write (UTC ticks).</summary>
+        [JsonPropertyName("m")]
+        public long? M { get; set; }
 
         /// <summary>SHA-256 of the bytes written.</summary>
         [JsonPropertyName("new")]

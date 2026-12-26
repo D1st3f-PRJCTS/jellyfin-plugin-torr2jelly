@@ -145,8 +145,13 @@ public partial class StrmEngine
             // records, or the folder of one of its .strm files.
             var canonicalFolder = Canonicalize(folder) ?? folder;
             var ours = _manifest.Snapshot().Values.Any(e =>
-                IsInsideOrEqual(Canonicalize(e.Dir) ?? e.Dir, canonicalFolder) ||
-                e.AllFiles().Any(f => PathEquals(Canonicalize(Path.GetDirectoryName(f)) ?? string.Empty, canonicalFolder)));
+            {
+                var dir = Canonicalize(e.Dir) ?? e.Dir;
+                // An entry whose folder is a root itself (files loose in it) owns only the folders its files are in.
+                var dirIsRoot = roots.Any(r => PathEquals(r.Dir, dir));
+                return (!dirIsRoot && IsInsideOrEqual(dir, canonicalFolder)) ||
+                    e.AllFiles().Any(f => PathEquals(Canonicalize(Path.GetDirectoryName(f)) ?? string.Empty, canonicalFolder));
+            });
             if (!ours)
             {
                 _logger.LogWarning("Not writing {File}: the folder holds no item of the plugin", path);

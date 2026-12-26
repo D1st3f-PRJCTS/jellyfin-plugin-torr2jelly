@@ -82,6 +82,14 @@ public sealed class ManifestEntry
     [JsonPropertyName("addedUtc")]
     public DateTime? AddedUtc { get; set; }
 
+    /// <summary>When the plugin itself removed the torrent's files (a confirmed orphan purge): it may put them back when the torrent returns.</summary>
+    [JsonPropertyName("purgedUtc")]
+    public DateTime? PurgedUtc { get; set; }
+
+    /// <summary>When the torrent's folder was found gone with its files nowhere (deleted by hand): it is never put back by a sync.</summary>
+    [JsonPropertyName("folderGoneUtc")]
+    public DateTime? FolderGoneUtc { get; set; }
+
     /// <summary>Set while the torrent is missing from TorrServer's list; the entry is forgotten after a grace period.</summary>
     [JsonPropertyName("goneSinceUtc")]
     public DateTime? GoneSinceUtc { get; set; }

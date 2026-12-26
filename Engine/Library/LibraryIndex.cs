@@ -234,8 +234,9 @@ internal sealed class LibraryIndex
                     {
                         if (entry is DirectoryInfo sub)
                         {
-                            // Deep enough for any library; a folder link that loops ends here.
-                            if (depth < MaxDepth)
+                            // System and hidden folders (lost+found, .Trash-1000, @eaDir, #recycle, ...) are no part of the
+                            // library; deep enough for any library, and a folder link that loops ends here.
+                            if (depth < MaxDepth && !IsSystemFolder(sub.Name))
                             {
                                 pending.Push((sub.FullName, depth + 1));
                             }
@@ -354,6 +355,12 @@ internal sealed class LibraryIndex
 
         return new LibraryIndexSnapshot.Strm(path, null, null, null);
     }
+
+    /// <summary>A folder the operating system, a NAS or a desktop keeps for itself (never part of the library).</summary>
+    public static bool IsSystemFolder(string name) =>
+        name.Length > 0 && (name[0] is '.' or '@' or '#' or '$' ||
+            name.Equals("lost+found", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("System Volume Information", StringComparison.OrdinalIgnoreCase));
 
     public static bool IsIdNfo(string path)
     {

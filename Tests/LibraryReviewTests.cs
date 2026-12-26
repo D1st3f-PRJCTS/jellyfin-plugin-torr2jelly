@@ -31,6 +31,7 @@ public static class LibraryReviewTests
             await Everyday(check);
             await Stage2(check);
             await Renumbering(check);
+            await Review3(check);
         }
         finally
         {
@@ -436,5 +437,106 @@ public static class LibraryReviewTests
         before = f.Snapshot();
         await f.Engine.FullSyncAsync(f.Torrents);
         check(f.Diff(before).Count == 0, "review: ...and the next sync changes nothing");
+    }
+
+    // ---- review 3: a folder deleted by hand stays gone after a partial list; unreadable folders block only their own item
+    private static async Task Review3(Action<bool, string> check)
+    {
+        static string H(char c) => new(c, 40);
+        static string Small(IEnumerable<object> layout, IEnumerable<object> torrents) => Write(new
+        {
+            categories = new[] { new { name = "Movies", folder = "movies", type = "movie" }, new { name = "Shows", folder = "shows", type = "show" } },
+            streamBase = Base,
+            layout = layout.ToList(),
+            alternateStreams = new Dictionary<string, object>(),
+            torrents = torrents.ToList()
+        });
+
+        // P1. A folder deleted by hand: not put back by the full list, nor after one partial list without the torrent.
+        using (var f = new GoldenFixture(Small(
+            new object[] { new { p = "movies/Rho (2003)/Rho (2003).strm", h = H('f'), i = 1 }, new { p = "movies/Sigma (2004)/Sigma (2004).strm", h = H('9'), i = 1 } },
+            new[] { T(H('f'), "Rho (2003) 1080p", "Movies", "Rho.2003.mkv"), T(H('9'), "Sigma (2004) 1080p", "Movies", "Sigma.2004.mkv") })))
+        {
+            await f.Engine.FullSyncAsync(f.Torrents);
+            Directory.Delete(Path.Combine(f.Media, "movies", "Rho (2003)"), true);
+            var before = f.Snapshot();
+            var full = await f.Engine.FullSyncAsync(f.Torrents);
+            check(full.Gone == 1 && f.Diff(before).Count == 0, "review 3: a folder deleted by hand is not put back by the full list" + Describe(f.Diff(before)));
+            await f.Engine.FullSyncAsync(f.Torrents.Where(t => t.Hash != H('f')).ToList());
+            var after = await f.Engine.FullSyncAsync(f.Torrents);
+            var diff = f.Diff(before);
+            check(after.Gone == 1 && diff.Count == 0 && f.Engine.GetManifestEntry(H('f'))?.FolderGoneUtc != null,
+                "review 3: ...nor after one partial TorrServer list without it (the folder stays recorded as gone)" + Describe(diff));
+            var restarted = f.NewEngine();
+            await restarted.FullSyncAsync(f.Torrents);
+            check(f.Diff(before).Count == 0, "review 3: ...nor after a restart");
+        }
+
+        // P1. The plugin's own purge, then the torrent comes back: its folder is put back where it was.
+        using (var f = new LibFixture())
+        {
+            var hRho = LibFixture.Hash("review3-rho");
+            var hSigma = LibFixture.Hash("review3-sigma");
+            var rho = LibFixture.Torrent(hRho, "Rho.2003.1080p", "Movies", (1, "Rho.2003.1080p.mkv"));
+            var sigma = LibFixture.Torrent(hSigma, "Sigma.2004.1080p", "Movies", (1, "Sigma.2004.1080p.mkv"));
+            await f.Engine.SyncTorrentAsync(rho, "Movies", forceCategory: true);
+            await f.Engine.SyncTorrentAsync(sigma, "Movies", forceCategory: true);
+            var rhoStrm = Path.Combine(f.Media, "movies", "Rho (2003)", "Rho (2003).strm");
+            var content = File.ReadAllBytes(rhoStrm);
+            foreach (var file in Directory.GetFiles(f.Media, "*.strm", SearchOption.AllDirectories)) File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddHours(-1));
+            f.ServerList.Add(sigma);
+            var (_, plan) = await f.Engine.SyncAndPlanOrphansAsync(f.Client);
+            var (_, deleted) = await f.Engine.PurgeConfirmedOrphansAsync(f.Client, plan.Files.Select(o => o.Path).ToList(), true);
+            check(deleted == 1 && !File.Exists(rhoStrm) && f.Engine.GetManifestEntry(hRho)?.PurgedUtc != null, "review 3: a confirmed purge removes the orphan and marks its entry as purged");
+            f.ServerList.Add(rho);
+            var back = await f.Engine.FullSyncAsync(f.ServerList);
+            check(back.Failed == 0 && back.Gone == 0 && File.Exists(rhoStrm) && File.ReadAllBytes(rhoStrm).SequenceEqual(content) && f.Engine.GetManifestEntry(hRho)?.PurgedUtc == null,
+                "review 3: a purged torrent that comes back is put back where it was, and the mark goes");
+        }
+
+        // P3. Unreadable folders in a category: a system folder (lost+found) is ignored, an unrelated folder does not
+        // block new items, a folder with the new item's own title does.
+        using (var f = new GoldenFixture(Small(
+            new object[] { new { p = "shows/Tau (2005)/Season 01/Tau - S01E01.strm", h = H('7'), i = 1 } },
+            new[] { T(H('7'), "Tau (2005) S01", "Shows", "Tau.S01E01.mkv") })))
+        {
+            var shows = Path.Combine(f.Media, "shows");
+            var locked = new[] { Path.Combine(shows, "lost+found"), Path.Combine(shows, "Private Stuff"), Path.Combine(shows, "Phi (2021)") };
+            foreach (var dir in locked)
+            {
+                Directory.CreateDirectory(dir);
+                File.SetUnixFileMode(dir, UnixFileMode.None);
+            }
+
+            try
+            {
+                var unreadable = true;
+                try { Directory.EnumerateFileSystemEntries(locked[0]).Any(); unreadable = false; } catch (UnauthorizedAccessException) { }
+
+                if (!unreadable)
+                {
+                    Console.WriteLine("SKIP review 3 unreadable folders: running with permissions that read anything");
+                }
+                else
+                {
+                    var report = await f.Engine.FullSyncAsync(f.Torrents);
+                    check(report.Failed == 0 && f.Engine.GetManifestAdoptedUtc() != null, "review 3: unreadable folders in a category do not keep the adoption of the library from completing");
+                    var upsilon = new TorrTorrent { Hash = H('6'), Title = "Upsilon (2020) S01", Category = "Shows", TorrentSize = 1, FileStats = new() { new() { Id = 1, Path = "Upsilon.S01E01.mkv", Length = 1 } } };
+                    var placed = await f.Engine.SyncTorrentAsync(upsilon, "Shows", forceCategory: true, manualIntake: true);
+                    check(placed.Success && Directory.Exists(Path.Combine(shows, "Upsilon (2020)")), "review 3: a new show is placed next to an unreadable lost+found and an unrelated unreadable folder " + placed.ErrorMessage);
+                    var readable = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
+                    var before = Directory.GetFileSystemEntries(f.Media, "*", readable).OrderBy(p => p, StringComparer.Ordinal).ToList();
+                    var phi = new TorrTorrent { Hash = H('5'), Title = "Phi (2021) S01", Category = "Shows", TorrentSize = 1, FileStats = new() { new() { Id = 1, Path = "Phi.S01E01.mkv", Length = 1 } } };
+                    var refused = await f.Engine.SyncTorrentAsync(phi, "Shows", forceCategory: true, manualIntake: true);
+                    var after = Directory.GetFileSystemEntries(f.Media, "*", readable).OrderBy(p => p, StringComparer.Ordinal).ToList();
+                    check(!refused.Success && before.SequenceEqual(after) && (f.Engine.GetManifestEntry(H('5'))?.AllFiles().Count() ?? 0) == 0,
+                        "review 3: a new show whose own folder is unreadable is not written " + refused.ErrorMessage);
+                }
+            }
+            finally
+            {
+                foreach (var dir in locked) File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
     }
 }

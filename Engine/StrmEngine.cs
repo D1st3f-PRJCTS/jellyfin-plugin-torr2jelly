@@ -492,6 +492,9 @@ public partial class StrmEngine
 
     private (DateTime At, List<string> Paths)? _jellyfinItemPaths;
 
+    // When this engine started: how old a crash journal is counts from here, not from the first operation.
+    private readonly DateTime _startedUtc = DateTime.UtcNow;
+
     private void Notice(string message)
     {
         lock (_notices)
@@ -588,7 +591,7 @@ public partial class StrmEngine
         _recoveryChecked = true;
         try
         {
-            var report = FileTransaction.RecoverAll(_journalDir, _logger, IsPathAvailable);
+            var report = FileTransaction.RecoverAll(_journalDir, _logger, IsPathAvailable, _startedUtc);
             if (report.TakenBack + report.Stale + report.Failed > 0)
             {
                 _index.Invalidate();
@@ -701,10 +704,13 @@ public partial class StrmEngine
                     incomplete.Add($"{root.Name}: {reason}");
                 }
             }
-            else if (snapshot.HasReadErrorsUnder(root.Dir) && Directory.Exists(root.Dir))
-            {
-                incomplete.Add($"{root.Name}: part of the folder could not be read");
-            }
+        }
+
+        // Folders that could not be read do not hold the adoption up: their torrents are recorded as soon as they can be
+        // read, and meanwhile nothing that could be one of them is placed anew (see UnreadableItemFolderFor).
+        foreach (var unreadable in snapshot.ReadErrors)
+        {
+            _logger.LogWarning("The library folder {Dir} could not be read; its torrents are recorded once it can be", unreadable);
         }
 
         if (incomplete.Count > 0)

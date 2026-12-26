@@ -180,6 +180,15 @@ public partial class StrmEngine
             }
 
             var deleted = DeleteOrphanFiles(plan.Files, roots, ct);
+            foreach (var purged in plan.Files.Select(o => TorrentHash.Normalize(o.Hash)).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (_manifest.TryGet(purged, out var purgedEntry) && !purgedEntry.AllFiles().Any(File.Exists))
+                {
+                    purgedEntry.PurgedUtc = DateTime.UtcNow;
+                    _manifest.Set(purged, purgedEntry);
+                }
+            }
+
             var active = torrents.Select(t => TorrentHash.Normalize(t?.Hash ?? string.Empty)).Where(TorrentHash.IsValid).ToHashSet(StringComparer.OrdinalIgnoreCase);
             _manifest.MarkGone(h => !active.Contains(h), DateTime.UtcNow, GoneEntryRetention);
             FlushManifest();
@@ -429,9 +438,16 @@ public partial class StrmEngine
 
         entry = located;
         result.FolderPath = entry.Dir;
-        if (returning && !Directory.Exists(entry.Dir))
+        if (entry.PurgedUtc != null)
         {
-            tx.EnsureDirectory(entry.Dir);
+            // Back after a purge: its folder comes back with it, and the mark goes.
+            if (!Directory.Exists(entry.Dir))
+            {
+                tx.EnsureDirectory(entry.Dir);
+            }
+
+            entry.PurgedUtc = null;
+            _manifest.Set(hash, entry);
         }
 
         if (entry.IsSeries)
@@ -507,6 +523,8 @@ public partial class StrmEngine
 
             var moved = entry.Clone();
             moved.Dir = newDir;
+            moved.FolderGoneUtc = null;
+            moved.PurgedUtc = null;
             moved.Category = GetCategoryNameForPath(newDir, categoryRoots) ?? moved.Category;
             moved.Files.Clear();
             foreach (var x in groups[0].OrderBy(x => x.Canonical, StringComparer.Ordinal))
@@ -532,15 +550,23 @@ public partial class StrmEngine
             return null;
         }
 
-        if (!dirExists && returning && insideRoots)
+        if (!dirExists && entry.PurgedUtc != null && entry.FolderGoneUtc == null && insideRoots)
         {
-            // Back in TorrServer after it was gone: its folder was removed with its files, it is put back as it was.
+            // The plugin itself removed the files (a confirmed orphan purge) and the torrent is listed again: it is put
+            // back as it was, folder included. A folder deleted by hand is never put back this way.
             return entry;
         }
 
         if (!dirExists)
         {
-            // Deleted by hand (folder and files): nothing is put back, nothing is placed anew.
+            // Deleted by hand (folder and files): nothing is put back, nothing is placed anew, also after the torrent was
+            // briefly missing from a TorrServer list.
+            if (entry.FolderGoneUtc == null)
+            {
+                entry.FolderGoneUtc = DateTime.UtcNow;
+                _manifest.Set(hash, entry);
+            }
+
             problem = FolderGoneMessage;
             WarnRootOnce("gone|" + hash, "The folder {Dir} of torrent {Hash} is gone and its files are nowhere in the library; nothing is written (delete the torrent in the plugin to remove it)", dir, hash);
             return null;
@@ -548,6 +574,35 @@ public partial class StrmEngine
 
         // The folder is there but its files were deleted by hand: they are put back where they were.
         return entry;
+    }
+
+    // An unreadable folder that may hold the item being placed: one that overlaps its planned folder, or an item folder of
+    // the category with the same title (its files are unseen). Null when there is none.
+    private static string? UnreadableItemFolderFor(LibraryIndexSnapshot snapshot, string categoryDir, string itemDir, string cleanTitle, string? originalTitle)
+    {
+        var titles = new[] { cleanTitle, originalTitle, TitleCleaner.GetEnglishOrLatinTitle(cleanTitle, originalTitle) }
+            .Select(TitleNormalizer.Compact).Where(t => t.Length > 0).ToHashSet(StringComparer.Ordinal);
+        foreach (var error in snapshot.ReadErrors)
+        {
+            if (IsInsideOrEqual(itemDir, error) || IsInsideOrEqual(error, itemDir))
+            {
+                return error;
+            }
+
+            if (!IsInsideOrEqual(categoryDir, error) || PathEquals(categoryDir, error))
+            {
+                continue;
+            }
+
+            var itemFolder = ItemFolderOf(categoryDir, error);
+            var (folderTitle, _, _) = TitleCleaner.CleanTitleAndExtractYear(Path.GetFileName(itemFolder));
+            if (titles.Contains(TitleNormalizer.Compact(folderTitle)))
+            {
+                return error;
+            }
+        }
+
+        return null;
     }
 
     // True when the folder lies below a root that cannot be used right now (missing, or an empty mount point).
@@ -998,12 +1053,6 @@ public partial class StrmEngine
             return result;
         }
 
-        if (snapshot.HasReadErrorsUnder(categoryDir))
-        {
-            // What cannot be read may hold this very torrent: placing it now could make a second copy.
-            result.ErrorMessage = $"Part of the folder of category '{chosenCat.Name}' cannot be read; nothing new is placed there until it can.";
-            return result;
-        }
 
         var streamBase = _daemonManager.GetStreamBaseUrl();
         var fileTitle = TitleCleaner.GetEnglishOrLatinTitle(cleanTitle, originalTitle);
@@ -1022,6 +1071,13 @@ public partial class StrmEngine
             var folderName = LayoutPlanner.MovieFolderName(config, tokens, rawTitle, fileTitle, extractedYear, hash);
             itemDir = Path.Combine(categoryDir, folderName);
             plan = LayoutPlanner.PlanMovieFiles(config, itemDir, folderName, tokens, rawTitle, videoFiles, hash, streamBase, p => IsTakenByAnotherTorrent(p, hash), warnings);
+        }
+
+        if (UnreadableItemFolderFor(snapshot, categoryDir, itemDir, cleanTitle, originalTitle) is { } unreadable)
+        {
+            // What cannot be read may hold this very item: placing it now could make a second copy.
+            result.ErrorMessage = $"The folder '{unreadable}' cannot be read; '{Path.GetFileName(itemDir)}' is placed once it can.";
+            return result;
         }
 
         foreach (var warning in warnings)

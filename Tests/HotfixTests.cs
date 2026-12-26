@@ -28,6 +28,8 @@ public static partial class HotfixTests
         await SettingsPlanAsync(check);
         Secrets(check);
         await UserApiAsync(check);
+        await ResolverAsync(check);
+        GuardPersistence(check);
     }
 
     private static string H(int n) => "ab" + n.ToString("x38");
@@ -497,5 +499,151 @@ public static partial class HotfixTests
         var foreign = await user.AddTorrent(new AddTorrentRequestDto { Link = "http://evil.example/x.torrent" }, default);
         check(Status(foreign.Result!) == 400, "S7: a user may not hand the server a link of a foreign host");
         cfg.AllowNonAdminAdd = false;
+    }
+
+    // ---------------------------------------------------------------- S1
+
+    private sealed class ScriptedFactory : HttpMessageHandler, IHttpClientFactory
+    {
+        public List<Uri> Requests = new();
+        public Func<Uri, HttpResponseMessage> Respond = _ => new(HttpStatusCode.NotFound);
+        public HttpClient CreateClient(string name) => new(this, false);
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Requests.Add(request.RequestUri!);
+            return Task.FromResult(Respond(request.RequestUri!));
+        }
+    }
+
+    private static HttpResponseMessage Redirect(string location)
+    {
+        var r = new HttpResponseMessage(HttpStatusCode.Found);
+        r.Headers.TryAddWithoutValidation("Location", location);
+        return r;
+    }
+
+    private static async Task ResolverAsync(Action<bool, string> check)
+    {
+        var torrent = Fixture.Single("Some.Movie.2020.mkv");
+        var cfg = new PluginConfiguration();
+        TorrentLinkResolver Make(ScriptedFactory fac) => new(NullLogger<TorrentLinkResolver>.Instance, fac, () => cfg);
+        HttpResponseMessage Ok(byte[] b) => new(HttpStatusCode.OK) { Content = new ByteArrayContent(b) };
+
+        var fac = new ScriptedFactory { Respond = _ => Ok(torrent) };
+        var res = await Make(fac).ResolveAsync("http://tracker.test/dl/1.torrent");
+        check(res.Success && fac.Requests.Count == 1 && res.TorrentFile != null && res.TorrentFile.SequenceEqual(torrent), "S1: a 200 with a valid .torrent: one GET, the file is returned");
+        check(res.Link == "http://tracker.test/dl/1.torrent", "S1: the link stays the http link next to the file");
+
+        fac = new ScriptedFactory { Respond = _ => Ok(Encoding.UTF8.GetBytes("<html>login</html>")) };
+        res = await Make(fac).ResolveAsync("http://tracker.test/dl/1.torrent");
+        check(res.Success && res.TorrentFile == null && fac.Requests.Count == 1 && res.Link == "http://tracker.test/dl/1.torrent", "S1: a 200 that is no torrent: one GET, the link is left to TorrServer");
+
+        fac = new ScriptedFactory { Respond = _ => new(HttpStatusCode.NotFound) };
+        res = await Make(fac).ResolveAsync("http://tracker.test/dl/1.torrent");
+        check(res.Success && res.TorrentFile == null && fac.Requests.Count == 1, "S1: a 404: one GET, no file");
+
+        var hash = new string('c', 40);
+        fac = new ScriptedFactory { Respond = _ => Redirect("magnet:?xt=urn:btih:" + hash + "&dn=x") };
+        res = await Make(fac).ResolveAsync("http://tracker.test/dl/2");
+        check(res.Success && fac.Requests.Count == 1 && res.Link.StartsWith("magnet:?xt=urn:btih:" + hash) && res.TorrentFile == null, "S1: a 302 to a magnet returns the magnet after one GET");
+
+        fac = new ScriptedFactory { Respond = u => u.AbsolutePath == "/a" ? Redirect("http://cdn.test/b") : Ok(torrent) };
+        res = await Make(fac).ResolveAsync("http://tracker.test/a");
+        check(fac.Requests.Count == 2 && fac.Requests[1].Host == "cdn.test" && res.TorrentFile != null, "S1: a 302 to http is followed");
+
+        fac = new ScriptedFactory { Respond = u => u.AbsolutePath.StartsWith("/r") && u.AbsolutePath.Length < 5 ? Redirect("/r" + u.AbsolutePath) : Ok(torrent) };
+        res = await Make(fac).ResolveAsync("http://tracker.test/r");
+        check(fac.Requests.Count == 3 && res.TorrentFile != null, "S1: relative redirects are followed");
+
+        // exactly three redirects, then the file
+        int n = 0;
+        fac = new ScriptedFactory { Respond = _ => ++n <= 3 ? Redirect("http://tracker.test/hop" + n) : Ok(torrent) };
+        res = await Make(fac).ResolveAsync("http://tracker.test/start");
+        check(fac.Requests.Count == 4 && res.TorrentFile != null, "S1: three redirects are followed to the file");
+        n = 0;
+        fac = new ScriptedFactory { Respond = _ => ++n <= 4 ? Redirect("http://tracker.test/hop" + n) : Ok(torrent) };
+        res = await Make(fac).ResolveAsync("http://tracker.test/start");
+        check(fac.Requests.Count == 4 && res.TorrentFile == null && res.Success, "S1: a fourth redirect is not followed (4 GETs at most)");
+        fac = new ScriptedFactory { Respond = _ => Redirect("ftp://tracker.test/x") };
+        res = await Make(fac).ResolveAsync("http://tracker.test/start");
+        check(fac.Requests.Count == 1 && res.TorrentFile == null, "S1: a redirect to a non-http scheme is not followed");
+
+        fac = new ScriptedFactory();
+        await Make(fac).ResolveAsync("magnet:?xt=urn:btih:" + hash);
+        await Make(fac).ResolveAsync(hash);
+        check(fac.Requests.Count == 0, "S1: magnets and hashes are not fetched");
+
+        cfg.EnableProwlarr = true; cfg.ProwlarrUrl = "http://indexer.test"; cfg.ProwlarrApiKey = "k3y";
+        fac = new ScriptedFactory { Respond = _ => Ok(torrent) };
+        await Make(fac).ResolveAsync("http://indexer.test/1/download?link=abc");
+        check(fac.Requests.Count == 1 && fac.Requests[0].Query.Contains("apikey=k3y"), "S1: the indexer key is attached to the single request");
+        fac = new ScriptedFactory { Respond = u => u.Host == "indexer.test" ? Redirect("http://elsewhere.test/f") : Ok(torrent) };
+        await Make(fac).ResolveAsync("http://indexer.test/1/download?link=abc");
+        check(fac.Requests.Count == 2 && !fac.Requests[1].ToString().Contains("k3y"), "S1: the key is not carried to a redirect target");
+    }
+
+    // ---------------------------------------------------------------- F13
+
+    private static void GuardPersistence(Action<bool, string> check)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "t2j-guard-test-" + Guid.NewGuid().ToString("N"));
+        var state = Path.Combine(dir, "sub", "watched-guard.json");
+        try
+        {
+            var now = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
+            var path = Path.Combine(dir, "media", "Show", "Season 01", "Show - S01E01.strm");
+            var itemId = Guid.NewGuid();
+            var episode = new MediaBrowser.Controller.Entities.TV.Episode { Id = itemId, Path = path };
+            WatchedStateGuard Make()
+            {
+                var lib = DispatchProxy.Create<MediaBrowser.Controller.Library.ILibraryManager, Proxy>();
+                ((Proxy)(object)lib).Handler = (m, _) => m.Name == "GetItemById" ? episode : null;
+                return new WatchedStateGuard(lib, DispatchProxy.Create<MediaBrowser.Controller.Library.IUserDataManager, Proxy>(), DispatchProxy.Create<MediaBrowser.Controller.Library.IUserManager, Proxy>(), NullLogger<WatchedStateGuard>.Instance)
+                { Clock = () => now, StatePath = state };
+            }
+            var freshField = typeof(WatchedStateGuard).GetField("_fresh", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var queueField = typeof(WatchedStateGuard).GetField("_queue", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            int Fresh(WatchedStateGuard g) => ((System.Collections.IDictionary)freshField.GetValue(g)!).Count;
+            int Queue(WatchedStateGuard g) => ((System.Collections.IDictionary)queueField.GetValue(g)!).Count;
+
+            var first = Make();
+            first.MarkFresh(new[] { path });
+            check(File.Exists(state) && Fresh(first) == 1, "F13: MarkFresh writes the pending file");
+
+            var second = Make();
+            second.Load();
+            check(Fresh(second) == 1 && Queue(second) == 0, "F13: a new instance restores a file that was not yet an item");
+
+            // the restored entry still works: Jellyfin adds the item after the restart
+            second.Enqueue(episode);
+            check(Fresh(second) == 0 && Queue(second) == 1, "F13: the restored file is queued when Jellyfin adds the item");
+            var third = Make();
+            third.Load();
+            check(Queue(third) == 1 && Fresh(third) == 0, "F13: a queued item survives another restart");
+
+            // a restored item is checked again 60 s after the restart
+            now = now.AddSeconds(30);
+            check(third.Process() == 0 && Queue(third) == 1, "F13: nothing is due right after the restart");
+            now = now.AddMinutes(11);
+            var threw = false;
+            try { third.Process(); } catch { threw = true; }
+            check(!threw && Queue(third) == 0, "F13: after both checks the restored item leaves the queue");
+            var fourth = Make();
+            fourth.Load();
+            check(Queue(fourth) == 0 && Fresh(fourth) == 0 && !File.Exists(state), "F13: a finished queue leaves no state file");
+
+            // entries older than a day are dropped
+            File.WriteAllText(state, JsonSerializer.Serialize(new[] { new { Path = path, ItemId = (Guid?)null, AddedAt = now.AddHours(-25) }, new { Path = path + "2", ItemId = (Guid?)null, AddedAt = now.AddHours(-1) } }));
+            var fifth = Make();
+            fifth.Load();
+            check(Fresh(fifth) == 1, "F13: entries older than 24 h are not restored");
+            File.WriteAllText(state, "not json");
+            var sixth = Make();
+            sixth.Load();
+            check(Fresh(sixth) == 0 && Queue(sixth) == 0, "F13: a corrupt state file starts empty");
+            var none = Make(); none.StatePath = null; none.MarkFresh(new[] { path });
+            check(Fresh(none) == 1, "F13: without a state path everything stays in memory");
+        }
+        finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
     }
 }

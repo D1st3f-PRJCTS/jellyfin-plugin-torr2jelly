@@ -13,9 +13,10 @@ namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 public sealed record RequestUser(Guid Id, string Name, bool IsAdmin);
 
 /// <summary>Something an administrator may want to hear about (the notifier sends it to Telegram).</summary>
-/// <param name="Kind">new_request (waits for approval) | start_failed.</param>
-/// <param name="Code">For start_failed: why (category_unavailable, tmdb_failed, ...).</param>
-public sealed record RequestNotice(string Kind, string Title, int? Year, string UserName, string? Code = null);
+/// <param name="Kind">new_request (waits for approval) | start_failed | not_found (the first search found no release).</param>
+/// <param name="Code">For start_failed and not_found: why (category_unavailable, no_verified_release, ...).</param>
+/// <param name="MediaKind">movie | series (for not_found).</param>
+public sealed record RequestNotice(string Kind, string Title, int? Year, string UserName, string? Code = null, string? MediaKind = null);
 
 /// <summary>The outcome of <see cref="RequestService.CreateAsync"/>: an error code, or the request.</summary>
 public sealed record RequestCreateResult(string? Error, RequestViewDto? Request, Guid? ItemId = null);
@@ -87,6 +88,9 @@ public sealed class RequestService
 
     /// <summary>Raised for new requests and failed fulfilments. Handlers must return quickly and not throw.</summary>
     public event Action<RequestNotice>? Notice;
+
+    /// <summary>Pause between two looks at a movie request's first search (tests shorten it).</summary>
+    internal TimeSpan JobPoll { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Pause between two looks for the series item a new placeholder becomes (tests shorten it).</summary>
     internal TimeSpan SeriesScanPoll { get; set; } = TimeSpan.FromSeconds(15);
@@ -690,6 +694,42 @@ public sealed class RequestService
         {
             _jobOf[request.Id] = job.JobId;
         }
+
+        _ = Task.Run(() => WatchMovieJobAsync(request, job.JobId));
+    }
+
+    // Says when the first search for an approved movie found no release (a found one is announced by the intake).
+    private async Task WatchMovieJobAsync(WatchRequest request, Guid jobId)
+    {
+        try
+        {
+            for (var i = 0; i < 90; i++)
+            {
+                await Task.Delay(JobPoll);
+                var job = _jobs.Get(jobId);
+                if (job == null || job.Status is "queued" or "running")
+                {
+                    if (job == null)
+                    {
+                        return;
+                    }
+
+                    continue;
+                }
+
+                if (job.Status == "completed" && job.Result is { Status: "placeholder" } result)
+                {
+                    Raise(new RequestNotice("not_found", request.Title, request.Year, request.UserName, result.Reason, "movie"));
+                }
+
+                Invalidate();
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Following the request's search failed");
+        }
     }
 
     private async Task StartSeriesAsync(WatchRequest request, CancellationToken ct)
@@ -762,6 +802,10 @@ public sealed class RequestService
 
             var report = await _episodes.RunAsync(force: true, onlyItem: itemId, cts.Token);
             _logger.LogInformation("Requested series checked: {Added} episode(s) added", report.Added);
+            if (report.Added == 0 && _store.Get(requestId) is { } request)
+            {
+                Raise(new RequestNotice("not_found", request.Title, request.Year, request.UserName, _episodes.Status().FirstOrDefault(s => s.ItemId == itemId)?.State, "series"));
+            }
             Invalidate();
         }
         catch (Exception ex)
@@ -784,6 +828,13 @@ public sealed class RequestService
         if (notice.Kind == "new_request")
         {
             notifier.Publish(Notifications.NotificationKind.NewRequest, $"🙋 Новий запит{who}: {what}. Чекає схвалення на вкладці «Запити».");
+        }
+        else if (notice.Kind == "not_found")
+        {
+            var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+            var autoOn = notice.MediaKind == "series" ? config.AutoEpisodesEnabled : config.AutoMoviesFillPlaceholders;
+            var later = autoOn ? "Перевірка триватиме за розкладом." : "Автоматичний пошук вимкнено: перевірте вручну.";
+            notifier.Publish(Notifications.NotificationKind.RequestNotFound, $"🔎 Запит{who} на «{what}»: перевіреної роздачі поки немає{(notice.Code == null ? "" : " (" + notice.Code + ")")}. {later}");
         }
         else if (notice.Kind == "start_failed")
         {

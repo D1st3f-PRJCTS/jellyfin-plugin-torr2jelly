@@ -14,6 +14,9 @@
 #   Mutating calls then need "Authorization: Bearer $(cat ./t2j-stream/data/api-token)"; streams
 #   (/stream?link=<hash>&index=N&play) and reads stay open.
 # - Do not import TorrServer's database for the shadow run; test with public torrents.
+# - Smoke check (token rules, Sintel upload, HEAD and Range reads, health, TTFB metrics):
+#     docker run --rm --network container:gluetun -v "$PWD/t2j-stream:/w:ro" \
+#       -e T2J_TOKEN_FILE=/w/data/api-token curlimages/curl sh /w/deploy/shadow-check.sh
 services:
   t2j-stream:
     build:

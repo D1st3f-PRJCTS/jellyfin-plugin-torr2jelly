@@ -23,6 +23,11 @@ public static class PlaybackProbeTests
         ProbeStatics(check);
         Cache(check);
         await NoChurnAsync(check);
+        await StrmEventsAsync(check);
+        AddTimeVeto(check);
+        BackfillSelection(check);
+        CacheFailures(check);
+        MovieTargets(check);
     }
 
     private static void Routing(Action<bool, string> check)
@@ -336,6 +341,207 @@ public static class PlaybackProbeTests
         finally
         {
             config.WriteStreamDetailsNfo = false;
+        }
+    }
+
+    private const string H1 = "1111111111111111111111111111111111111111";
+    private const string H2 = "2222222222222222222222222222222222222222";
+    private const string H3 = "3333333333333333333333333333333333333333";
+    private const string H4 = "4444444444444444444444444444444444444444";
+    private const string H5 = "5555555555555555555555555555555555555555";
+
+    private static async Task StrmEventsAsync(Action<bool, string> check)
+    {
+        using (var f = new Fixture())
+        {
+            var raised = new List<IReadOnlyList<string>>();
+            f.Engine.StrmFilesWritten += paths => raised.Add(paths);
+            var torrent = f.ActualTorrent();
+            Task<StrmSyncResult> Sync() => f.Engine.SyncTorrentAsync(torrent, category: "Movies", customTitle: "The Matrix 1999", tmdbId: 603, imdbId: "tt0133093", forceCategory: true);
+            var r = await Sync();
+            var strms = Directory.GetFiles(f.Root, "*.strm", SearchOption.AllDirectories);
+            var all = raised.SelectMany(x => x).ToList();
+            check(r.Success && strms.Length == 1 && all.Count == 1 && all[0] == strms[0], "syncing a movie torrent raises StrmFilesWritten with its .strm path");
+            raised.Clear();
+            var r2 = await Sync();
+            check(r2.Success && raised.Count == 0, "syncing again with nothing changed raises nothing");
+            f.Engine.NotifyPathChanged(Path.GetDirectoryName(strms[0])!);
+            check(raised.Count == 0, "NotifyPathChanged raises no StrmFilesWritten");
+            check(typeof(StrmEngine).GetEvent("PathChanged") == null, "the old PathChanged event no longer exists");
+        }
+
+        using (var f = new SeriesFixture())
+        {
+            var raised = new List<string>();
+            f.Engine.StrmFilesWritten += paths => raised.AddRange(paths);
+            await f.Have("A", "Show S01E01-02 1080p UKR", 1, 1, 2);
+            var strms = Directory.GetFiles(f.SeriesDir, "*.strm", SearchOption.AllDirectories);
+            check(strms.Length == 2 && raised.OrderBy(x => x).SequenceEqual(strms.OrderBy(x => x)), "a series torrent raises its episode paths");
+        }
+    }
+
+    private static void AddTimeVeto(Action<bool, string> check)
+    {
+        var CI = StringComparer.OrdinalIgnoreCase;
+        HashSet<string> Set(params string[] h) => new(h, CI);
+        Dictionary<string, int> Stats(params (string Hash, int Stat)[] s) => s.ToDictionary(x => x.Hash, x => x.Stat, CI);
+        string? Veto(bool activeAtWrite = true, bool backedOff = false, int probed = 0, HashSet<string>? hashes = null, HashSet<string>? playing = null, Dictionary<string, int>? stats = null, bool statsNull = false, string own = H1)
+            => MediaProbeService.AddTimeVeto(own, activeAtWrite, backedOff, probed, hashes ?? Set(H1), playing ?? Set(), statsNull ? null : stats ?? Stats((H1, 3)));
+
+        check(MediaProbeService.MaxAddProbesPerTorrent == 3, "MaxAddProbesPerTorrent is 3");
+        check(Veto() == null, "AddTimeVeto: all OK -> no veto");
+        check(Veto(backedOff: true) != null, "AddTimeVeto: backed off -> veto");
+        check(Veto(probed: 3) != null && Veto(probed: 7) != null, "AddTimeVeto: 3 probed files of the torrent -> veto");
+        check(Veto(probed: 2) == null, "AddTimeVeto: 2 probed files -> no veto");
+        check(Veto(hashes: Set(H1, H2), playing: Set(H2), stats: Stats((H1, 3), (H2, 3))) != null, "AddTimeVeto: any hash being played -> veto");
+        check(Veto(statsNull: true) != null, "AddTimeVeto: stats null -> veto");
+        check(Veto(activeAtWrite: false, stats: Stats((H1, 5))) != null, "AddTimeVeto: own torrent closed and not active at write -> veto");
+        check(Veto(activeAtWrite: true, stats: Stats((H1, 5))) == null, "AddTimeVeto: own torrent closed but active at write -> allowed");
+        check(Veto(activeAtWrite: false, stats: Stats((H1, 2))) == null, "AddTimeVeto: own torrent active now -> allowed");
+        check(Veto(hashes: Set(H1, H2), stats: Stats((H1, 3), (H2, 5))) != null, "AddTimeVeto: another version's torrent closed -> veto");
+        check(Veto(hashes: Set(H1, H2), stats: Stats((H1, 3), (H2, 3))) == null, "AddTimeVeto: another version's torrent active -> allowed");
+        check(Veto(hashes: Set(H1, H2), stats: Stats((H1, 3))) != null, "AddTimeVeto: another version unknown to TorrServer -> veto");
+        check(Veto(own: H1.ToUpperInvariant(), hashes: Set(H1, H2.ToUpperInvariant()), stats: Stats((H1, 3), (H2, 3))) == null, "AddTimeVeto: hash case is ignored (own and other)");
+        check(Veto(hashes: Set(H1, H2.ToUpperInvariant()), playing: Set(H2), stats: Stats((H1, 3), (H2, 3))) != null, "AddTimeVeto: playing match is case-insensitive");
+    }
+
+    private static string Strm(string dir, string name, string hash, int index)
+    {
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, name);
+        File.WriteAllText(path, $"http://ts:8090/stream?link={hash}&index={index}&play\n");
+        return path;
+    }
+
+    private static void BackfillSelection(Action<bool, string> check)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "t2j-hashes-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var a = Strm(root, "a.strm", H2.ToUpperInvariant(), 1);
+            var b = Strm(root, "b.strm", H3, 2);
+            var placeholder = Path.Combine(root, "p.strm"); File.WriteAllText(placeholder, "http://ts:8090/t2j-placeholder?imdb=tt123\n");
+            var notStrm = Path.Combine(root, "c.txt"); File.WriteAllText(notStrm, $"http://ts:8090/stream?link={H4}&index=1&play");
+            var hashes = MediaProbeService.CollectHashes(H1.ToUpperInvariant(), new[] { a, b, placeholder, notStrm, Path.Combine(root, "missing.strm"), "" });
+            check(hashes.SetEquals(new[] { H1, H2, H3 }) && hashes.Contains(H2) && hashes.Contains(H1), "CollectHashes: own + the others' hashes, lowercase; non-.strm, placeholder and missing files ignored");
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { }
+        }
+
+        var t0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var none = new HashSet<string>();
+        MediaProbeService.Candidate C(string hash, string path, int days, params string[] alt)
+            => new(hash, 1, path, t0.AddDays(days), new HashSet<string>(alt.Append(hash)));
+        var stats = new Dictionary<string, int> { [H1] = 3, [H2] = 5, [H3] = 5, [H4] = 0, [H5] = 5 };
+
+        var cands = new[] { C(H1, "/m/1.strm", 1), C(H2, "/m/2.strm", 5), C(H3, "/m/3.strm", 3) };
+        var (chosen, woken) = MediaProbeService.SelectBackfill(cands, stats, none, 1, 10);
+        check(chosen.Select(c => c.Hash).SequenceEqual(new[] { H1, H2 }) && woken.SetEquals(new[] { H2 }), "SelectBackfill: active first (no wake), then the newest inactive within maxTorrents; woken = its hash");
+        (chosen, woken) = MediaProbeService.SelectBackfill(cands, stats, none, 0, 10);
+        check(chosen.Select(c => c.Hash).SequenceEqual(new[] { H1 }) && woken.Count == 0, "SelectBackfill: maxTorrents=0 -> only all-active candidates");
+        (chosen, woken) = MediaProbeService.SelectBackfill(cands, stats, none, 5, 10);
+        check(chosen.Select(c => c.Hash).SequenceEqual(new[] { H1, H2, H3 }) && woken.SetEquals(new[] { H2, H3 }), "SelectBackfill: newest inactive torrent before older, both woken with room");
+
+        var alt = new[] { C(H1, "/m/1.strm", 1, H5) };
+        (chosen, woken) = MediaProbeService.SelectBackfill(alt, stats, none, 0, 10);
+        check(chosen.Count == 0, "SelectBackfill: an inactive alternate-version hash counts as a wake (maxTorrents=0 excludes it)");
+        (chosen, woken) = MediaProbeService.SelectBackfill(alt, stats, none, 1, 10);
+        check(chosen.Count == 1 && woken.SetEquals(new[] { H5 }), "SelectBackfill: the alternate's inactive hash is the one woken");
+
+        var many = new[] { C(H1, "/m/a.strm", 1), C(H1, "/m/b.strm", 1), C(H4, "/m/c.strm", 2) };
+        (chosen, woken) = MediaProbeService.SelectBackfill(many, stats, none, 0, 2);
+        check(chosen.Count == 2 && woken.Count == 0, "SelectBackfill: maxFiles caps the total");
+
+        (chosen, _) = MediaProbeService.SelectBackfill(cands, stats, new HashSet<string> { H1 }, 5, 10);
+        check(chosen.All(c => c.Hash != H1) && chosen.Count == 2, "SelectBackfill: a torrent being played is excluded");
+        (chosen, _) = MediaProbeService.SelectBackfill(new[] { C(H1, "/m/1.strm", 1, H5), C(H3, "/m/3.strm", 1, "9999999999999999999999999999999999999999") }, stats, new HashSet<string> { H5 }, 5, 10);
+        check(chosen.Count == 0, "SelectBackfill: any hash of a candidate being played excludes it, and so does a hash unknown to TorrServer");
+        (chosen, woken) = MediaProbeService.SelectBackfill(cands, null, none, 5, 10);
+        check(chosen.Count == 0 && woken.Count == 0, "SelectBackfill: stats null -> nothing");
+    }
+
+    private static void CacheFailures(Action<bool, string> check)
+    {
+        check(MediaProbeCache.BackoffFor(0) == TimeSpan.Zero && MediaProbeCache.BackoffFor(1) == TimeSpan.FromDays(1) && MediaProbeCache.BackoffFor(2) == TimeSpan.FromDays(3)
+            && MediaProbeCache.BackoffFor(3) == TimeSpan.FromDays(7) && MediaProbeCache.BackoffFor(9) == TimeSpan.FromDays(7), "BackoffFor: 0, 1d, 3d, 7d, 7d");
+
+        var dir = Path.Combine(Path.GetTempPath(), "t2j-failures-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            var cache = new MediaProbeCache(dir, NullLogger.Instance);
+            check(!cache.IsBackedOff(Hash, 1, now), "no failure -> not backed off");
+            cache.RecordFailure(Hash, 1, now);
+            check(cache.IsBackedOff(Hash, 1, now) && !cache.IsBackedOff(Hash, 2, now), "RecordFailure then IsBackedOff is true (for that file only)");
+            check(!cache.IsBackedOff(Hash, 1, now.AddHours(25)), "after one failure, 25 h later -> no longer backed off");
+            cache.RecordFailure(Hash, 1, now);
+            check(cache.IsBackedOff(Hash, 1, now.AddHours(25)) && !cache.IsBackedOff(Hash, 1, now.AddHours(73)), "after two failures: 25 h still backed off, 73 h not");
+
+            cache.RecordFailure("nothex", 1, now);
+            cache.RecordFailure(Hash, -1, now);
+            check(!cache.IsBackedOff("nothex", 1, now), "an invalid hash failure is ignored");
+
+            cache.Flush();
+            var again = new MediaProbeCache(dir, NullLogger.Instance);
+            check(again.IsBackedOff(Hash, 1, now.AddHours(25)) && !again.IsBackedOff(Hash, 1, now.AddHours(73)), "failures survive Flush and a new instance");
+
+            again.Set(Hash, 1, Details());
+            check(!again.IsBackedOff(Hash, 1, now) && again.Get(Hash, 1) != null, "Set clears the failure");
+            again.Flush();
+            check(!new MediaProbeCache(dir, NullLogger.Instance).IsBackedOff(Hash, 1, now), "the cleared failure stays cleared after Flush");
+
+            // Prune
+            var other = "fedcba9876543210fedcba9876543210fedcba98";
+            var p = new MediaProbeCache(Path.Combine(dir, "prune"), NullLogger.Instance);
+            p.Set(Hash, 1, Details()); p.Set(Hash, 2, Details()); p.Set(other, 1, Details());
+            p.RecordFailure(other, 5, now); p.RecordFailure(Hash, 7, now);
+            var removed = p.Prune(h => h == Hash);
+            check(removed == 2 && p.Get(Hash, 1) != null && p.Get(Hash, 2) != null && p.Get(other, 1) == null && p.IsBackedOff(Hash, 7, now) && !p.IsBackedOff(other, 5, now), "Prune removes results and failures of hashes not kept, returns the count, keeps the others");
+            p.Flush();
+            var pn = new MediaProbeCache(Path.Combine(dir, "prune"), NullLogger.Instance);
+            check(pn.Get(other, 1) == null && !pn.IsBackedOff(other, 5, now) && pn.Get(Hash, 1) != null && pn.IsBackedOff(Hash, 7, now), "after Prune and Flush a new instance has only the kept ones");
+            check(pn.Prune(_ => true) == 0, "Prune keeping everything removes nothing");
+
+            // Flush only when something changed
+            var file = Path.Combine(dir, "prune", "torr2jelly", "media-probe.json");
+            var old = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(file, old);
+            pn.Flush();
+            check(File.GetLastWriteTimeUtc(file) == old, "Flush with no changes does not rewrite the file");
+            pn.Set(Hash, 3, Details());
+            pn.Flush();
+            check(File.GetLastWriteTimeUtc(file) != old && new MediaProbeCache(Path.Combine(dir, "prune"), NullLogger.Instance).Get(Hash, 3) != null, "Set then Flush rewrites the file");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    private static void MovieTargets(Action<bool, string> check)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "t2j-movie-targets-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var real = Path.Combine(root, "Real (2020)"); Directory.CreateDirectory(real);
+            var strm = Path.Combine(real, "Film (2020).strm"); File.WriteAllText(strm, "x");
+            File.WriteAllText(Path.Combine(real, "Film (2020).mkv"), "x");
+            File.WriteAllText(Path.Combine(real, "movie.nfo"), MovieXml);
+            check(StreamDetailsNfo.ResolveTargets(strm, false).Count == 0, "a single .strm beside a real .mkv: movie.nfo belongs to the real file -> no target");
+
+            var plain = Path.Combine(root, "Plain (2021)"); Directory.CreateDirectory(plain);
+            var strm2 = Path.Combine(plain, "Plain (2021).strm"); File.WriteAllText(strm2, "x");
+            File.WriteAllText(Path.Combine(plain, "poster.jpg"), "x");
+            File.WriteAllText(Path.Combine(plain, "other.nfo"), MovieXml);
+            File.WriteAllText(Path.Combine(plain, "movie.nfo"), MovieXml);
+            var t = StreamDetailsNfo.ResolveTargets(strm2, false);
+            check(t.Count == 1 && t[0] == Path.Combine(plain, "movie.nfo"), "a single .strm with only non-video files -> movie.nfo");
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { }
         }
     }
 }

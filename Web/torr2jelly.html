@@ -5423,9 +5423,12 @@
     // Marks the edges of the tab row behind which more tabs are hidden (narrow screens).
     function t2jTabEdges(page) {
         var row = page && page.querySelector('.t2j-tabs');
-        if (!row) return;
-        var left = row.scrollLeft > 1;
-        var right = row.scrollLeft + row.clientWidth < row.scrollWidth - 1;
+        var tabs = row ? row.querySelectorAll('.t2j-nav-btn') : [];
+        if (!tabs.length) return;
+        // By the first and last tab's boxes, not scrollLeft/scrollWidth: the row's own padding would count as hidden.
+        var box = row.getBoundingClientRect();
+        var left = tabs[0].getBoundingClientRect().left < box.left - 2;
+        var right = tabs[tabs.length - 1].getBoundingClientRect().right > box.right + 2;
         row.classList.toggle('is-more-left', left);
         row.classList.toggle('is-more-right', right);
     }

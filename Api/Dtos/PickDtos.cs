@@ -63,7 +63,8 @@ public sealed class PickCandidateDto
     /// Null, or one of: not_freeleech, no_seeders, id_conflict, id_missing, not_single_movie, title_or_year_mismatch,
     /// title_mismatch, wrong_season, nothing_new, already_held, other_release, no_torrent_file, no_ukrainian,
     /// resolution_too_high, too_large, too_small, dv_without_hdr, metadata_unavailable, hash_mismatch, unsafe_files,
-    /// ambiguous_files, file_title_mismatch, no_wanted_episodes, torrent_already_present, file_metadata_mismatch,
+    /// ambiguous_files, file_title_mismatch, no_wanted_episodes, ukr_external_only (Ukrainian audio only as a separate
+    /// audio file), ukr_not_delivered (added once as Ukrainian and had none), torrent_already_present, file_metadata_mismatch,
     /// torrserver_rejected, torrserver_unavailable, metadata_pending, write_failed, intake_superseded,
     /// recovery_pending, rollback_pending.
     /// </summary>

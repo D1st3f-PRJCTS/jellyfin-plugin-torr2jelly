@@ -52,6 +52,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<WatchedStateGuard>());
         // Phase 3 features: notifications, next-episode prewarm, the switch to Ukrainian audio.
         serviceCollection.AddHttpClient(Engine.Notifications.TelegramChannel.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20));
+        serviceCollection.AddSingleton<TorrentGrabMemory>();
         serviceCollection.AddSingleton<Engine.Notifications.INotificationChannel, Engine.Notifications.TelegramChannel>();
         serviceCollection.AddSingleton<Engine.Notifications.Notifier>();
         serviceCollection.AddHostedService(sp => sp.GetRequiredService<Engine.Notifications.Notifier>());

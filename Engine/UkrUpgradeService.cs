@@ -35,8 +35,17 @@ public sealed class UkrWaitDto
     /// <summary>How the missing Ukrainian audio is known: "nfo", "streams" or "release_name".</summary>
     public string Evidence { get; set; } = string.Empty;
 
-    /// <summary>waiting | added | error.</summary>
+    /// <summary>
+    /// waiting | added | attention | error. "attention": a Ukrainian version was added, but the item still has no
+    /// Ukrainian audio (e.g. it came as a separate audio file); it is not searched again on its own.
+    /// </summary>
     public string State { get; set; } = "waiting";
+
+    /// <summary>The info-hash of the Ukrainian version added last.</summary>
+    public string? AddedHash { get; set; }
+
+    /// <summary>Torrents that were added as Ukrainian versions and brought no Ukrainian audio: never taken again.</summary>
+    public List<string> FailedHashes { get; set; } = new();
 
     public string? Message { get; set; }
     public string? ReleaseTitle { get; set; }
@@ -90,6 +99,8 @@ public sealed class UkrUpgradeService
     private readonly ILogger<UkrUpgradeService> _logger;
     private readonly WatchedStateGuard? _guard;
     private readonly Notifier? _notifier;
+    private readonly TorrentGrabMemory? _grabs;
+    private readonly UserPlayState? _plays;
     private readonly string _statePath;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _stateLock = new();
@@ -105,7 +116,10 @@ public sealed class UkrUpgradeService
         IApplicationPaths paths,
         ILogger<UkrUpgradeService> logger,
         WatchedStateGuard? guard = null,
-        Notifier? notifier = null)
+        Notifier? notifier = null,
+        TorrentGrabMemory? grabs = null,
+        IUserManager? users = null,
+        IUserDataManager? userData = null)
     {
         _engine = engine;
         _search = search;
@@ -116,6 +130,8 @@ public sealed class UkrUpgradeService
         _logger = logger;
         _guard = guard;
         _notifier = notifier;
+        _grabs = grabs;
+        _plays = users != null && userData != null ? new UserPlayState(users, userData) : null;
         _statePath = Path.Combine(paths.DataPath, "torr2jelly-ukr.json");
     }
 
@@ -132,6 +148,15 @@ public sealed class UkrUpgradeService
 
     /// <summary>The library item of a .strm file, when Jellyfin has one (tests replace it).</summary>
     internal Func<string, BaseItem?>? FindItem { get; set; }
+
+    /// <summary>Whether every user has watched an item (tests replace it).</summary>
+    internal Func<BaseItem, bool>? IsPlayedByAll { get; set; }
+
+    /// <summary>.torrent files downloaded per run at most: every download is a grab on a private tracker.</summary>
+    internal int MaxGrabsPerRun { get; set; } = 10;
+
+    private int _grabsLeft;
+    private IReadOnlyList<LibraryEntry> _lastLibrary = Array.Empty<LibraryEntry>();
 
     internal sealed record LibraryEntry(Guid ItemId, bool IsSeries, string Name, string? OriginalTitle, int? Year, string Path, string? Imdb, int? Tmdb, int? Tvdb);
 
@@ -210,6 +235,7 @@ public sealed class UkrUpgradeService
         try
         {
             var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+            _grabsLeft = Math.Max(0, MaxGrabsPerRun);
             var torrents = await _torr.ListTorrentsAsync(ct);
             if (torrents == null)
             {
@@ -241,8 +267,23 @@ public sealed class UkrUpgradeService
 
                     if (entry.State == "added")
                     {
-                        // Still without Ukrainian audio after a version was added (e.g. a season only partly covered).
-                        entry.State = "waiting";
+                        if (entry.AddedHash != null && target.NotUkrainianHashes.Contains(entry.AddedHash))
+                        {
+                            // The version added for its Ukrainian audio turned out to have none (a separate audio file, a
+                            // name that promised more): adding yet another one on its own is not worth the guess.
+                            entry.State = "attention";
+                            entry.Message = "додана версія не має української доріжки (можливо, озвучка окремим файлом); потрібна ручна перевірка";
+                            entry.NextCheckUtc = null;
+                            if (!entry.FailedHashes.Contains(entry.AddedHash, StringComparer.OrdinalIgnoreCase))
+                            {
+                                entry.FailedHashes.Add(entry.AddedHash);
+                            }
+                        }
+                        else
+                        {
+                            // Still without Ukrainian audio for episodes the added pack did not have.
+                            entry.State = "waiting";
+                        }
                     }
 
                     entry.ItemId = target.Library.ItemId;
@@ -256,7 +297,7 @@ public sealed class UkrUpgradeService
                 // Old notes of files that are gone are dropped.
                 state.Notes.RemoveAll(n => now - n.AtUtc > NoteLifetime || !File.Exists(n.Path));
                 due = state.Items
-                    .Where(i => i.State != "added" && byKey.ContainsKey(i.Key) && (force || i.NextCheckUtc == null || i.NextCheckUtc <= now))
+                    .Where(i => i.State is not ("added" or "attention") && byKey.ContainsKey(i.Key) && (force || i.NextCheckUtc == null || i.NextCheckUtc <= now))
                     .OrderBy(i => i.NextCheckUtc ?? DateTime.MinValue)
                     .Take(Math.Max(1, config.UkrUpgradeMaxPerRun))
                     .Select(i => (i, byKey[i.Key]))
@@ -312,7 +353,8 @@ public sealed class UkrUpgradeService
     // Finding what lacks Ukrainian audio
     // ------------------------------------------------------------------------------------------------------------
 
-    internal sealed record Target(string Key, LibraryEntry Library, string Folder, int? Season, IReadOnlyList<(int Season, int Episode)> Episodes, string Evidence);
+    /// <param name="NotUkrainianHashes">The torrents of the versions known to have no Ukrainian audio.</param>
+    internal sealed record Target(string Key, LibraryEntry Library, string Folder, int? Season, IReadOnlyList<(int Season, int Episode)> Episodes, string Evidence, IReadOnlySet<string> NotUkrainianHashes);
 
     /// <summary>
     /// The movies (by folder) and seasons whose every version is known to lack Ukrainian audio. A version that is
@@ -327,57 +369,84 @@ public sealed class UkrUpgradeService
             noted = LoadState().Notes.Select(n => n.Path).ToHashSet(StringComparer.Ordinal);
         }
 
-        AudioEvidence.Result Judge(string path, string? hash)
+        BaseItem? Item(string path)
         {
-            BaseItem? item = null;
             try
             {
-                item = FindItem != null ? FindItem(path) : _library.FindByPath(path, false);
+                return FindItem != null ? FindItem(path) : _library.FindByPath(path, false);
             }
             catch (Exception)
             {
-                // The item is an optional hint.
+                return null; // the item is an optional hint
             }
+        }
 
-            var title = hash != null && torrentTitles.TryGetValue(hash, out var t) ? t : null;
-            return AudioEvidence.Judge(path, item, title, noted.Contains(System.IO.Path.GetFullPath(path)));
+        bool Watched(BaseItem? item)
+        {
+            try
+            {
+                return item != null && (IsPlayedByAll != null ? IsPlayedByAll(item) : _plays?.PlayedByAll(item) == true);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        (AudioEvidence.Result Result, string Hash) Judge(string path, string hash)
+        {
+            var title = torrentTitles.TryGetValue(hash, out var t) ? t : null;
+            return (AudioEvidence.Judge(path, Item(path), title, noted.Contains(System.IO.Path.GetFullPath(path))), hash);
         }
 
         // Every version of one item lacks it, and at least one is known to: (lacks, evidence).
-        static (bool Lacks, string Evidence) Combine(IReadOnlyList<AudioEvidence.Result> versions)
+        static (bool Lacks, string Evidence) Combine(IReadOnlyList<(AudioEvidence.Result Result, string Hash)> versions)
         {
-            if (versions.Count == 0 || versions.Any(v => v.Verdict != AudioEvidence.Verdict.NotUkrainian))
+            if (versions.Count == 0 || versions.Any(v => v.Result.Verdict != AudioEvidence.Verdict.NotUkrainian))
             {
                 return (false, string.Empty);
             }
 
-            var sources = versions.Select(v => v.Source).ToList();
+            var sources = versions.Select(v => v.Result.Source).ToList();
             return (true, sources.Contains("nfo") ? "nfo" : sources.Contains("streams") ? "streams" : "release_name");
         }
 
+        var library = Library();
+        _lastLibrary = library;
         var visited = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var entry in Library())
+        foreach (var entry in library)
         {
             try
             {
                 if (!entry.IsSeries)
                 {
-                    // The versions of one movie are items of their own in some releases: the folder counts once.
+                    // A movie folder: "{folder}.strm" and its versions "{folder} - {label}.strm". The versions are items
+                    // of their own in some releases: the folder counts once. A file of a folder that holds several
+                    // movies is no such group, and a version added there would land in the wrong one: left alone.
                     var folder = System.IO.Path.GetDirectoryName(entry.Path);
-                    if (folder == null || !visited.Add(folder) || !Directory.Exists(folder) || !_engine.IsPathInsideManagedRoots(folder))
+                    var folderName = folder == null ? null : System.IO.Path.GetFileName(folder);
+                    if (folder == null || string.IsNullOrEmpty(folderName) || !BelongsTo(entry.Path, folderName) ||
+                        !visited.Add(folder) || !Directory.Exists(folder) || !_engine.IsPathInsideManagedRoots(folder))
+                    {
+                        continue;
+                    }
+
+                    // Watched by everyone: a Ukrainian version would only be another grab.
+                    if (Watched(Item(entry.Path)))
                     {
                         continue;
                     }
 
                     var versions = Directory.EnumerateFiles(folder, "*.strm", SearchOption.TopDirectoryOnly)
+                        .Where(path => BelongsTo(path, folderName))
                         .Select(path => (Path: path, Hash: StrmHash(path)))
                         .Where(v => v.Hash != null)
-                        .Select(v => Judge(v.Path, v.Hash))
+                        .Select(v => Judge(v.Path, v.Hash!))
                         .ToList();
                     var (lacks, evidence) = Combine(versions);
                     if (lacks)
                     {
-                        targets.Add(new Target(folder, entry, folder, null, Array.Empty<(int, int)>(), evidence));
+                        targets.Add(new Target(folder, entry, folder, null, Array.Empty<(int, int)>(), evidence, Hashes(versions)));
                     }
 
                     continue;
@@ -388,16 +457,17 @@ public sealed class UkrUpgradeService
                     continue;
                 }
 
-                var byEpisode = new Dictionary<(int Season, int Episode), List<AudioEvidence.Result>>();
-                var evidenceOf = new Dictionary<(int Season, int Episode), string>();
+                var byEpisode = new Dictionary<(int Season, int Episode), List<(AudioEvidence.Result Result, string Hash)>>();
+                var firstFile = new Dictionary<(int Season, int Episode), string>();
                 foreach (var file in _engine.ListSeriesEpisodes(entry.Path).Where(f => f.Hash != null && !f.IsPlaceholder))
                 {
-                    var verdict = Judge(file.Path, file.Hash);
+                    var verdict = Judge(file.Path, TorrentHash.Normalize(file.Hash!));
                     for (var episode = file.Episode; episode <= Math.Max(file.Episode, file.LastEpisode); episode++)
                     {
                         if (!byEpisode.TryGetValue((file.Season, episode), out var list))
                         {
-                            byEpisode[(file.Season, episode)] = list = new List<AudioEvidence.Result>();
+                            byEpisode[(file.Season, episode)] = list = new List<(AudioEvidence.Result, string)>();
+                            firstFile[(file.Season, episode)] = file.Path;
                         }
 
                         list.Add(verdict);
@@ -408,20 +478,23 @@ public sealed class UkrUpgradeService
                 {
                     var lacking = new List<(int Season, int Episode)>();
                     var sources = new List<string>();
+                    var hashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     foreach (var (episode, versions) in season)
                     {
                         var (lacks, evidence) = Combine(versions);
-                        if (lacks)
+                        // Only the episodes somebody has yet to watch are worth a Ukrainian version.
+                        if (lacks && !Watched(Item(firstFile[episode])))
                         {
                             lacking.Add(episode);
                             sources.Add(evidence);
+                            hashes.UnionWith(Hashes(versions));
                         }
                     }
 
                     if (lacking.Count > 0)
                     {
                         var evidence = sources.Contains("nfo") ? "nfo" : sources.Contains("streams") ? "streams" : "release_name";
-                        targets.Add(new Target($"{entry.Path}|S{season.Key:D2}", entry, entry.Path, season.Key, lacking.OrderBy(e => e).ToList(), evidence));
+                        targets.Add(new Target($"{entry.Path}|S{season.Key:D2}", entry, entry.Path, season.Key, lacking.OrderBy(e => e).ToList(), evidence, hashes));
                     }
                 }
             }
@@ -433,6 +506,17 @@ public sealed class UkrUpgradeService
 
         return targets;
     }
+
+    /// <summary>Whether a .strm file is the movie of folder <paramref name="folderName"/> or one of its versions.</summary>
+    private static bool BelongsTo(string strmPath, string folderName)
+    {
+        var name = System.IO.Path.GetFileNameWithoutExtension(strmPath);
+        return string.Equals(name, folderName, StringComparison.OrdinalIgnoreCase) ||
+               name.StartsWith(folderName + " - ", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static HashSet<string> Hashes(IEnumerable<(AudioEvidence.Result Result, string Hash)> versions) =>
+        versions.Where(v => v.Result.Verdict == AudioEvidence.Verdict.NotUkrainian).Select(v => v.Hash).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     private IReadOnlyList<LibraryEntry> Library() => ListLibrary != null ? ListLibrary() : QueryLibrary();
 
@@ -473,6 +557,8 @@ public sealed class UkrUpgradeService
     // Searching for a Ukrainian version
     // ------------------------------------------------------------------------------------------------------------
 
+    private const string GrabLimitReason = "вичерпано ліміт завантажень .torrent за прогін; продовжимо наступного разу";
+
     private async Task CheckAsync(UkrWaitDto entry, Target target, PluginConfiguration config, UkrRunReport report, CancellationToken ct)
     {
         var now = Clock();
@@ -490,8 +576,8 @@ public sealed class UkrUpgradeService
         }
 
         var outcome = target.Season == null
-            ? await TryMovieAsync(target, results, notFree, config, recorder, ct)
-            : await TrySeasonAsync(target, results, notFree, config, recorder, ct);
+            ? await TryMovieAsync(entry, target, results, notFree, config, recorder, ct)
+            : await TrySeasonAsync(entry, target, results, notFree, config, recorder, ct);
 
         (entry.Candidates, entry.RejectionCounts) = recorder.Build();
         entry.LastCandidatesUtc = Clock();
@@ -499,6 +585,7 @@ public sealed class UkrUpgradeService
         {
             entry.State = "added";
             entry.AddedUtc = Clock();
+            entry.AddedHash = outcome.Hash;
             entry.ReleaseTitle = outcome.ReleaseTitle;
             entry.Message = "додано українську версію: " + outcome.ReleaseTitle;
             entry.NextCheckUtc = null;
@@ -522,10 +609,44 @@ public sealed class UkrUpgradeService
         public bool Transient { get; set; }
         public string? Reason { get; set; }
         public string? ReleaseTitle { get; set; }
+        public string? Hash { get; set; }
         public TorrentSearchResult? Picked { get; set; }
     }
 
-    private async Task<Outcome> TryMovieAsync(Target target, List<TorrentSearchResult> results, IReadOnlyList<TorrentSearchResult> notFree, PluginConfiguration config, PickRecorder recorder, CancellationToken ct)
+    /// <summary>
+    /// What is known about <paramref name="release"/> from a .torrent downloaded before: a refusal code to record
+    /// without downloading it again, or null when it is still worth a look. <paramref name="checkSize"/> judges the
+    /// remembered size with the current profile.
+    /// </summary>
+    private string? FromMemory(TorrentSearchResult release, UkrWaitDto entry, Func<string, bool> held, Func<TorrentGrabMemory.GrabRecord, QualityProfile.Verdict?> checkSize, out string? detail)
+    {
+        detail = null;
+        if (_grabs?.Recall(release) is not { } known)
+        {
+            return null;
+        }
+
+        detail = "перевірено раніше";
+        if (held(known.Hash)) return "already_held";
+        if (entry.FailedHashes.Contains(known.Hash, StringComparer.OrdinalIgnoreCase)) return "ukr_not_delivered";
+        if (known.Rejection != null) return known.Rejection;
+        if (known.ExternalUkrainianFile != null)
+        {
+            detail = ExternalAudio.Detail(known.ExternalUkrainianFile);
+            return "ukr_external_only";
+        }
+
+        if (checkSize(known) is { } size)
+        {
+            detail = size.Detail;
+            return size.Rejection;
+        }
+
+        detail = null;
+        return null;
+    }
+
+    private async Task<Outcome> TryMovieAsync(UkrWaitDto entry, Target target, List<TorrentSearchResult> results, IReadOnlyList<TorrentSearchResult> notFree, PluginConfiguration config, PickRecorder recorder, CancellationToken ct)
     {
         var outcome = new Outcome();
         var lib = target.Library;
@@ -545,6 +666,8 @@ public sealed class UkrUpgradeService
             return new Outcome { Transient = true, Reason = "TorrServer недоступний" };
         }
 
+        bool Failed(string? hash) => hash != null && entry.FailedHashes.Contains(hash, StringComparer.OrdinalIgnoreCase);
+
         var candidates = new List<(TorrentSearchResult Release, double Score)>();
         foreach (var release in results)
         {
@@ -555,9 +678,9 @@ public sealed class UkrUpgradeService
                 continue;
             }
 
-            if (!string.IsNullOrWhiteSpace(release.InfoHash) && held(release.InfoHash))
+            if (!string.IsNullOrWhiteSpace(release.InfoHash) && (held(release.InfoHash) || Failed(release.InfoHash)))
             {
-                recorder.Reject(release, "already_held");
+                recorder.Reject(release, held(release.InfoHash) ? "already_held" : "ukr_not_delivered");
                 continue;
             }
 
@@ -588,17 +711,45 @@ public sealed class UkrUpgradeService
         foreach (var release in ranked)
         {
             ct.ThrowIfCancellationRequested();
-            var (bytes, metadata) = await FetchAsync(release, recorder, outcome, ct);
-            if (metadata == null || held(metadata.Hash))
+            var remembered = FromMemory(release, entry, held, known => known.MainBytes is { } bytes ? profile.CheckSize(bytes, episode: false) : null, out var rememberedDetail);
+            if (remembered != null)
             {
-                if (metadata != null) recorder.Reject(release, "already_held");
+                recorder.Reject(release, remembered, rememberedDetail);
+                continue;
+            }
+
+            if (_grabsLeft <= 0)
+            {
+                outcome.Transient = true;
+                outcome.Reason = GrabLimitReason;
+                break;
+            }
+
+            _grabsLeft--;
+            var (data, metadata) = await FetchAsync(release, recorder, outcome, ct);
+            if (metadata == null)
+            {
                 continue;
             }
 
             var fileError = MovieReleaseVerifier.CheckFiles(movie, metadata, out var main);
+            _grabs?.Remember(release, metadata, fileError, main?.Length);
+            if (held(metadata.Hash) || Failed(metadata.Hash))
+            {
+                recorder.Reject(release, held(metadata.Hash) ? "already_held" : "ukr_not_delivered");
+                continue;
+            }
+
             if (fileError != null)
             {
                 recorder.Reject(release, fileError);
+                continue;
+            }
+
+            // Ukrainian audio only as a separate file: the .strm would play the video without it.
+            if (ExternalAudio.UkrainianTrackFile(metadata) is { } external)
+            {
+                recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(external));
                 continue;
             }
 
@@ -608,7 +759,7 @@ public sealed class UkrUpgradeService
                 continue;
             }
 
-            var torrent = await UploadAsync(bytes!, metadata.Hash, release.Title, category, ct);
+            var torrent = await UploadAsync(data!, metadata.Hash, release.Title, category, ct);
             if (torrent == null)
             {
                 recorder.Reject(release, "torrserver_rejected");
@@ -654,6 +805,7 @@ public sealed class UkrUpgradeService
             recorder.Pick(release);
             outcome.Added = true;
             outcome.Picked = release;
+            outcome.Hash = TorrentHash.Normalize(metadata.Hash);
             outcome.ReleaseTitle = release.Title;
             return outcome;
         }
@@ -662,7 +814,7 @@ public sealed class UkrUpgradeService
         return outcome;
     }
 
-    private async Task<Outcome> TrySeasonAsync(Target target, List<TorrentSearchResult> results, IReadOnlyList<TorrentSearchResult> notFree, PluginConfiguration config, PickRecorder recorder, CancellationToken ct)
+    private async Task<Outcome> TrySeasonAsync(UkrWaitDto entry, Target target, List<TorrentSearchResult> results, IReadOnlyList<TorrentSearchResult> notFree, PluginConfiguration config, PickRecorder recorder, CancellationToken ct)
     {
         var outcome = new Outcome();
         var season = target.Season!.Value;
@@ -677,6 +829,8 @@ public sealed class UkrUpgradeService
             return new Outcome { Transient = true, Reason = "TorrServer недоступний" };
         }
 
+        bool Failed(string? hash) => hash != null && entry.FailedHashes.Contains(hash, StringComparer.OrdinalIgnoreCase);
+
         string? Screen(TorrentSearchResult release)
         {
             if (!Uri.TryCreate(release.DownloadUrl, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return "no_torrent_file";
@@ -686,6 +840,7 @@ public sealed class UkrUpgradeService
             var tag = SeasonTag.Parse(release.Title);
             if (tag.Seasons.Count > 0 && !tag.Seasons.Contains(season)) return "wrong_season";
             if (!string.IsNullOrWhiteSpace(release.InfoHash) && held(release.InfoHash)) return "already_held";
+            if (Failed(release.InfoHash)) return "ukr_not_delivered";
             return null;
         }
 
@@ -720,20 +875,50 @@ public sealed class UkrUpgradeService
             return outcome;
         }
 
-        // The torrent that brings Ukrainian audio to most of the season's episodes: a full season beats one episode.
-        (TorrentSearchResult Release, byte[] Bytes, TorrentMetadata Metadata, HashSet<(int, int)> Inside, int Gain)? best = null;
+        // The torrent that brings Ukrainian audio to most of the season's episodes; at equal gain, one that holds only
+        // this season (a multi-season pack would put other seasons' episodes into this folder as well).
+        (TorrentSearchResult Release, byte[] Bytes, TorrentMetadata Metadata, HashSet<(int Season, int Episode)> Inside, int Gain, bool Single)? best = null;
         foreach (var release in ranked)
         {
             ct.ThrowIfCancellationRequested();
-            var (bytes, metadata) = await FetchAsync(release, recorder, outcome, ct);
+            var remembered = FromMemory(release, entry, held, known =>
+            {
+                if (!known.HasEpisodes) return null;
+                var knownGain = known.EpisodeSet().Where(wanted.Contains).ToList();
+                return knownGain.Count == 0
+                    ? new QualityProfile.Verdict("no_wanted_episodes", "перевірено раніше", 0)
+                    : profile.CheckSize(known.EpisodeBytes(knownGain), episode: true);
+            }, out var rememberedDetail);
+            if (remembered != null)
+            {
+                recorder.Reject(release, remembered, rememberedDetail);
+                continue;
+            }
+
+            if (_grabsLeft <= 0)
+            {
+                outcome.Transient = true;
+                outcome.Reason = GrabLimitReason;
+                break;
+            }
+
+            _grabsLeft--;
+            var (data, metadata) = await FetchAsync(release, recorder, outcome, ct);
             if (metadata == null)
             {
                 continue;
             }
 
-            if (held(metadata.Hash))
+            _grabs?.Remember(release, metadata, null, episodes: true);
+            if (held(metadata.Hash) || Failed(metadata.Hash))
             {
-                recorder.Reject(release, "already_held");
+                recorder.Reject(release, held(metadata.Hash) ? "already_held" : "ukr_not_delivered");
+                continue;
+            }
+
+            if (ExternalAudio.UkrainianTrackFile(metadata) is { } external)
+            {
+                recorder.Reject(release, "ukr_external_only", ExternalAudio.Detail(external));
                 continue;
             }
 
@@ -751,12 +936,13 @@ public sealed class UkrUpgradeService
                 continue;
             }
 
-            if (best == null || gain.Count > best.Value.Gain)
+            var single = inside.All(e => e.Season == season);
+            if (best == null || gain.Count > best.Value.Gain || (gain.Count == best.Value.Gain && single && !best.Value.Single))
             {
-                best = (release, bytes!, metadata, inside, gain.Count);
+                best = (release, data!, metadata, inside, gain.Count, single);
             }
 
-            if (gain.Count == wanted.Count)
+            if (gain.Count == wanted.Count && single)
             {
                 break;
             }
@@ -768,12 +954,19 @@ public sealed class UkrUpgradeService
             return outcome;
         }
 
-        var (picked, data, meta, all, _) = best.Value;
-        var before = _engine.ListSeriesEpisodes(target.Folder).Where(f => f.Hash != null)
+        var (picked, bytes, meta, all, _, _) = best.Value;
+
+        // What the series has, in every folder it lies in (a torrent added one by one can make one series of several).
+        var folders = new List<string> { target.Folder };
+        folders.AddRange(_lastLibrary.Where(e => e.IsSeries && !string.Equals(e.Path, target.Folder, StringComparison.Ordinal) && SameSeries(e, lib)).Select(e => e.Path));
+        var before = folders.Distinct(StringComparer.Ordinal).Where(Directory.Exists)
+            .SelectMany(dir => _engine.ListSeriesEpisodes(dir))
+            .Where(f => f.Hash != null)
             .SelectMany(f => Enumerable.Range(f.Episode, Math.Max(1, f.LastEpisode - f.Episode + 1)).Select(e => (f.Season, e)))
             .ToHashSet();
+
         var category = _engine.GetCategoryNameForPath(target.Folder) ?? string.Empty;
-        var torrent = await UploadAsync(data, meta.Hash, picked.Title, category, ct);
+        var torrent = await UploadAsync(bytes, meta.Hash, picked.Title, category, ct);
         if (torrent == null)
         {
             recorder.Reject(picked, "torrserver_rejected");
@@ -796,9 +989,10 @@ public sealed class UkrUpgradeService
             return new Outcome { Transient = true, Reason = "не вдалося записати серії, див. журнал Jellyfin" };
         }
 
-        // Episodes the pack brings that were not in the library: new items, which must not arrive marked watched.
-        // The Ukrainian versions of episodes that were there keep their watched state.
-        var fresh = all.Where(e => !before.Contains(e)).ToHashSet();
+        // Episodes of this season the pack brings that the series did not have anywhere: new items, which must not
+        // arrive marked watched. Every other file of the pack is a version of an episode that is there (its watched
+        // state is the user's own) or an episode of another season, which is left as Jellyfin finds it.
+        var fresh = all.Where(e => e.Season == season && !before.Contains(e)).ToHashSet();
         if (fresh.Count > 0)
         {
             _guard?.MarkFresh(_engine.ListSeriesEpisodes(target.Folder)
@@ -807,8 +1001,11 @@ public sealed class UkrUpgradeService
         }
 
         recorder.Pick(picked);
-        return new Outcome { Added = true, Picked = picked, ReleaseTitle = picked.Title };
+        return new Outcome { Added = true, Picked = picked, Hash = TorrentHash.Normalize(meta.Hash), ReleaseTitle = picked.Title };
     }
+
+    private static bool SameSeries(LibraryEntry a, LibraryEntry b) =>
+        (a.Tmdb != null && a.Tmdb == b.Tmdb) || (a.Tvdb != null && a.Tvdb == b.Tvdb) || (a.Imdb != null && a.Imdb == b.Imdb);
 
     // ------------------------------------------------------------------------------------------------------------
     // Helpers
@@ -892,6 +1089,7 @@ public sealed class UkrUpgradeService
 
         if (!string.IsNullOrWhiteSpace(release.InfoHash) && !TorrentHash.Equal(metadata.Hash, release.InfoHash))
         {
+            _grabs?.Remember(release, metadata, "hash_mismatch");
             recorder.Reject(release, "hash_mismatch");
             return (null, null);
         }

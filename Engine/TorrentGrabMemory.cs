@@ -1,0 +1,259 @@
+using System.Globalization;
+using System.Text.Json;
+using Jellyfin.Plugin.Torr2Jelly.Search.Models;
+using MediaBrowser.Common.Configuration;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.Torr2Jelly.Engine;
+
+/// <summary>
+/// What the automatic picks learnt from the .torrent files they downloaded, so that the same file is not downloaded
+/// again only to be refused again: on a private tracker every download is a grab that counts. A release is
+/// remembered by its link and the size the indexer reported; a tracker that updates a release (one more episode)
+/// changes its size, so the update is downloaded as a new file.
+///
+/// Only facts are kept: the torrent's info-hash, a refusal that does not depend on the settings (another title in
+/// the files, several movies, unsafe files, a wrong hash), a separate Ukrainian audio file, the size of the movie
+/// file and, for series, the episodes inside with their sizes. Size limits, "Ukrainian required" and the wanted
+/// episodes are judged again on these facts each time, so a changed profile or a newly missing episode is never
+/// answered from memory.
+/// </summary>
+public sealed class TorrentGrabMemory
+{
+    internal static readonly TimeSpan Lifetime = TimeSpan.FromDays(30);
+    private const int MaxRecords = 3000;
+
+    /// <summary>The refusals that the torrent's own files decide, whatever the settings.</summary>
+    internal static readonly HashSet<string> LastingRejections = new(StringComparer.Ordinal)
+    {
+        "hash_mismatch", "not_single_movie", "unsafe_files", "ambiguous_files", "file_title_mismatch"
+    };
+
+    private readonly ILogger<TorrentGrabMemory> _logger;
+    private readonly string _path;
+    private readonly object _lock = new();
+    private Dictionary<string, GrabRecord>? _records;
+
+    public TorrentGrabMemory(IApplicationPaths paths, ILogger<TorrentGrabMemory> logger)
+    {
+        _logger = logger;
+        _path = Path.Combine(paths.DataPath, "torr2jelly-grabs.json");
+    }
+
+    internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
+
+    public sealed class GrabRecord
+    {
+        public string Key { get; set; } = string.Empty;
+        public string Hash { get; set; } = string.Empty;
+        public DateTime AtUtc { get; set; }
+
+        /// <summary>One of <see cref="LastingRejections"/>, or null.</summary>
+        public string? Rejection { get; set; }
+
+        /// <summary>A separate audio file that names Ukrainian (see <see cref="ExternalAudio"/>), or null.</summary>
+        public string? ExternalUkrainianFile { get; set; }
+
+        /// <summary>The size of the movie file, for a movie.</summary>
+        public long? MainBytes { get; set; }
+
+        /// <summary>The episodes inside ("S01E02") with the size of each, for a series torrent.</summary>
+        public Dictionary<string, long>? Episodes { get; set; }
+
+        public bool HasEpisodes => Episodes != null;
+
+        public HashSet<(int Season, int Episode)> EpisodeSet() =>
+            (Episodes ?? new Dictionary<string, long>()).Keys.Select(Parse).Where(e => e != null).Select(e => e!.Value).ToHashSet();
+
+        /// <summary>The average size of the <paramref name="episodes"/> that are inside, or null.</summary>
+        public long? EpisodeBytes(IEnumerable<(int Season, int Episode)> episodes)
+        {
+            var sizes = episodes.Select(Tag).Where(t => Episodes != null && Episodes.ContainsKey(t)).Select(t => Episodes![t]).ToList();
+            return sizes.Count == 0 ? null : (long)sizes.Average();
+        }
+    }
+
+    /// <summary>The key of a release: its link and the size the indexer reported. Null for a release without a link.</summary>
+    public static string? KeyOf(TorrentSearchResult release) =>
+        string.IsNullOrWhiteSpace(release.DownloadUrl) ? null : release.DownloadUrl.Trim() + "|" + release.Size.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>What is known about <paramref name="release"/> from an earlier download (at most <see cref="Lifetime"/> ago).</summary>
+    public GrabRecord? Recall(TorrentSearchResult release)
+    {
+        var key = KeyOf(release);
+        if (key == null)
+        {
+            return null;
+        }
+
+        lock (_lock)
+        {
+            return Load().TryGetValue(key, out var record) && Clock() - record.AtUtc < Lifetime ? record : null;
+        }
+    }
+
+    /// <summary>
+    /// Remembers what the downloaded <paramref name="metadata"/> of <paramref name="release"/> showed.
+    /// <paramref name="rejection"/> is kept only when it is one of <see cref="LastingRejections"/>.
+    /// </summary>
+    public void Remember(TorrentSearchResult release, TorrentMetadata metadata, string? rejection, long? mainBytes = null, bool episodes = false)
+    {
+        var key = KeyOf(release);
+        if (key == null || metadata == null)
+        {
+            return;
+        }
+
+        try
+        {
+            var record = new GrabRecord
+            {
+                Key = key,
+                Hash = TorrentHash.Normalize(metadata.Hash),
+                AtUtc = Clock(),
+                Rejection = rejection != null && LastingRejections.Contains(rejection) ? rejection : null,
+                ExternalUkrainianFile = ExternalAudio.UkrainianTrackFile(metadata),
+                MainBytes = mainBytes,
+                Episodes = episodes ? EpisodeSizes(metadata) : null
+            };
+
+            lock (_lock)
+            {
+                var records = Load();
+                records[key] = record;
+                var now = Clock();
+                foreach (var old in records.Where(r => now - r.Value.AtUtc >= Lifetime).Select(r => r.Key).ToList())
+                {
+                    records.Remove(old);
+                }
+
+                if (records.Count > MaxRecords)
+                {
+                    foreach (var oldest in records.OrderBy(r => r.Value.AtUtc).Take(records.Count - MaxRecords).Select(r => r.Key).ToList())
+                    {
+                        records.Remove(oldest);
+                    }
+                }
+
+                Save(records);
+            }
+        }
+        catch (Exception ex)
+        {
+            // A forgotten grab only costs one more download.
+            _logger.LogDebug(ex, "Could not remember a downloaded .torrent");
+        }
+    }
+
+    /// <summary>The episodes in a torrent's video files, numbered the way a sync names them, with the size of one.</summary>
+    internal static Dictionary<string, long> EpisodeSizes(TorrentMetadata metadata)
+    {
+        var map = new Dictionary<string, long>(StringComparer.Ordinal);
+        var videos = metadata.Files.Where(f => EpisodeMatcher.IsVideoFile(f.Path)).OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
+        var infos = videos.Select(f => EpisodeMatcher.ParseEpisodeInfo(f.Path, 0)).ToList();
+        EpisodeMatcher.AssignFallbackEpisodeNumbers(infos);
+        for (var i = 0; i < videos.Count; i++)
+        {
+            var info = infos[i];
+            var last = info.EndEpisodeNumber is { } end && end > info.EpisodeNumber ? end : info.EpisodeNumber;
+            var count = last - info.EpisodeNumber + 1;
+            for (var episode = info.EpisodeNumber; episode <= last; episode++)
+            {
+                map[Tag((info.SeasonNumber, episode))] = videos[i].Length / Math.Max(1, count);
+            }
+        }
+
+        return map;
+    }
+
+    private static string Tag((int Season, int Episode) e) => $"S{e.Season:D2}E{e.Episode:D2}";
+
+    private static (int, int)? Parse(string tag) =>
+        tag.Length >= 6 && tag[0] == 'S' && tag.IndexOf('E', 1) is var at and > 1 &&
+        int.TryParse(tag[1..at], NumberStyles.None, CultureInfo.InvariantCulture, out var season) &&
+        int.TryParse(tag[(at + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var episode)
+            ? (season, episode)
+            : null;
+
+    private Dictionary<string, GrabRecord> Load()
+    {
+        if (_records != null)
+        {
+            return _records;
+        }
+
+        try
+        {
+            if (File.Exists(_path))
+            {
+                var list = JsonSerializer.Deserialize<List<GrabRecord>>(File.ReadAllText(_path)) ?? new List<GrabRecord>();
+                _records = list.Where(r => !string.IsNullOrEmpty(r.Key)).GroupBy(r => r.Key, StringComparer.Ordinal)
+                    .ToDictionary(g => g.Key, g => g.OrderByDescending(r => r.AtUtc).First(), StringComparer.Ordinal);
+                return _records;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("The .torrent memory could not be read ({Type}); starting empty", ex.GetType().Name);
+        }
+
+        _records = new Dictionary<string, GrabRecord>(StringComparer.Ordinal);
+        return _records;
+    }
+
+    private void Save(Dictionary<string, GrabRecord> records)
+    {
+        try
+        {
+            var temp = _path + ".tmp";
+            File.WriteAllText(temp, JsonSerializer.Serialize(records.Values.ToList()));
+            File.Move(temp, _path, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("The .torrent memory could not be written ({Type})", ex.GetType().Name);
+        }
+    }
+}
+
+/// <summary>Ukrainian audio that comes only as a separate audio file next to the video, which a .strm cannot play.</summary>
+internal static class ExternalAudio
+{
+    private static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mka", ".ac3", ".eac3", ".dts", ".aac", ".flac", ".mp3", ".m4a", ".opus", ".wav", ".thd", ".mlp", ".ogg"
+    };
+
+    private static readonly System.Text.RegularExpressions.Regex Ukrainian = new(
+        @"(?<![\p{L}])(?:ukr|ua|ukrainian|укр|українськ\w*)(?![\p{L}])",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(100));
+
+    /// <summary>The first separate audio file of <paramref name="metadata"/> whose path names Ukrainian audio, or null.</summary>
+    public static string? UkrainianTrackFile(TorrentMetadata metadata)
+    {
+        foreach (var file in metadata.Files)
+        {
+            if (!AudioExtensions.Contains(Path.GetExtension(file.Path)))
+            {
+                continue;
+            }
+
+            try
+            {
+                if (Ukrainian.IsMatch(file.Path))
+                {
+                    return file.Path;
+                }
+            }
+            catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    public static string Detail(string path) => $"UKR лише окремим аудіофайлом ({Path.GetExtension(path).ToLowerInvariant()})";
+}

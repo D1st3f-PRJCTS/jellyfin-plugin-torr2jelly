@@ -332,12 +332,9 @@ public class TorrServerDaemonManager : IHostedService, IDisposable
             return;
         }
 
-        if (still != null)
-        {
-            // TorrServer reports the managed values: this is the "no mismatch" state, nothing is stuck.
-            _stuckFingerprint = null;
-        }
-
+        // The state is not cleared here even when the read-back matches: TorrServer may still change a value
+        // asynchronously (its background ".tsc" search moves TorrentsSavePath). Only the next cycle that finds no
+        // mismatch clears it.
         _logger.LogInformation(
             "TorrServer settings applied: {Mb} MB per torrent (Disk: {UseDisk}, Path: '{Path}', Port: {Port}, Preload: {Preload}%, Reader: {Reader}%, DisconnectTimeout: {Timeout}s, DisableDHT: {Dht}, DisablePEX: {Pex}, UploadRateLimit: {Upload} KiB/s, RemoveCacheOnDrop: false)",
             config.CacheSizeMb, config.UseDiskCache, rootObj["TorrentsSavePath"]?.ToString(), rootObj["PeersListenPort"]?.ToString(),

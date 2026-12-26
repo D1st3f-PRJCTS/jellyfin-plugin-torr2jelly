@@ -317,6 +317,9 @@ public static partial class HotfixTests
         public JsonObject Current = new();
         public int Sets, Gets;
         public bool IgnoreSet, ThrowOnSet;
+        // Runs on the first "get" after a set: a change TorrServer makes on its own after its read-back.
+        public Action<JsonObject>? AfterSet;
+        private Action<JsonObject>? pendingAfterSet;
         public HttpClient CreateClient(string name) => new(this, false);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -324,10 +327,18 @@ public static partial class HotfixTests
             if (uri.Host != "torrserver.test" || uri.AbsolutePath != "/settings") return new(HttpStatusCode.OK) { Content = new StringContent("{}") };
             var doc = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!;
             var action = (string)doc["action"]!;
-            if (action == "get") { Gets++; return new(HttpStatusCode.OK) { Content = new StringContent(Current.ToJsonString(), Encoding.UTF8, "application/json") }; }
+            if (action == "get")
+            {
+                Gets++;
+                var answer = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Current.ToJsonString(), Encoding.UTF8, "application/json") };
+                pendingAfterSet?.Invoke(Current);
+                pendingAfterSet = null;
+                return answer;
+            }
             Sets++;
             if (ThrowOnSet) throw new HttpRequestException("connection reset");
             if (!IgnoreSet) Current = (JsonObject)doc["sets"]!.DeepClone();
+            pendingAfterSet = AfterSet;
             return new(HttpStatusCode.OK) { Content = new StringContent("{}") };
         }
     }
@@ -498,23 +509,38 @@ public static partial class HotfixTests
             File.SetLastWriteTimeUtc(portFile2, now2.AddMinutes(10));
             await mgr2.EnsureCacheSettingsSyncedAsync();
             check(server2.Sets == 3, "port file: a modification time in the future does not block the cycle");
+            await mgr2.EnsureCacheSettingsSyncedAsync(); // a cycle that finds no mismatch clears the state of the last set
+            check(server2.Sets == 3, "stuck: a matching cycle sends nothing");
+
+            // TorrServer changes a value on its own after a confirmed read-back (its background ".tsc" search): the
+            // set is not sent again in the next cycle
+            server2.AfterSet = c => c["TorrentsSavePath"] = "/elsewhere/.tsc";
+            cfg.DiskCachePath = "/cache/t2j";
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 4, "stuck: a managed cache path is set");
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 4, "stuck: a value TorrServer changes after a confirmed read-back does not reopen a set every cycle");
+            server2.AfterSet = null; cfg.DiskCachePath = ""; server2.Current["TorrentsSavePath"] = "/server/own/path";
+            await mgr2.EnsureCacheSettingsSyncedAsync();
+            check(server2.Sets == 4, "stuck: back to an unmanaged path: no set");
 
             server2.IgnoreSet = true; server2.Current["UploadRateLimit"] = 1L;
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 4, "stuck: TorrServer does not keep the set");
+            check(server2.Sets == 5, "stuck: TorrServer does not keep the set");
             now2 = now2.AddMinutes(30);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 4, "stuck: no retry within the hour");
+            check(server2.Sets == 5, "stuck: no retry within the hour");
             now2 = now2.AddMinutes(31);
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 5, "stuck: one retry after an hour");
+            check(server2.Sets == 6, "stuck: one retry after an hour");
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 5, "stuck: and then again not before the next hour");
+            check(server2.Sets == 6, "stuck: and then again not before the next hour");
             server2.IgnoreSet = false; server2.ThrowOnSet = true;
             now2 = now2.AddMinutes(61);
             await mgr2.EnsureCacheSettingsSyncedAsync();
             await mgr2.EnsureCacheSettingsSyncedAsync();
-            check(server2.Sets == 6, "stuck: a set that throws is also tried once per hour");
+            check(server2.Sets == 7, "stuck: a set that throws is also tried once per hour");
             cfg.ForwardedPortFilePath = "";
 
             cfg.ManageTorrServerSettings = false; cfg.CacheSizeMb = 1;

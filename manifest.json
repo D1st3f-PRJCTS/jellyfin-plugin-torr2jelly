@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.5.0.0",
+        "changelog": "'Why isn't it here' panel on placeholder movies and series with missing episodes: state, last and next check, and for admins the candidates with the reason each was rejected, plus Take this / Search manually / Check now. 'I want to watch' requests for every user: TMDb search, per-user quotas, admin approval (optional auto-approve), statuses, Telegram notices; a user never learns about titles in libraries they cannot open. New Status tab (TorrServer, disks, cache size, run journal, Ukrainian-audio upgrade with Look again, prewarm). Labels in search results. No more polling every 400 ms on every page; the web client's index.html is no longer patched on disk.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.5.0.0/Torr2Jelly_1.5.0.0.zip",
+        "checksum": "6793f3b08f072cc7b9e77a58351578c7",
+        "timestamp": "2026-12-26T01:58:52Z"
+      },
+      {
         "version": "1.4.0.0",
         "changelog": "Quality and voice profile: Ukrainian audio required/preferred/any, maximum resolution, HDR preference and size limits, applied to new episodes, placeholder movies and Trending Add; every candidate gets a score or a reason it was rejected. Search results carry labels (UKR, resolution, DV/HDR, source, size per episode). Ukrainian audio upgrade: items known to lack Ukrainian audio get a Ukrainian release added as an extra version (the old one stays), at most 10 .torrent downloads per run, never items everyone has watched. Next-episode prewarm on the server while you watch. Telegram notifications (new episodes, filled placeholders, failures, low disk). A memory of downloaded .torrent files keeps private trackers from seeing the same grab again.",
         "targetAbi": "10.9.0.0",

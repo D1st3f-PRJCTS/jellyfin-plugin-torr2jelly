@@ -783,7 +783,18 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
     def do_GET(self):
-        if self.path == "/t2j/health":
+        if self.path == "/t2j/trackers/private-hosts":
+            token = open(opt("--api-token-file")).read().strip()
+            if self.headers.get("Authorization") != "Bearer " + token:
+                self._send({"error": "unauthorized"}, 401)
+                return
+            try:
+                body = json.load(open(os.path.join(data_dir, "trackers.json")))
+            except Exception:
+                self._send({}, 404)
+                return
+            self._send(body)
+        elif self.path == "/t2j/health":
             self._send({"status": "ok", "version": "9.9.9-test", "api": 1, "pid": os.getpid(), "instance_id": iid, "uptime_s": 1, "streams": 0})
         else:
             self._send({}, 404)
@@ -973,6 +984,28 @@ server.serve_forever()
                 Console.WriteLine("SKIP real engine live settings: this engine build has no PATCH /t2j/config yet (" + applied + ")");
             else
                 check(applied != null && (applied.StartsWith("Applied") || applied == "No change."), "real engine: a changed upload limit is applied live (" + applied + ")");
+
+            // 2b. the private tracker hosts reach the engine live, and leave it again
+            engine.PrivateTrackerHosts = "Example.org; bt.example.test";
+            var withHosts = await m1.ApplySettingsAsync(CancellationToken.None);
+            if (withHosts != null && withHosts.Contains("HTTP 404"))
+                Console.WriteLine("SKIP real engine private tracker hosts: no PATCH /t2j/config in this build");
+            else
+            {
+                check(withHosts != null && withHosts.StartsWith("Applied") && withHosts.Contains("private_tracker_hosts"), "real engine: private tracker hosts are applied live (" + withHosts + ")");
+                engine.PrivateTrackerHosts = "";
+                var cleared = await m1.ApplySettingsAsync(CancellationToken.None);
+                check(cleared != null && (cleared.StartsWith("Applied") || cleared == "No change."), "real engine: clearing the private tracker hosts is not an error (" + cleared + ")");
+            }
+
+            var suggestClient = new EngineApiClient(new PlainFactory(), new EnginePaths(Path.Combine(root, "data")));
+            var suggestion = await suggestClient.GetPrivateTrackerHostsAsync("http://127.0.0.1:" + engine.ApiPort, CancellationToken.None);
+            if (suggestion == null)
+                Console.WriteLine("SKIP real engine tracker suggestion: this build has no /t2j/trackers/private-hosts");
+            else
+            {
+                check(suggestion["hosts"] is System.Text.Json.Nodes.JsonArray { Count: 0 } && suggestion["private_torrents"]?.GetValue<int>() == 0, "real engine: the tracker suggestion of an empty database is an empty hosts array and no private torrents");
+            }
 
             // 5. killed from outside: the manager brings it back
             var firstPid = st.Pid ?? 0;

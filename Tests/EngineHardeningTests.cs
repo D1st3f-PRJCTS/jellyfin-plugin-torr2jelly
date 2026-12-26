@@ -27,6 +27,8 @@ public static class EngineHardeningTests
         await InstanceAsync(check);
         await SwitchAsync(check);
         await FollowUpsAsync(check);
+        TrackerHostParsing(check);
+        await TrackerHostsAsync(check);
     }
 
     private static bool UnixWithPython => OperatingSystem.IsLinux() && new[] { "/usr/bin/python3", "/bin/python3", "/usr/local/bin/python3" }.Any(File.Exists);
@@ -530,4 +532,137 @@ public static class EngineHardeningTests
     }
 
     private static void ListWithBlockedRoot(Env env, out int failed) => env.Stack.Strm.ListCategoryStrmFiles(out failed);
+
+    // ------------------------------------------------------------------------------------------ private tracker hosts
+
+    private static void TrackerHostParsing(Action<bool, string> check)
+    {
+        List<string> P(string? v, out List<string> bad) => EngineConfiguration.ParseHosts(v, out bad);
+        var hosts = P("A.example, b.example;c.example d.example\ne.example\r\nf.example\tg.example", out var bad);
+        check(hosts.SequenceEqual(new[] { "a.example", "b.example", "c.example", "d.example", "e.example", "f.example", "g.example" }) && bad.Count == 0, "hosts: comma, semicolon, space, new line and tab separate; names are lower-cased");
+        check(P("Bt.Example.org. bt.example.org, BT.EXAMPLE.ORG", out _).SequenceEqual(new[] { "bt.example.org" }), "hosts: duplicates are dropped, a trailing dot is removed");
+        check(P("https://Bt.Example.org:443/announce?passkey=x", out bad).SequenceEqual(new[] { "bt.example.org" }) && bad.Count == 0, "hosts: from a URL only the host is taken");
+        check(P("http://tracker.test/announce, udp://t.example:6969/announce", out _).SequenceEqual(new[] { "tracker.test", "t.example" }), "hosts: http and udp URLs");
+        check(P("a.example,,;; ,b.example", out _).SequenceEqual(new[] { "a.example", "b.example" }) && P(null, out _).Count == 0 && P("  ", out _).Count == 0, "hosts: empty tokens and an empty value give nothing");
+        foreach (var token in new[] { "localhost", "-a.example", "a-.example", "a_b.example", "a..example", ".example", "example", "a.b_c", "ex ample.test".Split(' ')[0], new string('x', 64) + ".example", "tracker.example/announce" })
+        {
+            var good = P(token, out bad);
+            check(good.Count == 0 && bad.Contains(token), "hosts: '" + token + "' is not a host name");
+        }
+
+        // IP literals are accepted (the engine matches them exactly); the documentation ranges of RFC 5737 and 3849
+        check(P("192.0.2.10", out bad).SequenceEqual(new[] { "192.0.2.10" }) && bad.Count == 0, "hosts: an IPv4 address is a host");
+        check(P("2001:db8::1", out bad).SequenceEqual(new[] { "2001:db8::1" }) && bad.Count == 0, "hosts: an IPv6 address is a host (its colons are not separators)");
+        check(P("2001:DB8::1, 2001:db8::1", out _).SequenceEqual(new[] { "2001:db8::1" }), "hosts: an IPv6 address is lower-cased and deduplicated");
+        var bracketed = P("[2001:db8::1]", out bad);
+        check(bad.Count == 0 && bracketed.SequenceEqual(new[] { "2001:db8::1" }), "hosts: a bracketed IPv6 address is stored without its brackets");
+        var fromUrl = P("http://[2001:db8::1]:6969/announce udp://192.0.2.10:6969/announce", out bad);
+        check(bad.Count == 0 && fromUrl.SequenceEqual(new[] { "2001:db8::1", "192.0.2.10" }), "hosts: the address is taken from a tracker URL too (IPv6 without brackets)");
+        foreach (var token in new[] { "12345", "10.1", "1.2.3", "300.1.1.1", "0x7f.1", "1.2.3.4.5" })
+        {
+            check(P(token, out bad).Count == 0 && bad.Contains(token), "hosts: '" + token + "' is not an IP address and not a host name");
+        }
+
+        check(P("192.0.2.10 255.255.255.255 0.0.0.0", out bad).Count == 3 && bad.Count == 0, "hosts: four decimal octets of 0-255 are an address");
+        check(P("a.example 192.0.2.10 2001:db8::1 localhost", out bad).Count == 3 && bad.SequenceEqual(new[] { "localhost" }), "hosts: names and addresses mix; a single-label name is still refused");
+        check(new EngineConfiguration { PrivateTrackerHosts = "192.0.2.10;B.example 2001:DB8::1" }.Normalized().PrivateTrackerHosts == "192.0.2.10, b.example, 2001:db8::1", "hosts: Normalized keeps addresses");
+        check(EngineController.Validate(new EngineSettingsDto { ApiPort = 8091, CacheBudgetGb = 1, SeedRatio = 1, PrivateTrackerHosts = "192.0.2.10, 2001:db8::1, a.example" }, false) == null, "hosts: validation accepts addresses");
+
+        var mixed = P("ok.example, localhost, nope_.example, fine.test", out bad);
+        check(mixed.SequenceEqual(new[] { "ok.example", "fine.test" }) && bad.SequenceEqual(new[] { "localhost", "nope_.example" }), "hosts: valid names are kept, invalid ones are listed in input order");
+        check(P(string.Join('.', Enumerable.Repeat(new string('a', 60), 5)), out bad).Count == 0 && bad.Count == 1, "hosts: a name over 253 characters is refused");
+        check(new EngineConfiguration { PrivateTrackerHosts = "B.example;a.example  b.example" }.Normalized().PrivateTrackerHosts == "b.example, a.example", "hosts: Normalized writes 'a.example, b.example' style");
+        check(new EngineConfiguration { PrivateTrackerHosts = "x.example, localhost" }.Normalized().PrivateTrackerHosts == "x.example" && new EngineConfiguration { PrivateTrackerHosts = null! }.Normalized().PrivateTrackerHosts == "", "hosts: Normalized drops invalid tokens and survives null");
+
+        // ---- the engine config
+        var root = EngineTests.Temp();
+        try
+        {
+            var paths = new EnginePaths(root);
+            var none = EngineConfigBuilder.Build(new EngineConfiguration(), paths)["network"]!.AsObject();
+            check(none.ContainsKey("private_tracker_hosts") && none["private_tracker_hosts"] == null, "builder: no hosts is an explicit JSON null (a merge-patch removes the member)");
+            var some = EngineConfigBuilder.Build(new EngineConfiguration { PrivateTrackerHosts = "B.example, a.example, bad_host" }, paths)["network"]!["private_tracker_hosts"] as System.Text.Json.Nodes.JsonArray;
+            check(some != null && some.Select(n => n!.GetValue<string>()).SequenceEqual(new[] { "b.example", "a.example" }), "builder: hosts become an array of valid, lower-case names");
+            var source = System.Text.Json.Nodes.JsonNode.Parse("{\"a\":null,\"b\":{\"c\":null,\"d\":1,\"e\":{\"f\":null}},\"g\":[1,null],\"h\":\"x\"}")!.AsObject();
+            var stripped = EngineConfigBuilder.WithoutNulls(source);
+            check(!stripped.ContainsKey("a") && !stripped["b"]!.AsObject().ContainsKey("c") && stripped["b"]!["d"]!.GetValue<int>() == 1, "withoutNulls: null members are removed, others kept");
+            check(stripped["b"]!["e"]!.AsObject().Count == 0 && stripped["g"]!.ToJsonString() == "[1,null]" && stripped["h"]!.GetValue<string>() == "x", "withoutNulls: nested objects are cleaned recursively, arrays and values are not touched");
+            check(source.ContainsKey("a") && source["b"]!.AsObject().ContainsKey("c"), "withoutNulls: the source is not changed");
+            var built = EngineConfigBuilder.WithoutNulls(EngineConfigBuilder.Build(new EngineConfiguration(), paths));
+            check(!built["network"]!.AsObject().ContainsKey("private_tracker_hosts") && built["network"]!.AsObject().ContainsKey("dht"), "withoutNulls: config.json carries no private_tracker_hosts when there are none");
+        }
+        finally { EngineTests.Rm(root); }
+    }
+
+    private static async Task TrackerHostsAsync(Action<bool, string> check)
+    {
+        // ---- the client, against a tiny server
+        using (var server = new EngineModeTests.TestServer())
+        {
+            var dir = EngineTests.Temp();
+            try
+            {
+                var paths = new EnginePaths(dir);
+                var token = paths.GetOrCreateToken();
+                var api = new EngineApiClient(new EngineTests.PlainFactory(), paths);
+                const string body = "{\"hosts\":[{\"host\":\"example.org\",\"torrents\":2,\"trackers\":[\"bt.example.org\"]}],\"private_torrents\":2}";
+                server.Handler = _ => (200, body);
+                var result = await api.GetPrivateTrackerHostsAsync(server.Url, CancellationToken.None);
+                var seen = server.Last("/t2j/trackers/private-hosts");
+                check(result != null && result["private_torrents"]!.GetValue<int>() == 2 && result["hosts"]![0]!["host"]!.GetValue<string>() == "example.org" && result["hosts"]![0]!["trackers"]![0]!.GetValue<string>() == "bt.example.org", "trackers client: the engine's answer is passed on as it is");
+                check(seen.Method == "GET" && seen.Auth == "Bearer " + token, "trackers client: a GET with the token");
+                server.Handler = _ => (404, "");
+                check(await api.GetPrivateTrackerHostsAsync(server.Url, CancellationToken.None) == null, "trackers client: a 404 means 'this engine has no such list' (null)");
+                server.Handler = _ => (500, "{\"error\":\"boom\"}");
+                var failed = "";
+                try { await api.GetPrivateTrackerHostsAsync(server.Url, CancellationToken.None); } catch (EngineApiException ex) { failed = ex.Message; }
+                check(failed.Contains("boom") && failed.Contains("500"), "trackers client: another failure throws with its message");
+            }
+            finally { EngineTests.Rm(dir); }
+        }
+
+        // ---- settings validation and saving (no engine needed)
+        using (var env = new Env())
+        {
+            var c = env.Stack.Controller;
+            EngineSettingsDto Dto() => EngineController.ToDto(env.Cfg.Engine.Normalized());
+            var dto = Dto(); dto.PrivateTrackerHosts = "ok.example, localhost, bad_host.example";
+            var error = EngineController.Validate(dto, false);
+            check(error != null && error.Contains("localhost") && error.Contains("bad_host.example") && !error.Contains("ok.example"), "validate: a bad host is an error that names it (and only the bad ones)");
+            dto.PrivateTrackerHosts = "ok.example, Fine.test";
+            check(EngineController.Validate(dto, false) == null && EngineController.Validate(Dto(), false) == null, "validate: valid hosts and an empty list pass");
+            dto = Dto(); dto.PrivateTrackerHosts = "x.example, localhost";
+            check(await c.SaveSettings(dto, CancellationToken.None) is BadRequestObjectResult && env.Cfg.Engine.PrivateTrackerHosts == "", "saveSettings: a bad host is a 400 and nothing is saved");
+            dto = Dto(); dto.PrivateTrackerHosts = "B.example;a.example  https://c.example:443/x";
+            check(await c.SaveSettings(dto, CancellationToken.None) is OkObjectResult && env.Cfg.Engine.PrivateTrackerHosts == "b.example, a.example, c.example", "saveSettings: the normalised list is saved");
+            var status = (EngineStatusDto)((OkObjectResult)c.GetStatus().Result!).Value!;
+            check(status.Settings.PrivateTrackerHosts == "b.example, a.example, c.example", "status: the settings carry the saved hosts");
+            dto = Dto(); dto.PrivateTrackerHosts = "";
+            check(await c.SaveSettings(dto, CancellationToken.None) is OkObjectResult && env.Cfg.Engine.PrivateTrackerHosts == "", "saveSettings: an empty list clears them");
+
+            // the suggestion with no engine running
+            var notRunning = await c.SuggestPrivateTrackerHosts(CancellationToken.None);
+            check(notRunning is ConflictObjectResult, "suggest: 409 while the engine is not running");
+        }
+
+        // ---- the suggestion through the controller, against the fake engine
+        if (!UnixWithPython)
+        {
+            Console.WriteLine("SKIP tracker suggestion through the controller: needs Linux and python3 (fake engine)");
+            return;
+        }
+
+        using (var env = new Env())
+        {
+            check(await env.StartEngineAsync(), "suggest: the fake engine runs");
+            var trackers = Path.Combine(env.EngineData, "trackers.json");
+            File.WriteAllText(trackers, "{\"hosts\":[{\"host\":\"example.org\",\"torrents\":2,\"trackers\":[\"bt.example.org\"]}],\"private_torrents\":2}");
+            var ok = await env.Stack.Controller.SuggestPrivateTrackerHosts(CancellationToken.None);
+            var json = ok is OkObjectResult o ? System.Text.Json.JsonSerializer.Serialize(o.Value) : "";
+            check(ok is OkObjectResult && json.Contains("example.org") && json.Contains("\"hosts\":[") && json.Contains("\"private_torrents\":2"), "suggest: 200 passes the engine's list through (the engine accepted the token)");
+            File.Delete(trackers);
+            var missing = await env.Stack.Controller.SuggestPrivateTrackerHosts(CancellationToken.None);
+            check(missing is ObjectResult { StatusCode: 501 }, "suggest: 501 when the engine has no such list");
+        }
+    }
 }

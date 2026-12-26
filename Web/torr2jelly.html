@@ -2372,7 +2372,6 @@
         var directCategorySelect = page.querySelector('#directCategorySelect');
         var cats = getCategoriesList();
         var names = cats.map(function (c) { return c.Name; });
-        var firstMovie = cats.find(function (c) { return c.Type === 'movie'; });
 
         function keep(select, allowBlank) {
             if (!select || select.getAttribute('data-user') !== '1') return null;
@@ -2383,7 +2382,8 @@
 
         if (searchCategorySelect) {
             var kept = keep(searchCategorySelect, true);
-            var wantSearch = kept !== null ? kept : (firstMovie ? firstMovie.Name : '');
+            // All categories unless the user picked one: a movie category as the default hid every series release.
+            var wantSearch = kept !== null ? kept : '';
             var searchHtml = optionHtml('', t.allCategories, wantSearch === '');
             cats.forEach(function (c) {
                 searchHtml += optionHtml(c.Name, c.Name + ' (' + categoryTypeLabel(t, c.Type) + ')', c.Name === wantSearch);

@@ -9,10 +9,12 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/anacrolix/torrent/tracker"
 	trHttp "github.com/anacrolix/torrent/tracker/http"
@@ -44,6 +46,8 @@ const (
 	probeStoppedTimeout  = 5 * time.Second
 	probeTotalTimeout    = 90 * time.Second
 	probeParallelHosts   = 4
+	probeErrMax          = 200 // runes of an error text kept
+	probeTokenMin        = 8   // URL parts longer than this are cut out of tracker texts
 	errNotPrivateHost    = "not in private_tracker_hosts"
 )
 
@@ -167,10 +171,14 @@ func (e *Engine) isActive(hash string) bool {
 }
 
 // probeTargets lists the torrent's own trackers in tier order. Those the client would not use are
-// marked: a private torrent's trackers outside private_tracker_hosts (when that is set) are not
-// asked; wss trackers (no WebTorrent here) are left out.
+// marked: a private torrent's trackers outside private_tracker_hosts are not asked; wss trackers
+// (no WebTorrent here) are left out. A private torrent without private_tracker_hosts gets none:
+// with no list there is no telling which trackers the user meant.
 func (e *Engine) probeTargets(rec *store.Record) []probeTarget {
 	allow := e.conf().PrivateTrackerHosts
+	if rec.Private && len(allow) == 0 {
+		return nil
+	}
 	var out []probeTarget
 	for ti, tier := range rec.Trackers {
 		seen := map[string]int{}
@@ -185,7 +193,7 @@ func (e *Engine) probeTargets(rec *store.Record) []probeTarget {
 			host := strings.ToLower(u.Hostname())
 			t := probeTarget{url: tr, host: host, tier: ti, nth: seen[host]}
 			seen[host]++
-			if rec.Private && len(allow) > 0 && !hostInList(tr, allow) {
+			if rec.Private && !hostInList(tr, allow) {
 				t.skip = errNotPrivateHost
 			}
 			out = append(out, t)
@@ -285,7 +293,7 @@ func (e *Engine) probeOne(ctx context.Context, hash string, t probeTarget, req t
 		Slogger:      e.log.With("component", "probe"),
 	})
 	if err != nil {
-		return e.probeDone(hash, t, probeOutcome{err: probeErrText(err), result: "error"})
+		return e.probeDone(hash, t, probeOutcome{err: probeErrText(err, t.url), result: "error"})
 	}
 	defer cl.Close()
 	opt := tracker.AnnounceOpt{UserAgent: e.HTTPUserAgent()}
@@ -296,9 +304,9 @@ func (e *Engine) probeOne(ctx context.Context, hash string, t probeTarget, req t
 	resp, err := cl.Announce(actx, req, opt)
 	cancel()
 	if err != nil {
-		o := probeOutcome{err: probeErrText(err), result: "error"}
+		o := probeOutcome{err: probeErrText(err, t.url), result: "error"}
 		if reason, ok := failureReason(err); ok {
-			o.err, o.result = reason, "failure"
+			o.err, o.result = scrubTracker(reason, t.url), "failure"
 		}
 		return e.probeDone(hash, t, o)
 	}
@@ -310,7 +318,7 @@ func (e *Engine) probeOne(ctx context.Context, hash string, t probeTarget, req t
 		req.Event = tracker.Stopped
 		sctx, cancel := context.WithTimeout(context.Background(), probeStoppedTimeout)
 		if _, err := cl.Announce(sctx, req, opt); err != nil {
-			e.log.Debug("probe: stopped not accepted", "hash", hash, "tracker", trimSecret(t.url), "err", probeErrText(err))
+			e.log.Debug("probe: stopped not accepted", "hash", hash, "tracker", trimSecret(t.url), "err", probeErrText(err, t.url))
 		}
 		cancel()
 	}
@@ -346,7 +354,7 @@ func (e *Engine) waitHost(ctx context.Context, host string) {
 }
 
 // failureReason is the tracker's own refusal: the HTTP "failure reason" or the UDP error message,
-// verbatim.
+// as sent.
 func failureReason(err error) (string, bool) {
 	var ue udp.ErrorResponse
 	if errors.As(err, &ue) {
@@ -364,7 +372,7 @@ func failureReason(err error) (string, bool) {
 }
 
 // probeErrText describes a failed request without the URL (it may carry a passkey).
-func probeErrText(err error) string {
+func probeErrText(err error, trackerURL string) string {
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		err = ue.Err
@@ -378,11 +386,59 @@ func probeErrText(err error) string {
 	case errors.Is(err, netswitch.ErrDown):
 		return "network down"
 	}
-	msg := logging.Redact(err.Error())
-	if len(msg) > 200 {
-		msg = msg[:200] + "…"
+	return scrubTracker(err.Error(), trackerURL)
+}
+
+// scrubTracker makes a text from or about a tracker safe to keep and show: the parts of the
+// tracker's URL longer than probeTokenMin (a passkey in the path or the query, which trackers
+// like to quote back) are cut out, URLs are shortened to their host, and the text is clipped.
+func scrubTracker(text, trackerURL string) string {
+	for _, tok := range urlTokens(trackerURL) {
+		text = strings.ReplaceAll(text, tok, "…")
 	}
-	return msg
+	text = logging.Redact(text)
+	if utf8.RuneCountInString(text) > probeErrMax {
+		text = string([]rune(text)[:probeErrMax]) + "…"
+	}
+	return text
+}
+
+// urlTokens are the path segments, query values, user info and fragment of a URL longer than
+// probeTokenMin, raw and unescaped, longest first.
+func urlTokens(raw string) []string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil
+	}
+	set := map[string]bool{}
+	add := func(s string) {
+		if len(s) > probeTokenMin {
+			set[s] = true
+		}
+		if d, err := url.QueryUnescape(s); err == nil && len(d) > probeTokenMin {
+			set[d] = true
+		}
+	}
+	for _, seg := range strings.Split(u.EscapedPath(), "/") {
+		add(seg)
+	}
+	for _, kv := range strings.Split(u.RawQuery, "&") {
+		_, v, _ := strings.Cut(kv, "=")
+		add(v)
+	}
+	if u.User != nil {
+		add(u.User.Username())
+		if p, ok := u.User.Password(); ok {
+			add(p)
+		}
+	}
+	add(u.EscapedFragment())
+	out := make([]string, 0, len(set))
+	for s := range set {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
+	return out
 }
 
 // mergeProbe builds the new tracker state from the probe, carrying over from the old state of the

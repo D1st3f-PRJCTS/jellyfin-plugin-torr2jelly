@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/anacrolix/torrent/bencode"
 
@@ -32,7 +33,8 @@ type trackerReq struct {
 
 // fakeHTTPTracker answers by path prefix: /ok/ accepts (5 seeders, 3 leechers), /refuse/ gives a
 // failure reason, /http500/ an HTTP error, /flip/ accepts or refuses as flipRefuse says, /block/
-// never answers. hook, when set, runs before the answer.
+// never answers, /echo/ and /echo500/ quote the request back. hook, when set, runs before the
+// answer.
 type fakeHTTPTracker struct {
 	srv        *httptest.Server
 	mu         sync.Mutex
@@ -77,6 +79,13 @@ func newFakeHTTPTracker(t *testing.T) *fakeHTTPTracker {
 			}
 		case strings.HasPrefix(p, "/block/"):
 			<-r.Context().Done()
+		case strings.HasPrefix(p, "/echo/"):
+			// Quotes the request back, passkey and all, at length.
+			b, _ := bencode.Marshal(map[string]any{"failure reason": "Invalid passkey " + tr.q.Get("passkey") +
+				" for http://" + r.Host + r.URL.RequestURI() + " " + strings.Repeat("x", 400)})
+			w.Write(b)
+		case strings.HasPrefix(p, "/echo500/"):
+			http.Error(w, "bad request "+r.URL.RequestURI(), http.StatusInternalServerError)
 		default:
 			http.NotFound(w, r)
 		}
@@ -324,7 +333,7 @@ func TestProbePrivateOnlyAllowedHosts(t *testing.T) {
 		filtered bool
 	}{
 		{"filtered by private_tracker_hosts", []string{"127.0.0.1"}, true},
-		{"no list: no filter", nil, false},
+		{"no list: not probed at all", nil, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, st, _ := probeEngine(t, func(cf *config.Config) { cf.PrivateTrackerHosts = c.allow })
@@ -332,6 +341,15 @@ func TestProbePrivateOnlyAllowedHosts(t *testing.T) {
 			hash := putSynth(t, st, s, [][]string{{ft.url("/ok/announce")}, {ft.localhostURL("/ok/announce")}}, true)
 			before := len(ft.requests("/ok/"))
 			res, err := e.Probe(hash)
+			if !c.filtered {
+				if err != nil || res.Probed || res.Note != ProbeNoTrackers || len(ft.requests("/ok/")) != before {
+					t.Errorf("private torrent without private_tracker_hosts: %+v %v, requests %d", res, err, len(ft.requests("/ok/"))-before)
+				}
+				if r := st.Get(hash); r.ProbedAt != 0 || r.TrackerState != nil {
+					t.Errorf("recorded %+v", r)
+				}
+				return
+			}
 			if err != nil || !res.Probed || len(res.Trackers) != 2 {
 				t.Fatalf("probe %+v %v", res, err)
 			}
@@ -342,12 +360,8 @@ func TestProbePrivateOnlyAllowedHosts(t *testing.T) {
 					toLocalhost++
 				}
 			}
-			if c.filtered {
-				if other.Host != "localhost" || other.OK || other.Error != "not in private_tracker_hosts" || other.Fails != 0 || toLocalhost != 0 {
-					t.Errorf("tracker outside the list %+v, requests to it %d", other, toLocalhost)
-				}
-			} else if !other.OK || toLocalhost == 0 {
-				t.Errorf("without a list every tracker is asked: %+v, requests %d", other, toLocalhost)
+			if other.Host != "localhost" || other.OK || other.Error != "not in private_tracker_hosts" || other.Fails != 0 || toLocalhost != 0 {
+				t.Errorf("tracker outside the list %+v, requests to it %d", other, toLocalhost)
 			}
 			if !res.Trackers[0].OK {
 				t.Errorf("allowed tracker %+v", res.Trackers[0])
@@ -500,6 +514,38 @@ func TestProbeNoStoppedWhenLoadedMeanwhile(t *testing.T) {
 		if ev == "stopped" {
 			t.Error("stopped sent for a torrent the client now holds")
 		}
+	}
+}
+
+// Trackers quote passkeys back in their refusals and error pages: those parts of the URL are cut
+// out, and the text clipped.
+func TestProbeScrubsTrackerTexts(t *testing.T) {
+	ft := newFakeHTTPTracker(t)
+	e, st, logs := probeEngine(t, nil)
+	const pathKey = "0123456789abcdefPATHKEY"
+	hash := putSynth(t, st, mkSynth(t, "Scrub.mkv", 1, 16384, false), [][]string{
+		{ft.url("/echo/announce?passkey=SECRETPASSKEY")},
+		{ft.url("/echo/" + pathKey + "/announce")},
+		{ft.url("/echo500/announce?passkey=SECRETPASSKEY")},
+	}, false)
+	res, err := e.Probe(hash)
+	if err != nil || !res.Probed || len(res.Trackers) != 3 {
+		t.Fatalf("probe %+v %v", res, err)
+	}
+	for i, tr := range res.Trackers {
+		if strings.Contains(tr.Error, "SECRETPASSKEY") || strings.Contains(tr.Error, pathKey) {
+			t.Errorf("tracker %d error keeps the key: %q", i, tr.Error)
+		}
+		if n := utf8.RuneCountInString(tr.Error); n > 201 || tr.Error == "" {
+			t.Errorf("tracker %d error of %d runes: %q", i, n, tr.Error)
+		}
+	}
+	if !strings.HasPrefix(res.Trackers[0].Error, "Invalid passkey ") || res.Trackers[0].Fails != 1 {
+		t.Errorf("refusal %+v", res.Trackers[0])
+	}
+	b, _ := json.Marshal(e.Get(hash))
+	if out := logs.String() + string(b); strings.Contains(out, "SECRETPASSKEY") || strings.Contains(out, pathKey) {
+		t.Error("key in the logs or the status")
 	}
 }
 

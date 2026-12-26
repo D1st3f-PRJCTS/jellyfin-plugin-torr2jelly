@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Jellyfin.Plugin.Torr2Jelly.Configuration;
 
@@ -141,6 +142,13 @@ public class EngineConfiguration
             }
 
             host = host.Trim().TrimEnd('.').ToLowerInvariant();
+
+            // An IPv6 literal without its URL brackets: the engine compares with the URL's host name, which has none.
+            if (host.StartsWith('[') && host.EndsWith(']'))
+            {
+                host = host[1..^1];
+            }
+
             if (IsHostName(host))
             {
                 if (!hosts.Contains(host))
@@ -157,17 +165,42 @@ public class EngineConfiguration
         return hosts;
     }
 
+    private static bool IsDottedQuad(string host)
+    {
+        var parts = host.Split('.');
+        return parts.Length == 4 && parts.All(p => p.Length is > 0 and <= 3 && p.All(char.IsAsciiDigit) && int.Parse(p, System.Globalization.CultureInfo.InvariantCulture) <= 255);
+    }
+
     // An IP address (the engine matches it exactly), or a DNS name with at least two labels: letters, digits and inner
     // hyphens, each label 1-63 characters. A single label is refused: a typo such as a name without its domain would
     // match no tracker and leave private torrents without announces.
     private static bool IsHostName(string host)
     {
-        if (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out _))
+        // IPv6 only with a colon, IPv4 only as four decimal octets: IPAddress.TryParse alone also takes "12345",
+        // "10.1" or "0x7f.1", typos that would match no tracker.
+        if (host.Contains(':'))
+        {
+            return System.Net.IPAddress.TryParse(host, out var v6) && v6.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6;
+        }
+
+        if (IsDottedQuad(host))
         {
             return true;
         }
 
+        if (host.Split('.').All(label => label.Length > 0 && label.All(char.IsAsciiDigit)))
+        {
+            // all-numeric but not a valid dotted quad (e.g. 1.2.3 or 300.1.1.1)
+            return false;
+        }
+
         if (host.Length is 0 or > 253 || !host.Contains('.'))
+        {
+            return false;
+        }
+
+        // No top-level domain is numeric ("0x7f.1" is no name).
+        if (host[(host.LastIndexOf('.') + 1)..].All(char.IsAsciiDigit))
         {
             return false;
         }

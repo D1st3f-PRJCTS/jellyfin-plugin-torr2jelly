@@ -155,7 +155,6 @@ public sealed class UkrUpgradeService
     /// <summary>.torrent files downloaded per run at most: every download is a grab on a private tracker.</summary>
     internal int MaxGrabsPerRun { get; set; } = 10;
 
-    private int _grabsLeft;
     private IReadOnlyList<LibraryEntry> _lastLibrary = Array.Empty<LibraryEntry>();
 
     internal sealed record LibraryEntry(Guid ItemId, bool IsSeries, string Name, string? OriginalTitle, int? Year, string Path, string? Imdb, int? Tmdb, int? Tvdb);
@@ -237,7 +236,7 @@ public sealed class UkrUpgradeService
         try
         {
             var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-            _grabsLeft = Math.Max(0, MaxGrabsPerRun);
+            using var budget = GrabBudget.Begin(MaxGrabsPerRun);
             var torrents = await _torr.ListTorrentsAsync(ct);
             if (torrents == null)
             {
@@ -630,7 +629,12 @@ public sealed class UkrUpgradeService
         }
 
         detail = "перевірено раніше";
-        if (held(known.Hash)) return "already_held";
+        if (held(known.Hash))
+        {
+            _grabs.Refresh(release); // held: its record must not grow old and send it back to the tracker
+            return "already_held";
+        }
+
         if (entry.FailedHashes.Contains(known.Hash, StringComparer.OrdinalIgnoreCase)) return "ukr_not_delivered";
         if (known.RejectionFor(subject) is { } rejection) return rejection;
         if (known.ExternalUkrainianFile != null)
@@ -722,14 +726,13 @@ public sealed class UkrUpgradeService
                 continue;
             }
 
-            if (_grabsLeft <= 0)
+            if (!GrabBudget.TryTake())
             {
                 outcome.Transient = true;
                 outcome.Reason = GrabLimitReason;
                 break;
             }
 
-            _grabsLeft--;
             var (data, metadata) = await FetchAsync(release, recorder, outcome, ct);
             if (metadata == null)
             {
@@ -899,14 +902,13 @@ public sealed class UkrUpgradeService
                 continue;
             }
 
-            if (_grabsLeft <= 0)
+            if (!GrabBudget.TryTake())
             {
                 outcome.Transient = true;
                 outcome.Reason = GrabLimitReason;
                 break;
             }
 
-            _grabsLeft--;
             var (data, metadata) = await FetchAsync(release, recorder, outcome, ct);
             if (metadata == null)
             {

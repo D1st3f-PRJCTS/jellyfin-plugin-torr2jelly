@@ -8,6 +8,19 @@ namespace Jellyfin.Plugin.Torr2Jelly.Search.Models;
 public class TorrentSearchResult
 {
     public string Id { get; set; } = string.Empty;
+
+    /// <summary>
+    /// True when <see cref="Id"/> names nothing a later search would find again: the indexer gave no id of its own and
+    /// one was made up for this answer, or its id is a proxied download link (Prowlarr's <c>/{id}/download</c>,
+    /// Jackett's <c>/dl/</c>), whose encrypted part differs in every answer.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IdIsGenerated { get; set; }
+
+    /// <summary>Whether <paramref name="id"/> is a proxied download link rather than a lasting id.</summary>
+    internal static bool IsProxiedLink(string? id) =>
+        Uri.TryCreate(id, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) &&
+        Search.ProwlarrLinks.IsDownloadPath(uri.AbsolutePath);
     public string Title { get; set; } = string.Empty;
     public long Size { get; set; }
     public string SizeFormatted { get; set; } = string.Empty;

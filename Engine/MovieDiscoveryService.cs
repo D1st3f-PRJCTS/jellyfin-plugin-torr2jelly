@@ -146,7 +146,7 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
                     serverList ??= await torr.ListTorrentsAsync(ct);
                     if ((serverList?.Any(t => TorrentHash.Equal(t.Hash, known.Hash)) ?? false) ||
                         (engine.BuildStrmIndex().TryGetValue(known.Hash, out var used) && used.Any(File.Exists)))
-                    { Reject(result, "torrent_already_present"); recorder.Reject(release, "torrent_already_present"); continue; }
+                    { grabs.Refresh(release); Reject(result, "torrent_already_present"); recorder.Reject(release, "torrent_already_present"); continue; }
                     if (known.RejectionFor(TorrentGrabMemory.SubjectOf(movie.ImdbId, movie.TmdbId)) is { } knownRejection)
                     { Reject(result, knownRejection); recorder.Reject(release, knownRejection, "перевірено раніше"); continue; }
                     if (known.ExternalUkrainianFile != null && profile.RequiresUkrainian)
@@ -155,6 +155,8 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
                     { Reject(result, knownSize.Rejection!); recorder.Reject(release, knownSize.Rejection!, knownSize.Detail); continue; }
                 }
 
+                // A scheduled run downloads a bounded number of .torrent files (a manual add is not bounded).
+                if (!GrabBudget.TryTake()) { result.Reason = "grab_limit"; return Finish(result); }
                 byte[]? bytes;
                 bool fetchFailed;
                 try { (bytes, fetchFailed) = await DownloadMetadataAsync(release.DownloadUrl, ct); }

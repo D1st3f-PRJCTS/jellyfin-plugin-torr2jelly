@@ -9,8 +9,10 @@ namespace Jellyfin.Plugin.Torr2Jelly.Engine;
 /// <summary>
 /// What the automatic picks learnt from the .torrent files they downloaded, so that the same file is not downloaded
 /// again only to be refused again: on a private tracker every download is a grab that counts. A release is
-/// remembered by its link and the size the indexer reported; a tracker that updates a release (one more episode)
-/// changes its size, so the update is downloaded as a new file.
+/// remembered by the indexer's own id for it (Prowlarr's guid: the release page on the tracker) and the size the
+/// indexer reported; a tracker that updates a release (one more episode) changes its size, so the update is
+/// downloaded as a new file. The download link is no key: Prowlarr and Jackett hand out proxied links whose
+/// encrypted part differs in every answer.
 ///
 /// Only facts are kept: the torrent's info-hash, a refusal that does not depend on the settings (another title in
 /// the files, several movies, unsafe files, a wrong hash), a separate Ukrainian audio file, the size of the movie
@@ -83,9 +85,43 @@ public sealed class TorrentGrabMemory
         }
     }
 
-    /// <summary>The key of a release: its link and the size the indexer reported. Null for a release without a link.</summary>
-    public static string? KeyOf(TorrentSearchResult release) =>
-        string.IsNullOrWhiteSpace(release.DownloadUrl) ? null : release.DownloadUrl.Trim() + "|" + release.Size.ToString(CultureInfo.InvariantCulture);
+    /// <summary>
+    /// The key of a release: the indexer and its id for the release (as <c>TorrentSearchService.MergeDistinct</c>
+    /// tells releases apart), with the size the indexer reported. Only when the id was made up for one answer, the
+    /// download link stands in. Null when there is neither.
+    /// </summary>
+    public static string? KeyOf(TorrentSearchResult release)
+    {
+        var size = "|" + release.Size.ToString(CultureInfo.InvariantCulture);
+        if (!string.IsNullOrWhiteSpace(release.Id) && !release.IdIsGenerated)
+        {
+            return "id:" + release.Indexer + "\u001f" + release.Id.Trim() + size;
+        }
+
+        return string.IsNullOrWhiteSpace(release.DownloadUrl) ? null : "url:" + release.DownloadUrl.Trim() + size;
+    }
+
+    /// <summary>
+    /// Marks a remembered release as seen now (its torrent is in TorrServer or the library): a release that is held
+    /// is never downloaded again only because the record grew old.
+    /// </summary>
+    public void Refresh(TorrentSearchResult release)
+    {
+        var key = KeyOf(release);
+        if (key == null)
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            if (Load().TryGetValue(key, out var record))
+            {
+                record.AtUtc = Clock();
+                Save(_records!);
+            }
+        }
+    }
 
     /// <summary>What is known about <paramref name="release"/> from an earlier download (at most <see cref="Lifetime"/> ago).</summary>
     public GrabRecord? Recall(TorrentSearchResult release)
@@ -229,6 +265,55 @@ public sealed class TorrentGrabMemory
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning("The .torrent memory could not be written ({Type})", ex.GetType().Name);
+        }
+    }
+}
+
+/// <summary>
+/// How many .torrent files one run of an automatic pick may still download. A run opens a budget around its work;
+/// the budget flows into everything it awaits (<see cref="AsyncLocal{T}"/>). Outside a budget (a manual add) there is
+/// no limit.
+/// </summary>
+public sealed class GrabBudget : IDisposable
+{
+    private static readonly AsyncLocal<GrabBudget?> CurrentBudget = new();
+    private readonly GrabBudget? _outer;
+    private int _left;
+
+    private GrabBudget(int max, GrabBudget? outer)
+    {
+        _left = Math.Max(0, max);
+        _outer = outer;
+    }
+
+    public static GrabBudget Begin(int max)
+    {
+        var budget = new GrabBudget(max, CurrentBudget.Value);
+        CurrentBudget.Value = budget;
+        return budget;
+    }
+
+    /// <summary>Downloads left in the current budget, or null outside one.</summary>
+    public static int? Left => CurrentBudget.Value?._left;
+
+    /// <summary>Takes one download from the current budget; false when it is spent. Always true outside a budget.</summary>
+    public static bool TryTake()
+    {
+        var budget = CurrentBudget.Value;
+        return budget == null || Interlocked.Decrement(ref budget._left) >= 0 || Restore(budget);
+    }
+
+    private static bool Restore(GrabBudget budget)
+    {
+        Interlocked.Increment(ref budget._left);
+        return false;
+    }
+
+    public void Dispose()
+    {
+        if (ReferenceEquals(CurrentBudget.Value, this))
+        {
+            CurrentBudget.Value = _outer;
         }
     }
 }

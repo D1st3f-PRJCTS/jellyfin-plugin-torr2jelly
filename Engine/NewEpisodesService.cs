@@ -98,6 +98,9 @@ public sealed class NewEpisodesService
 
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
 
+    /// <summary>.torrent files downloaded per run at most: every download is a grab on a private tracker.</summary>
+    internal int MaxGrabsPerRun { get; set; } = 30;
+
     public NewEpisodesService(
         TmdbClient tmdb,
         StrmEngine engine,
@@ -159,6 +162,7 @@ public sealed class NewEpisodesService
     {
         var report = new EpisodesRunReport();
         await _gate.WaitAsync(ct);
+        using var budget = GrabBudget.Begin(MaxGrabsPerRun);
         try
         {
             var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
@@ -533,6 +537,7 @@ public sealed class NewEpisodesService
             {
                 if (Held(known.Hash))
                 {
+                    _grabs!.Refresh(release); // held: its record must not grow old and send it back to the tracker
                     recorder.Reject(release, "already_held");
                     continue;
                 }
@@ -565,6 +570,13 @@ public sealed class NewEpisodesService
                         continue;
                     }
                 }
+            }
+
+            if (!GrabBudget.TryTake())
+            {
+                outcome.Transient = true;
+                outcome.Reason = "вичерпано ліміт завантажень .torrent за прогін; продовжимо наступного разу";
+                break;
             }
 
             byte[]? bytes;

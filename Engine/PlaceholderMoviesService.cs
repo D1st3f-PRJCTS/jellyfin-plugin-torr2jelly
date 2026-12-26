@@ -61,7 +61,7 @@ public sealed class PlaceholderMoviesService
 
     private static readonly HashSet<string> TransientReasons = new(StringComparer.Ordinal)
     {
-        "search_failed", "torrserver_unavailable", "rollback_pending", "recovery_pending", "write_failed", "intake_superseded"
+        "search_failed", "torrserver_unavailable", "rollback_pending", "recovery_pending", "write_failed", "intake_superseded", "grab_limit"
     };
 
     private readonly WatchedStateGuard? _guard;
@@ -80,6 +80,9 @@ public sealed class PlaceholderMoviesService
     internal TimeSpan SearchDelay { get; set; } = TimeSpan.FromSeconds(3);
 
     internal Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
+
+    /// <summary>.torrent files downloaded per run at most: every download is a grab on a private tracker.</summary>
+    internal int MaxGrabsPerRun { get; set; } = 20;
 
     public PlaceholderMoviesService(TmdbClient tmdb, StrmEngine engine, MovieDiscoveryService discovery, IApplicationPaths paths, ILogger<PlaceholderMoviesService> logger, WatchedStateGuard? guard = null, Notifier? notifier = null, UkrUpgradeService? ukr = null)
     {
@@ -113,6 +116,7 @@ public sealed class PlaceholderMoviesService
     {
         var report = new MoviesRunReport();
         await _gate.WaitAsync(ct);
+        using var budget = GrabBudget.Begin(MaxGrabsPerRun);
         try
         {
             var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
@@ -245,6 +249,7 @@ public sealed class PlaceholderMoviesService
         "metadata_unavailable" => "не вдалося завантажити .torrent роздачі",
         "search_failed" => "пошук не вдався, повтор за годину",
         "torrserver_unavailable" => "TorrServer недоступний, повтор за годину",
+        "grab_limit" => "вичерпано ліміт завантажень .torrent за прогін, повтор за годину",
         _ => "роздачу не додано (" + reason + ")"
     };
 

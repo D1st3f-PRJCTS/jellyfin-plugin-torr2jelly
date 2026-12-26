@@ -31,6 +31,68 @@ public static partial class HotfixTests
         await UserApiAsync(check);
         await ResolverAsync(check);
         GuardPersistence(check);
+        await FetchFailedAsync(check);
+    }
+
+    // ---------------------------------------------------------------- 1.2.4.1: a failed .torrent download is not "no metadata"
+
+    private static async Task FetchFailedAsync(Action<bool, string> check)
+    {
+        var torrent = Fixture.Single("Some.Movie.2020.mkv");
+        var cfg = new PluginConfiguration();
+        TorrentLinkResolver Make(ScriptedFactory fac) => new(NullLogger<TorrentLinkResolver>.Instance, fac, () => cfg);
+        async Task<TorrentLinkResolution> Resolve(Func<Uri, HttpResponseMessage> respond)
+            => await Make(new ScriptedFactory { Respond = respond }).ResolveAsync("http://tracker.test/dl/1.torrent");
+
+        check(!(await Resolve(_ => new(HttpStatusCode.OK) { Content = new ByteArrayContent(torrent) })).FetchFailed, "fetch: a .torrent is no failure");
+        check(!(await Resolve(_ => new(HttpStatusCode.OK) { Content = new StringContent("<html>no torrent</html>") })).FetchFailed, "fetch: a 200 without a torrent is no failure (no metadata)");
+        check(!(await Resolve(_ => Redirect("magnet:?xt=urn:btih:" + new string('d', 40)))).FetchFailed, "fetch: a redirect to a magnet is no failure");
+        check((await Resolve(_ => new(HttpStatusCode.NotFound))).FetchFailed, "fetch: a 404 is a failure");
+        check((await Resolve(_ => new(HttpStatusCode.ServiceUnavailable))).FetchFailed, "fetch: a 503 is a failure");
+        check((await Resolve(_ => throw new HttpRequestException("connection refused"))).FetchFailed, "fetch: a network error is a failure");
+        check((await Resolve(_ => Redirect("ftp://elsewhere.test/f"))).FetchFailed, "fetch: a redirect to another scheme is a failure");
+        check((await Resolve(_ => new HttpResponseMessage(HttpStatusCode.Found))).FetchFailed, "fetch: a redirect without Location is a failure");
+        check((await Resolve(u => Redirect("http://tracker.test/next" + u.AbsolutePath.Length))).FetchFailed, "fetch: too many redirects is a failure");
+        var savedTimeout = TorrentLinkResolver.FetchTimeout;
+        TorrentLinkResolver.FetchTimeout = TimeSpan.FromMilliseconds(300);
+        try
+        {
+            check((await Resolve(_ => new(HttpStatusCode.OK) { Content = new StreamContent(new HangingStream()) })).FetchFailed, "fetch: a timeout is a failure");
+        }
+        finally
+        {
+            TorrentLinkResolver.FetchTimeout = savedTimeout;
+        }
+
+        // new episodes: a failed download is retried within the hour, not in six hours
+        using (var f = new SeriesFixture())
+        {
+            await f.Have("A", "Show S02E01-02 of 8 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            f.Offer("B", "Show S02E01-03 of 8 1080p UKR", 2, 1, 3);
+            f.DownloadFails = true;
+            var report = await f.Service.RunAsync(false, null, default);
+            var state = f.Service.Status().Single();
+            check(report.Added == 0 && f.Uploads == 0 && state.NextCheckUtc == f.Now.AddHours(1), "new episodes: a failed .torrent download is retried in an hour");
+            f.DownloadFails = false;
+            f.Now = f.Now.AddHours(1);
+            report = await f.Service.RunAsync(false, null, default);
+            check(report.Added == 1, "new episodes: the retry adds the episode once the download works");
+        }
+
+        // discovery: a failed download is metadata_unavailable (retried), a body without a torrent is not
+        using (var f = new Fixture())
+        {
+            f.DownloadFails = true;
+            var r = await f.Service.AddAsync(603, default);
+            check(r.Status != "stream" && r.Reason == "metadata_unavailable" && f.Uploads == 0, "discovery: a failed .torrent download ends as metadata_unavailable");
+        }
+        using (var f = new Fixture())
+        {
+            f.DownloadNotTorrent = true;
+            var r = await f.Service.AddAsync(603, default);
+            check(r.Status != "stream" && r.Reason != "metadata_unavailable" && f.Uploads == 0, "discovery: a body without a torrent is not a download failure");
+        }
     }
 
     private static string H(int n) => "ab" + n.ToString("x38");

@@ -102,9 +102,12 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
             {
                 ct.ThrowIfCancellationRequested();
                 byte[]? bytes;
-                try { bytes = await DownloadMetadataAsync(release.DownloadUrl, ct); }
+                bool fetchFailed;
+                try { (bytes, fetchFailed) = await DownloadMetadataAsync(release.DownloadUrl, ct); }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception) { metadataFailed = true; Reject(result, "metadata_unavailable"); continue; }
+                // The download failed (not "no torrent in the answer"): the movie is retried as metadata_unavailable.
+                if (fetchFailed) { metadataFailed = true; Reject(result, "metadata_unavailable"); continue; }
                 var metadata = bytes == null ? null : TorrentMetadata.Read(bytes);
                 if (metadata == null) { Reject(result, "metadata_unavailable"); continue; }
                 if (!string.IsNullOrWhiteSpace(release.InfoHash) && !TorrentHash.Equal(metadata.Hash, release.InfoHash))
@@ -253,11 +256,11 @@ public sealed class MovieDiscoveryService(TmdbClient tmdb, ImdbRatings ratings, 
 
     // One download per candidate: the resolver keeps the .torrent file it fetched (a second request would count as a
     // second download on a private tracker).
-    private async Task<byte[]?> DownloadMetadataAsync(string link, CancellationToken ct)
+    private async Task<(byte[]? Bytes, bool Failed)> DownloadMetadataAsync(string link, CancellationToken ct)
     {
-        if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http")) return null;
+        if (!Uri.TryCreate(link, UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http")) return (null, false);
         var resolved = await links.ResolveAsync(link, ct);
-        return resolved.Success ? resolved.TorrentFile : null;
+        return resolved.Success ? (resolved.TorrentFile, resolved.FetchFailed) : (null, false);
     }
 
     private Guid? FindItem(int tmdbId, string? imdbId)

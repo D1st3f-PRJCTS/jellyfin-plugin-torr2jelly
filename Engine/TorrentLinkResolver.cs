@@ -17,6 +17,13 @@ public sealed record TorrentLinkResolution(bool Success, string Link, string? Er
     /// </summary>
     public byte[]? TorrentFile { get; init; }
 
+    /// <summary>
+    /// Downloading the link failed (network error, timeout, an HTTP error status, a redirect that leads nowhere or
+    /// too many redirects): the release may still be fine, so a caller should try again later instead of treating it
+    /// as having no metadata. A 200 whose body is no torrent, or a redirect to a magnet link, is not a failure.
+    /// </summary>
+    public bool FetchFailed { get; init; }
+
     public static TorrentLinkResolution Ok(string link) => new(true, link, null);
 
     public static TorrentLinkResolution Fail(string error) => new(false, string.Empty, error);
@@ -160,13 +167,13 @@ public sealed class TorrentLinkResolver
         var withKey = ProwlarrLinks.RestoreApiKey(normalized, config.ProwlarrUrl, config.ProwlarrApiKey);
         withKey = ProwlarrLinks.RestoreApiKey(withKey, config.TorznabUrl, config.TorznabApiKey);
 
-        var (magnet, file) = await FetchOnceAsync(withKey, cancellationToken);
+        var (magnet, file, failed) = await FetchOnceAsync(withKey, cancellationToken);
         if (magnet != null)
         {
             return TorrentLinkResolution.Ok(magnet);
         }
 
-        return TorrentLinkResolution.Ok(withKey) with { TorrentFile = file };
+        return TorrentLinkResolution.Ok(withKey) with { TorrentFile = file, FetchFailed = failed };
     }
 
     private const int MaxRedirects = 3;
@@ -179,8 +186,9 @@ public sealed class TorrentLinkResolver
 
     // Downloads the link exactly once, following redirects by hand: a 3xx to a magnet link yields the magnet, a 3xx
     // to http(s) is followed (at most MaxRedirects times), a 200 with a valid .torrent body yields the file. Anything
-    // else (an error, a timeout, a body that is no torrent) yields neither and leaves the link to TorrServer.
-    private async Task<(string? Magnet, byte[]? File)> FetchOnceAsync(string url, CancellationToken cancellationToken)
+    // else yields neither and leaves the link to TorrServer; Failed tells an error (network, timeout, HTTP status,
+    // a redirect that leads nowhere) from an answer that simply holds no torrent.
+    private async Task<(string? Magnet, byte[]? File, bool Failed)> FetchOnceAsync(string url, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(FetchTimeout);
@@ -199,7 +207,7 @@ public sealed class TorrentLinkResolver
                     var location = ReadLocation(response);
                     if (location == null)
                     {
-                        return (null, null);
+                        return (null, null, true);
                     }
 
                     if (location.StartsWith("magnet:", StringComparison.OrdinalIgnoreCase))
@@ -207,32 +215,38 @@ public sealed class TorrentLinkResolver
                         if (TryNormalize(location, out var magnet, out var magnetIsHttp, out _) && !magnetIsHttp)
                         {
                             _logger.LogDebug("Link {Url} redirects to a magnet link", ProwlarrLinks.RedactForLog(url));
-                            return (magnet, null);
+                            return (magnet, null, false);
                         }
 
-                        return (null, null);
+                        return (null, null, true);
                     }
 
                     if (!Uri.TryCreate(current, location, out var next) ||
                         (next.Scheme != Uri.UriSchemeHttp && next.Scheme != Uri.UriSchemeHttps))
                     {
-                        return (null, null);
+                        return (null, null, true);
                     }
 
                     current = next;
                     continue;
                 }
 
-                if (status < 200 || status >= 300 || response.Content.Headers.ContentLength > TorrentFile.MaxBytes)
+                if (status < 200 || status >= 300)
                 {
-                    return (null, null);
+                    return (null, null, true);
+                }
+
+                if (response.Content.Headers.ContentLength > TorrentFile.MaxBytes)
+                {
+                    return (null, null, false);
                 }
 
                 var body = await ReadLimitedAsync(response, timeout.Token);
-                return body != null && TorrentFile.TryGetInfoHash(body, out _) ? (null, body) : (null, null);
+                return body != null && TorrentFile.TryGetInfoHash(body, out _) ? (null, body, false) : (null, null, false);
             }
 
-            return (null, null);
+            // More redirects than MaxRedirects.
+            return (null, null, true);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -245,7 +259,7 @@ public sealed class TorrentLinkResolver
                 "Could not download {Url} ({Error}); passing the link to TorrServer as it is",
                 ProwlarrLinks.RedactForLog(url),
                 ex.GetType().Name);
-            return (null, null);
+            return (null, null, true);
         }
     }
 

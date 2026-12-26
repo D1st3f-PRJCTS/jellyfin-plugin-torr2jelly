@@ -525,6 +525,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
     public bool IgnoreUploadCategory, IgnoreSetCategory, FailFinalCategory;
     public bool QueueManualAfterUpload;
     public bool LibraryLookupFails;
+    public bool DownloadFails, DownloadNotTorrent;
     public bool FindReturnsMatrix;
     public BaseItem? LibraryMovie;
     public Task<TorrTorrent?>? SlowManualAdd;
@@ -595,7 +596,12 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
         }
         if (uri.Host == "indexer.test")
         {
-            if (uri.AbsolutePath.StartsWith("/download")) return new(HttpStatusCode.OK) { Content = new ByteArrayContent(_torrent) };
+            if (uri.AbsolutePath.StartsWith("/download"))
+            {
+                if (DownloadFails) return new(HttpStatusCode.ServiceUnavailable);
+                if (DownloadNotTorrent) return new(HttpStatusCode.OK) { Content = new StringContent("<html>not a torrent</html>") };
+                return new(HttpStatusCode.OK) { Content = new ByteArrayContent(_torrent) };
+            }
             lock (Searches) Searches.Add(uri.AbsolutePath + Uri.UnescapeDataString(uri.Query));
             if (SearchFails) return new(HttpStatusCode.ServiceUnavailable);
             return Json(new[] { new { title = "The Matrix 1999 2160p Remux UKR", size = 900000000, seeders = 7, protocol = "torrent", indexer = "Test", infoHash = WrongSearchHash ? new string('b', 40) : Metadata.Hash, downloadUrl = "http://indexer.test/download/fixture", imdbId = MissingIds ? (long?)null : 133093, tmdbId = MissingIds ? (int?)null : 603, indexerFlags = new[] { "freeleech" } } });

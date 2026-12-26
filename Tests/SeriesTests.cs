@@ -360,7 +360,7 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
     public string SeriesDir;
     public List<string> Searches = new();
     public int Uploads, Downloads, TmdbCalls, Gets;
-    public bool ServerHidesFiles, TmdbDown, ServerDown;
+    public bool ServerHidesFiles, TmdbDown, ServerDown, DownloadFails;
 
     // TorrServer: hash -> (title, files)
     public Dictionary<string, (string Title, List<TorrTorrentFile> Files)> Server = new(StringComparer.OrdinalIgnoreCase);
@@ -538,6 +538,7 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
             if (uri.AbsolutePath.StartsWith("/download/"))
             {
                 Downloads++;
+                if (DownloadFails) return new(HttpStatusCode.ServiceUnavailable);
                 return new(HttpStatusCode.OK) { Content = new ByteArrayContent(_torrents[uri.AbsolutePath["/download/".Length..]]) };
             }
 

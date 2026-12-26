@@ -95,6 +95,9 @@ public class EngineStatusDto
 
     public StreamBaseStatus StreamBase { get; set; } = new();
 
+    /// <summary>Something the admin should fix (the embedded mode without playback routing); null when all is well.</summary>
+    public string? Warning { get; set; }
+
     /// <summary>The last (or running) switch between the backends.</summary>
     public EngineModeSwitchStatus ModeSwitch { get; set; } = new();
 }

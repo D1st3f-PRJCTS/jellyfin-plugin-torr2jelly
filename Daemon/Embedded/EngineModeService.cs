@@ -95,6 +95,10 @@ public sealed class EngineModeService : IHostedService, IDisposable
     private static readonly TimeSpan StartupPassDelay = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan FollowUpPassDelay = TimeSpan.FromMinutes(10);
     private const int MissingSampleSize = 20;
+
+    /// <summary>Why the embedded mode needs the playback routing of the plugin.</summary>
+    public const string RoutingRequired =
+        "The embedded engine needs 'Play TorrServer streams through Jellyfin' (Settings, playback): the .strm files then point at 127.0.0.1, which only the Jellyfin server can reach, so clients must play them through the server instead of trying the address themselves.";
     private const int MaxStrmBytes = 64 * 1024;
 
     private readonly ILogger<EngineModeService> _logger;
@@ -460,6 +464,14 @@ public sealed class EngineModeService : IHostedService, IDisposable
         };
 
         var targetApi = to == EngineConfiguration.ModeEmbedded ? EngineApiClient.BaseUrl(engine) : EngineEndpoints.ExternalApiBase(config);
+
+        // The .strm files then name 127.0.0.1, which only the server can reach: clients must not try them directly.
+        if (to == EngineConfiguration.ModeEmbedded && !config.RouteStreamsThroughJellyfin)
+        {
+            report.Blocked = RoutingRequired;
+            return report;
+        }
+
         if (to == EngineConfiguration.ModeEmbedded && !_engine.IsAvailable)
         {
             report.Blocked = "The embedded engine is not running. Turn it on and wait until its status says it runs.";

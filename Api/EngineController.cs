@@ -79,7 +79,10 @@ public class EngineController : ControllerBase
             DataDirectoryEffective = _paths.DataDirectory(engine),
             CacheDirectoryEffective = _paths.CacheDirectory(engine),
             StreamBase = _modes.GetStreamBaseStatus(),
-            ModeSwitch = _modes.GetSwitchStatus()
+            ModeSwitch = _modes.GetSwitchStatus(),
+            Warning = engine.IsEmbedded && Plugin.Instance?.Configuration.RouteStreamsThroughJellyfin == false
+                ? EngineModeService.RoutingRequired
+                : null
         };
     }
 

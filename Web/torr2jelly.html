@@ -361,6 +361,7 @@
                 <span class="fieldDescription" id="t2jeModeText" role="status" aria-live="polite">&nbsp;</span>
             </div>
             <div class="fieldDescription" data-t2je="modeDesc">External TorrServer is the default. The embedded engine runs inside the plugin (no separate TorrServer). Switching rewrites the address in the library's .strm files; nothing is deleted.</div>
+            <div class="fieldDescription t2j-error hidden" id="t2jeWarning" role="alert"></div>
             <div class="t2j-testRow">
                 <button type="button" is="emby-button" class="raised" id="t2jeSwitchBtn"><span id="t2jeSwitchText">Switch</span></button>
                 <span class="fieldDescription" id="t2jeSwitchResult"></span>
@@ -5471,6 +5472,8 @@
         q('t2jeModeText').textContent = embedded ? tr.modeEmbedded : tr.modeExternal;
         q('t2jeModeDot').className = 't2j-dot' + (embedded ? ' is-ok' : '');
         q('t2jeSwitchText').textContent = embedded ? tr.toExternal : tr.toEmbedded;
+        q('t2jeWarning').textContent = st.Warning || '';
+        q('t2jeWarning').classList.toggle('hidden', !st.Warning);
 
         var running = st.State === 'Running' || st.State === 'Degraded';
         var visible = embedded || (st.Settings && st.Settings.Enabled) || st.State !== 'Disabled';

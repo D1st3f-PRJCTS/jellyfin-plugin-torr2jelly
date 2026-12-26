@@ -39,9 +39,102 @@ public static class GoldenLayoutTests
             var diff = f.Diff(before);
             check(diff.Count == 0, "golden: the first sync after the update leaves the real library exactly as it was" + Describe(diff));
 
+            var manifestPath = Path.Combine(f.Root, "data", "torr2jelly", "library-manifest.json");
+            var savedManifest = File.ReadAllBytes(manifestPath);
+            File.SetLastWriteTimeUtc(manifestPath, DateTime.UtcNow.AddHours(-1));
+            var manifestTime = File.GetLastWriteTimeUtc(manifestPath);
             var second = await f.Engine.FullSyncAsync(f.Torrents);
             diff = f.Diff(before);
             check(second.Failed == 0 && diff.Count == 0, "golden: a second sync changes nothing either" + Describe(diff));
+            check(File.GetLastWriteTimeUtc(manifestPath) == manifestTime && File.ReadAllBytes(manifestPath).SequenceEqual(savedManifest),
+                "golden: a sync that changes nothing does not rewrite the manifest");
+
+            // The manifest now records every .strm of the library exactly where it is.
+            var entries = f.Engine.GetManifestEntries();
+            var recorded = entries.Values.SelectMany(e => e.AllFiles()).Select(p => Path.GetRelativePath(f.Media, p)).ToHashSet();
+            var unrecorded = f.HashedStrms.Where(p => !recorded.Contains(p)).ToList();
+            check(File.Exists(manifestPath) && unrecorded.Count == f.DuplicateCopies,
+                $"golden: the manifest records every .strm where it is ({recorded.Count} recorded; unrecorded: {string.Join(", ", unrecorded.Take(3))})");
+            check(entries.Values.Count(e => e.IsSeries) == f.LegacySeries && entries.Values.Count(e => e.IsAlternate) >= f.LegacyAlternates,
+                "golden: every series release and version of alternate-streams.json keeps its kind");
+            check(File.Exists(Path.Combine(f.Root, "data", "torr2jelly", "alternate-streams.json")),
+                "golden: alternate-streams.json is still written for a downgrade");
+
+            // Changing every naming template moves nothing: templates only name what is added from now on.
+            var templates = (f.Config.MovieFolderTemplate, f.Config.MovieFileTemplate, f.Config.ShowFolderTemplate, f.Config.ShowSeasonFolderTemplate, f.Config.ShowEpisodeFileTemplate);
+            f.Config.MovieFolderTemplate = "{Title} [{Year}]";
+            f.Config.MovieFileTemplate = "{Title}.strm";
+            f.Config.ShowFolderTemplate = "{Title}";
+            f.Config.ShowSeasonFolderTemplate = "S{Season:00}";
+            f.Config.ShowEpisodeFileTemplate = "{EpisodeTag} {Title}.strm";
+            var renamed = await f.Engine.FullSyncAsync(f.Torrents);
+            diff = f.Diff(before);
+            check(renamed.Failed == 0 && diff.Count == 0, "golden: new naming templates leave the existing library where it is" + Describe(diff));
+            (f.Config.MovieFolderTemplate, f.Config.MovieFileTemplate, f.Config.ShowFolderTemplate, f.Config.ShowSeasonFolderTemplate, f.Config.ShowEpisodeFileTemplate) = templates;
+
+            // A new stream address rewrites the lines in place; nothing is created, moved or deleted.
+            var oldBase = f.Config.TorrServerStreamUrl!;
+            f.Config.TorrServerStreamUrl = f.Config.ExternalTorrServerUrl = "http://127.0.0.1:8091";
+            await f.Engine.FullSyncAsync(f.Torrents);
+            diff = f.Diff(before);
+            check(diff.Count > 0 && diff.All(d => d.StartsWith("rewritten ", StringComparison.Ordinal)), "golden: a new stream address only rewrites .strm lines in place");
+            var rewritten = await f.Engine.RewriteStreamBaseAsync(new[] { oldBase }, "http://127.0.0.1:8091");
+            check(rewritten > 0 && f.HashedStrms.Concat(f.PlaceholderStrms).All(p => File.ReadAllText(Path.Combine(f.Media, p)).StartsWith("http://127.0.0.1:8091/", StringComparison.Ordinal)),
+                "golden: rewriting the stream base reaches versions, placeholders and orphans too (" + rewritten + " rewritten)");
+            await f.Engine.RewriteStreamBaseAsync(new[] { "http://127.0.0.1:8091" }, oldBase);
+            f.Config.TorrServerStreamUrl = f.Config.ExternalTorrServerUrl = oldBase;
+            await f.Engine.FullSyncAsync(f.Torrents);
+            diff = f.Diff(before);
+            check(diff.Count == 0, "golden: switching the stream address back restores every file byte for byte" + Describe(diff));
+        }
+
+        // A damaged manifest: read from its backup, nothing moves.
+        using (var f = new GoldenFixture(corpusPath))
+        {
+            var before = f.Snapshot();
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var manifestPath = Path.Combine(f.Root, "data", "torr2jelly", "library-manifest.json");
+            var count = f.Engine.GetManifestEntries().Count;
+            File.WriteAllText(manifestPath, "{ \"schema\": 1, \"entries\": { broken");
+            var restarted = f.NewEngine();
+            var report = await restarted.FullSyncAsync(f.Torrents);
+            var diff = f.Diff(before);
+            check(report.Failed == 0 && diff.Count == 0 && restarted.GetManifestEntries().Count == count && Directory.GetFiles(Path.GetDirectoryName(manifestPath)!, "library-manifest.json.corrupt-*").Length == 1,
+                "golden: a damaged manifest is restored from its backup and the library stays where it is" + Describe(diff));
+
+            // Manifest, backup and alternate-streams.json all lost: rebuilt from the files on disk, nothing moves.
+            File.Delete(manifestPath);
+            File.Delete(manifestPath + ".bak");
+            File.Delete(Path.Combine(f.Root, "data", "torr2jelly", "alternate-streams.json"));
+            var rebuilt = f.NewEngine();
+            report = await rebuilt.FullSyncAsync(f.Torrents);
+            diff = f.Diff(before);
+            // What cannot be known any more is which torrents were versions that use only one file of a pack (here the
+            // trilogy that plays only its first film in its folder): the rest of such a pack may be written next to it.
+            // Nothing is ever moved, rewritten or deleted.
+            check(report.Failed == 0 && diff.Count <= 4 && diff.All(d => d.StartsWith("created ", StringComparison.Ordinal)),
+                "golden: with every record lost the library is adopted from disk: nothing is moved, rewritten or deleted" + Describe(diff));
+        }
+
+        // The shows disk is not mounted: nothing is written anywhere, and nothing moves once it is back.
+        using (var f = new GoldenFixture(corpusPath))
+        {
+            var before = f.Snapshot();
+            await f.Engine.FullSyncAsync(f.Torrents);
+            var shows = Path.Combine(f.Media, "shows");
+            var away = Path.Combine(f.Root, "shows-unmounted");
+            Directory.Move(shows, away);
+            var report = await f.Engine.FullSyncAsync(f.Torrents);
+            check(!Directory.Exists(shows) && report.Failed > 0 && f.Diff(before).All(d => d.StartsWith("deleted shows", StringComparison.Ordinal)),
+                "golden: a missing shows folder is not recreated and no show moves elsewhere (" + report.Failed + " torrents waiting)");
+            Directory.CreateDirectory(shows);
+            report = await f.Engine.FullSyncAsync(f.Torrents);
+            check(!Directory.EnumerateFileSystemEntries(shows).Any(), "golden: an empty mount point is not filled with a second copy of the library");
+            Directory.Delete(shows);
+            Directory.Move(away, shows);
+            report = await f.Engine.FullSyncAsync(f.Torrents);
+            var diff = f.Diff(before);
+            check(report.Failed == 0 && diff.Count == 0, "golden: once the disk is back, the library is exactly as it was" + Describe(diff));
         }
     }
 
@@ -73,6 +166,14 @@ public sealed class GoldenFixture : HttpMessageHandler, IHttpClientFactory, IDis
     public readonly List<TorrTorrent> Torrents = new();
     public readonly IApplicationPaths Paths;
     public readonly List<string> Notified = new();
+    public readonly List<string> HashedStrms = new();
+    public readonly List<string> PlaceholderStrms = new();
+    public int DuplicateCopies;
+    public int LegacySeries;
+    public int LegacyAlternates;
+    private readonly ILibraryManager _lib;
+    private readonly ILibraryMonitor _monitor;
+    private readonly TorrServerDaemonManager _daemon;
 
     public HttpClient CreateClient(string name) => new(this, false);
 
@@ -122,14 +223,14 @@ public sealed class GoldenFixture : HttpMessageHandler, IHttpClientFactory, IDis
         Config.TorrServerStreamUrl = streamBase;
 
         var libraryFolders = Config.Categories.Select(c => new MediaBrowser.Model.Entities.VirtualFolderInfo { Name = c.Name, Locations = new[] { c.Folder } }).ToList();
-        var lib = DispatchProxy.Create<ILibraryManager, Proxy>();
+        var lib = _lib = DispatchProxy.Create<ILibraryManager, Proxy>();
         ((Proxy)(object)lib).Handler = (m, _) => m.Name switch
         {
             "GetItemList" => new List<MediaBrowser.Controller.Entities.BaseItem>(),
             "GetVirtualFolders" => libraryFolders,
             _ => null
         };
-        var monitor = DispatchProxy.Create<ILibraryMonitor, Proxy>();
+        var monitor = _monitor = DispatchProxy.Create<ILibraryMonitor, Proxy>();
         ((Proxy)(object)monitor).Handler = (m, a) =>
         {
             if (m.Name.StartsWith("ReportFileSystemChange", StringComparison.Ordinal) && a is { Length: > 0 } && a[0] is string p)
@@ -140,10 +241,11 @@ public sealed class GoldenFixture : HttpMessageHandler, IHttpClientFactory, IDis
             return null;
         };
 
-        var daemon = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, this, Paths);
+        var daemon = _daemon = new TorrServerDaemonManager(NullLogger<TorrServerDaemonManager>.Instance, this, Paths);
 
         // The library as it is on disk: .strm files with the server's exact content (UTF-8 with BOM), the rest as stand-ins.
         var old = DateTime.UtcNow.AddDays(-3);
+        var pairs = new HashSet<(string, int)>();
         foreach (var entry in corpus.GetProperty("layout").EnumerateArray())
         {
             var path = Path.Combine(Media, entry.GetProperty("p").GetString()!);
@@ -152,10 +254,16 @@ public sealed class GoldenFixture : HttpMessageHandler, IHttpClientFactory, IDis
             if (entry.TryGetProperty("h", out var h))
             {
                 content = $"{streamBase}/stream?link={h.GetString()}&index={entry.GetProperty("i").GetInt32()}&play\n";
+                HashedStrms.Add(entry.GetProperty("p").GetString()!);
+                if (!pairs.Add((h.GetString()!, entry.GetProperty("i").GetInt32())))
+                {
+                    DuplicateCopies++;
+                }
             }
             else if (entry.TryGetProperty("ph", out var ph))
             {
                 content = $"{streamBase}/t2j-placeholder?{ph.GetString()}\n";
+                PlaceholderStrms.Add(entry.GetProperty("p").GetString()!);
             }
             else
             {
@@ -171,6 +279,7 @@ public sealed class GoldenFixture : HttpMessageHandler, IHttpClientFactory, IDis
         foreach (var alt in corpus.GetProperty("alternateStreams").EnumerateObject())
         {
             var strm = alt.Value.GetProperty("strmPath").GetString();
+            if (alt.Value.GetProperty("kind").GetString() == "series") LegacySeries++; else LegacyAlternates++;
             legacy[alt.Name] = new
             {
                 targetDir = Path.Combine(Media, alt.Value.GetProperty("targetDir").GetString()!),
@@ -202,6 +311,9 @@ public sealed class GoldenFixture : HttpMessageHandler, IHttpClientFactory, IDis
 
         Engine = new StrmEngine(NullLogger<StrmEngine>.Instance, lib, monitor, Paths, daemon, this);
     }
+
+    /// <summary>A second engine on the same folders: what a restart of Jellyfin sees.</summary>
+    public StrmEngine NewEngine() => new(NullLogger<StrmEngine>.Instance, _lib, _monitor, Paths, _daemon, this);
 
     /// <summary>Every file below the media root: relative path → SHA-256 of its bytes.</summary>
     public Dictionary<string, string> Snapshot()

@@ -22,6 +22,8 @@ public static partial class Phase3Tests
         await BudgetTests(check);
         await ResetTests(check);
         await FetchFailureTests(check);
+        await KeyAndMergeTests(check);
+        await FirstRunTests(check);
     }
 
 
@@ -186,10 +188,19 @@ public static partial class Phase3Tests
             check(memory.Recall(release) == null && memory.Recall(new TorrentSearchResult { Size = 1 }) == null, "refresh: a release that is not remembered is ignored");
             memory.Refresh(new TorrentSearchResult { Size = 1 });
             memory.Remember(release, meta, null, 5);
+            var file = Path.Combine(f.AppPaths.DataPath, "torr2jelly-grabs.json");
+            var written = File.ReadAllText(file);
             now = t0.AddDays(29);
             memory.Refresh(release);
+            check(File.ReadAllText(file) == written, "refresh: Refresh alone does not write the file");
+            memory.Flush();
+            var flushed = File.ReadAllText(file);
+            check(flushed != written, "refresh: Flush writes the refreshed time");
+            var stamp = File.GetLastWriteTimeUtc(file);
+            memory.Flush();
+            check(File.ReadAllText(file) == flushed && File.GetLastWriteTimeUtc(file) == stamp, "refresh: a second Flush with nothing new writes nothing");
             now = t0.AddDays(31);
-            check(memory.Recall(release) != null && Memory(f, () => now).Recall(release) != null, "refresh: a record refreshed at 29 days lives past 30 days, in this instance and in a new one read from disk");
+            check(memory.Recall(release) != null && Memory(f, () => now).Recall(release) != null, "refresh: a record refreshed at 29 days lives past 30 days, in this instance and, once flushed, in a new one read from disk");
             now = t0.AddDays(60);
             check(memory.Recall(release) == null, "refresh: and ages again from the refresh");
         }
@@ -215,6 +226,7 @@ public static partial class Phase3Tests
             set1(t0.AddDays(29));
             await svc1.RunAsync(true, null, default);
             check(f1.Downloads == 1 && svc1.Status().Single().Candidates.Single().Rejection == "already_held", "refresh/episodes: at 29 days it is already_held from memory");
+            check(Memory(f1, () => t0.AddDays(31)).Recall(new TorrentSearchResult { Id = "x", IdIsGenerated = true, Indexer = "Test", Title = Claims, Size = 1000 }) != null, "refresh/episodes: the run flushed the refresh: a new instance reading the disk at 31 days still knows the release");
             f1.Server.Remove(hash1);
             set1(t0.AddDays(31));
             await svc1.RunAsync(true, null, default);
@@ -250,6 +262,7 @@ public static partial class Phase3Tests
             uset1(t0.AddDays(29));
             await usvc1.RunAsync(true, default);
             check(u1.Downloads == 1 && usvc1.Status().Single().Candidates.Single().Rejection == "already_held", "refresh/upgrade: held, from memory, no download");
+            check(Memory(u1, () => t0.AddDays(31)).Recall(new TorrentSearchResult { Id = "x", IdIsGenerated = true, Indexer = "Test", Title = "Show S02E01-02 1080p UKR", Size = 1000 }) != null, "refresh/upgrade: the run flushed the refresh to the disk");
             u1.Server.Remove(uhash1);
             uset1(t0.AddDays(31));
             await usvc1.RunAsync(true, default);
@@ -278,6 +291,7 @@ public static partial class Phase3Tests
                 f.Present = true;
                 var result = await f.NewService(grabs: grabs).AddAsync(603, default);
                 check(f.Downloads == 0 && result.Rejections.Contains("torrent_already_present"), "refresh/movie: a remembered hash that TorrServer holds is torrent_already_present");
+                check(new TorrentGrabMemory(f.Paths, NullLogger<TorrentGrabMemory>.Instance) { Clock = () => t0.AddDays(31) }.Recall(release) != null, "refresh/movie: the add flushed the refresh to the disk");
             }
 
             now = t0.AddDays(31);
@@ -533,6 +547,72 @@ public static partial class Phase3Tests
             f.Now = f.Now.AddHours(1);
             await svc.RunAsync(true, null, default);
             check(svc.Status().Single().State == "added", "fetch/episodes: the next run adds it");
+        }
+    }
+
+    // ---------------------------------------------------------------- what the memory file holds; copies of a release
+    private static async Task KeyAndMergeTests(Action<bool, string> check)
+    {
+        using (var f = new SeriesFixture())
+        {
+            var memory = Memory(f);
+            var guid = "https://tracker.test/details.php?id=7&passkey=SECRETPASS";
+            var release = new TorrentSearchResult { Id = guid, Indexer = "Idx", Title = "Film 2020", Size = 777, DownloadUrl = "http://indexer.test/download/x?link=a" };
+            memory.Remember(release, TorrentMetadata.Read(Fixture.Variant())!, "ambiguous_files");
+            var text = File.ReadAllText(Path.Combine(f.AppPaths.DataPath, "torr2jelly-grabs.json"));
+            check(text.Length > 0 && !text.Contains("SECRETPASS") && !text.Contains("tracker.test") && !text.Contains("Idx") && !text.Contains("Film 2020"), "memory file: neither the guid, its passkey nor the host/indexer/name are in the file");
+            check(Memory(f).Recall(new TorrentSearchResult { Id = guid, Indexer = "Idx", Size = 777 })?.Rejection == "ambiguous_files" && Memory(f).Recall(new TorrentSearchResult { Id = guid, Indexer = "Idx", Size = 778 }) == null, "memory file: Recall by the same guid and size works from the disk; another size does not");
+        }
+
+        // MergeDistinct
+        TorrentSearchResult R(string id, string link, string title = "Film 2020 1080p", long size = 1000, string indexer = "Idx", bool generated = true, string hash = "")
+            => new() { Id = id, DownloadUrl = link, Title = title, Size = size, Indexer = indexer, IdIsGenerated = generated, InfoHash = hash };
+        int Merged(params TorrentSearchResult[] rs) => TorrentSearchService.MergeDistinct(rs).Count;
+        check(Merged(R("a", "http://i/d?link=1"), R("b", "http://i/d?link=2")) == 1, "merge: copies with a made-up id, other ids and links, the same indexer, name and size are one");
+        check(Merged(R("a", "http://i/d?link=1"), R("b", "http://i/d?link=2", title: "Film 2020 720p")) == 2, "merge: another name is another release");
+        check(Merged(R("a", "http://i/d?link=1"), R("b", "http://i/d?link=2", size: 1001)) == 2, "merge: another size is another release");
+        check(Merged(R("a", "http://i/d?link=1"), R("b", "http://i/d?link=2", indexer: "Other")) == 2, "merge: another indexer is another release");
+        check(Merged(R("a", "http://i/d?link=1"), R("b", "http://i/d?link=2"), R("c", "http://i/d?link=3")) == 1, "merge: three copies are one");
+        check(Merged(R("guid-1", "http://i/d?link=1", generated: false), R("guid-1", "http://i/d?link=2", generated: false)) == 1, "merge: copies with a stable id and other links are merged by the id");
+        check(Merged(R("guid-1", "http://i/d?link=1", generated: false), R("guid-2", "http://i/d?link=2", generated: false)) == 2, "merge: two stable ids are two releases, even with the same name");
+        check(Merged(R("a", "http://i/d?link=1", title: "X1"), R("b", "http://i/d?link=1", title: "X2")) == 1, "merge: the same link is one release as before");
+        check(Merged(R("a", "http://i/d?link=1", title: "X1", hash: Hex('a')), R("b", "http://i/d?link=2", title: "X2", hash: Hex('a'))) == 1, "merge: the same info-hash is one release as before");
+        check(Merged(R("a", "", title: "", generated: true), R("b", "", title: "", generated: true)) == 2, "merge: nothing to tell them apart: two (no name, no key)");
+    }
+
+    // ---------------------------------------------------------------- the reviewer's scenario: no guid, no hash, a changing link
+    private static async Task FirstRunTests(Action<bool, string> check)
+    {
+        using (var f = new SeriesFixture { UnstableLinks = true, LinksHaveGuid = false })
+        {
+            await f.Have("A", "Show S02E01-02 1080p", 2, 1, 2);
+            var svc = f.NewUpgrade(grabs: Memory(f));
+            svc.ListLibrary = () => new[] { SeriesEntry(f.SeriesDir) };
+            svc.NoteAddedWithoutUkrainian(StrmPaths(f), "Show S02E01-02 1080p");
+            f.Offer("N", "Show S02E01-02 1080p UKR", 2, 5, 6, withHash: false); // a partial pack of the season: none of the wanted episodes
+            await svc.RunAsync(true, default);
+            check(f.Downloads == 1 && svc.Status().Single().Candidates.Single().Rejection == "no_wanted_episodes", "first run/upgrade: copies from the several queries of one run are one candidate: one download");
+            await svc.RunAsync(true, default);
+            check(f.Downloads == 1, "first run/upgrade: and the next run downloads nothing");
+        }
+
+        using (var f = new SeriesFixture { UnstableLinks = true, LinksHaveGuid = false })
+        {
+            var svc = f.NewService(grabs: Memory(f));
+            await f.Have("A", "Show S02E01-02 1080p UKR", 2, 1, 2);
+            f.Air(2, 3);
+            f.Offer("B", "Show S02E01-03 720p UKR", 2, 1, 2, withHash: false);
+            await svc.RunAsync(true, null, default);
+            check(f.Downloads == 1 && svc.Status().Single().Candidates.Single().Rejection == "no_wanted_episodes", "first run/episodes: one download in the first run");
+        }
+
+        // a manual add: the copies of one search are one candidate
+        using (var f = new Fixture { UnstableLink = true, NoSearchHash = true })
+        {
+            var svc = f.NewService(grabs: new TorrentGrabMemory(f.Paths, NullLogger<TorrentGrabMemory>.Instance));
+            f.UseTorrent(MultiFile("Pack", ("The.Matrix.1999.mkv", 900000000), ("The.Matrix.1999.Extended.mkv", 900000000)));
+            await svc.AddAsync(603, default);
+            check(f.Downloads == 1, "first run/movie: one download for the first add");
         }
     }
 }

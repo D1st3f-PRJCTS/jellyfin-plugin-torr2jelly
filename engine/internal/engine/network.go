@@ -334,7 +334,7 @@ func (e *Engine) clientTrackers(rec *store.Record, haveInfo, resolve bool) (trs 
 	private := rec != nil && rec.Private
 	trs, missing := e.pickTrackers(rec, haveInfo, private)
 	if resolve && len(missing) > 0 {
-		e.resolveNames(missing)
+		e.resolveNames(context.Background(), missing)
 		trs, missing = e.pickTrackers(rec, haveInfo, private)
 	}
 	return trs, len(missing)
@@ -468,8 +468,9 @@ func (e *Engine) cachedUDP(tr string) (string, bool) {
 }
 
 // resolveNames looks up the host names of the tracker URLs on the current network, in parallel,
-// into the cache. Failures are not cached (they are retried later).
-func (e *Engine) resolveNames(urls []string) {
+// into the cache, each for at most 10 s and no longer than ctx. Failures are not cached (they are
+// retried later).
+func (e *Engine) resolveNames(ctx context.Context, urls []string) {
 	epoch := e.netEpoch.Load()
 	hosts := map[string]string{}
 	for _, tr := range urls {
@@ -482,7 +483,7 @@ func (e *Engine) resolveNames(urls []string) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			addrs, err := e.socks.LookupHost(ctx, host)
 			if err != nil {
@@ -534,7 +535,7 @@ func (e *Engine) retrack(a *Active) {
 		}
 		haveInfo, private := infoState(a.t, rec)
 		if _, missing := e.pickTrackers(rec, haveInfo, private); len(missing) > 0 {
-			e.resolveNames(missing)
+			e.resolveNames(context.Background(), missing)
 		}
 		if a.gen.Load() != gen {
 			continue

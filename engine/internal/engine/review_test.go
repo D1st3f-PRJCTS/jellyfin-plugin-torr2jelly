@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha1"
 	"io"
@@ -571,7 +572,7 @@ func TestDNSCacheResetByNetworkMove(t *testing.T) {
 	if _, ok := e.cachedUDP(tr); ok {
 		t.Fatal("cached before any lookup")
 	}
-	e.resolveNames([]string{tr})
+	e.resolveNames(context.Background(), []string{tr})
 	if got, ok := e.cachedUDP(tr); !ok || got != "udp://127.0.0.1:6969/announce" {
 		t.Fatalf("after the lookup: %q %v", got, ok)
 	}
@@ -591,7 +592,7 @@ func TestDNSCacheResetByNetworkMove(t *testing.T) {
 	if _, ok := e.cachedUDP(tr); ok {
 		t.Error("cache came back with the old network")
 	}
-	e.resolveNames([]string{tr})
+	e.resolveNames(context.Background(), []string{tr})
 	if got, ok := e.cachedUDP(tr); !ok || got != "udp://127.0.0.1:6969/announce" {
 		t.Errorf("after the second lookup: %q %v", got, ok)
 	}

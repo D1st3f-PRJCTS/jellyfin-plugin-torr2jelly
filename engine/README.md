@@ -116,6 +116,7 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
 - **Стрім:** `T2J_LINGER`, `T2J_LINGER_MAX`, `T2J_READAHEAD`, `T2J_PROTECT_EDGES`, `T2J_METADATA_TIMEOUT`, `T2J_STALL_THRESHOLD`.
 - **Ідентичність:** `T2J_PEER_ID_PREFIX`, `T2J_USER_AGENT`, `T2J_CLIENT_VERSION`.
 - **Приватні трекери, сідування, стріми:** `T2J_PRIVATE_TRACKER_HOSTS` (через кому), `T2J_SEED_ENABLED`, `T2J_SEED_MAX_INCOMPLETE`, `T2J_MAX_STREAMS`.
+- **Probe трекерів:** `T2J_PROBE_MIN_INTERVAL` (`10m`, на торент).
 - **Токен:** `T2J_API_TOKEN_FILE`.
 - **Інше:** `T2J_ECHO_VERSION`, `T2J_FFPROBE`, `T2J_LOG_LEVEL`, `T2J_LOG_FORMAT`, `T2J_DEBUG`.
 
@@ -130,8 +131,10 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
   - `add` — magnet, хеш або http(s)-посилання на .torrent;
   - `set` — порожній title стає ім'ям торента; poster і category замінюються навіть порожніми; data — лише непорожня;
   - `rem` — з клієнта (stopped), бази й кешу;
-  - `drop`, `wipe`.
+  - `drop`, `wipe`;
+  - `probe` (не з TorrServer, див. нижче).
   - Відповіді мають ключі й omitempty TorrServer `state.TorrentStatus`; `stat` 0–5 з тими самими рядками.
+    Єдине додаткове поле — `trackers` (останній probe), відсутнє, доки торент не перевіряли.
 - `POST /torrent/upload` — multipart, будь-яке поле файлу, плюс `save`, `title`, `category`, `poster`, `data`. Присутнє `save` з будь-яким значенням означає «зберегти», як у TorrServer. Один файл — об'єкт, кілька — масив.
 - `GET|HEAD /stream?link=…&index=…&play` (і `/stream/<ім'я>?…`, `/play/<hash>/<id>`):
   - Range/206, HEAD, ETag, Last-Modified, Content-Type медіа;
@@ -147,6 +150,31 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
   - `UploadRateLimit` / `DownloadRateLimit` (КіБ/с) → ліміти, якщо не задано явно;
   - `ConnectionsLimit` → з'єднань на торент;
   - решта зберігається й повертається як є.
+- `POST /torrents` `{"action":"probe","hash":"…"}` — разовий анонс збереженого торента його власним
+  трекерам: чи вони ще його знають. На кожен трекер `started`, далі `stopped` — завжди, крім явної
+  відмови трекера (і після тайм-ауту чи мережевої помилки: трекер міг узяти `started`), з одним
+  повтором. `uploaded=0`, `downloaded=0`, `left` чесний (розмір мінус те, що в кеші). Ідентичність
+  та сама, що в клієнта (peer id, key, User-Agent, порт), мережа та сама (у режимі тунелю — тунель).
+  Якщо тим часом торент підхопив клієнт (почався стрім), `stopped` більше не шлеться, а наприкінці,
+  через 2 с після останнього запиту, клієнт анонсує ще раз — останнє слово за ним.
+  - Відповідь: `{"hash","probed","trackers","retry_after","note"}`. `probed:false` і `note`:
+    `active` (торент у клієнті, його анонси свої), `too soon` (не частіше ніж раз на
+    `T2J_PROBE_MIN_INTERVAL`, 10 хв; `retry_after` — секунди), `no info` (магнет без info),
+    `no trackers` (немає трекерів, які можна питати: лише wss, або приватний торент без
+    `private_tracker_hosts`), `network down` (тунель лежить: нічого не записується).
+  - Один probe за раз: поки триває інший — 429 `probe busy` з `Retry-After: 10`, без очікування.
+  - `trackers: [{host, tier, ok, error, at, fails, seeders, leechers, lastOk}]`, `at`/`lastOk` —
+    unix-секунди. `error` — failure reason трекера (HTTP) або його повідомлення (UDP), інакше
+    короткий опис; з тексту вирізаються частини URL трекера, довші за 8 символів (passkey у шляху
+    чи query), URL скорочуються до хоста, довжина — до 200 символів. `fails` — невдалих probe
+    поспіль; `seeders`/`leechers` — з останньої вдалої відповіді (`lastOk`). Трекер, якого не
+    встигли спитати за загальні 90 с (або обірваний ними), не вважається невдалим: його запис
+    лишається як був. Стан зберігається в базі.
+  - Приватний торент питає лише трекери з `private_tracker_hosts`; решта отримують
+    `error: "not in private_tracker_hosts"`. Без списку приватний торент не перевіряється зовсім.
+    wss пропускаються. Запити до одного хоста щонайменше за 2 с. Режиму scrape немає (`"mode"`
+    лише `announce`).
+  - Невідомий хеш — 404. Вимагає токена, як add/set.
 - `GET /ffp/status`, `GET /ffp/<hash>/<id>` — ffprobe, якщо бінарник є (`T2J_FFPROBE` або в PATH).
 - `GET /metrics` — Prometheus.
 
@@ -176,7 +204,7 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
 З `--api-token-file` мутуючі виклики вимагають `Authorization: Bearer <token>` або Basic із
 токеном як паролем (логін будь-який):
 
-- `/torrents` add/set/rem/drop/wipe;
+- `/torrents` add/set/rem/drop/wipe/probe;
 - `/torrent/upload`;
 - `/settings` set/def;
 - `/stream` з magnet, http-посиланням або `&save`;
@@ -223,6 +251,7 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
   - `peers_connected`, `seeders_connected`, `peers_known`;
   - `download_speed_bytes`, `upload_speed_bytes`, `downloaded_bytes_total`, `uploaded_bytes_total`, `piece_hash_failures_total`.
 - **Мережа й налаштування:** `peer_port`, `peer_port_changes_total{result}`, `upload_limit_bytes`, `torrent_loads_total{reason}`, `torrent_unloads_total{reason}`, `settings_sets_total`.
+- **Трекери:** `tracker_probes_total{host,result=ok|failure|error}` — probe: прийнято / трекер відмовив / не відповів.
 
 У логах (JSON, slog):
 
@@ -233,7 +262,8 @@ t2j-stream import-torrserver --data-dir DIR --db FILE  # копія config.db To
 - `cache: eviction`;
 - `peer port changed`;
 - `settings applied` / `config patched`;
-- `tunnel up` / `reconnected`.
+- `tunnel up` / `reconnected`;
+- `tracker probe` на кожен трекер: hash, трекер (лише хост), результат, сідери/лічери, помилка.
 
 ## Тіньовий запуск поруч із TorrServer
 

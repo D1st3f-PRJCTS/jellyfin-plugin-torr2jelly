@@ -71,4 +71,20 @@ type TorrentStatus struct {
 	DurationSeconds     float64    `json:"duration_seconds,omitempty"`
 	BitRate             string     `json:"bit_rate,omitempty"`
 	FileStats           []FileStat `json:"file_stats,omitempty"`
+	// Not in TorrServer: the last tracker probe of the torrent, absent until it is probed.
+	Trackers []TrackerStatus `json:"trackers,omitempty"`
+}
+
+// TrackerStatus is what one tracker answered to the last probe. At and LastOK are unix seconds;
+// Seeders and Leechers come from the last OK answer (LastOK, 0 when there was none).
+type TrackerStatus struct {
+	Host     string `json:"host"`
+	Tier     int    `json:"tier"`
+	OK       bool   `json:"ok"`
+	Error    string `json:"error,omitempty"`
+	At       int64  `json:"at"`
+	Fails    int    `json:"fails"`
+	Seeders  int    `json:"seeders"`
+	Leechers int    `json:"leechers"`
+	LastOK   int64  `json:"lastOk,omitempty"`
 }

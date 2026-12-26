@@ -157,9 +157,16 @@ public class EngineConfiguration
         return hosts;
     }
 
-    // A DNS name with at least two labels: letters, digits and inner hyphens, each label 1-63 characters.
+    // An IP address (the engine matches it exactly), or a DNS name with at least two labels: letters, digits and inner
+    // hyphens, each label 1-63 characters. A single label is refused: a typo such as a name without its domain would
+    // match no tracker and leave private torrents without announces.
     private static bool IsHostName(string host)
     {
+        if (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out _))
+        {
+            return true;
+        }
+
         if (host.Length is 0 or > 253 || !host.Contains('.'))
         {
             return false;

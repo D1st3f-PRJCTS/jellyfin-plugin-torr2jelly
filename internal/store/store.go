@@ -120,7 +120,8 @@ func (s *Store) List() []Record {
 	return out
 }
 
-// Put writes the record. infoBytes is written too when not nil.
+// Put writes the record. infoBytes is written too when not nil. Writes are serialised with the
+// in-memory copy, so the database never ends up older than the map.
 func (s *Store) Put(r *Record, infoBytes []byte) error {
 	if r.Hash == "" {
 		return errors.New("record without hash")
@@ -132,6 +133,8 @@ func (s *Store) Put(r *Record, infoBytes []byte) error {
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	err = s.db.Update(func(tx *bolt.Tx) error {
 		if infoBytes != nil {
 			if err := tx.Bucket(bucketInfo).Put([]byte(r.Hash), infoBytes); err != nil {
@@ -144,32 +147,32 @@ func (s *Store) Put(r *Record, infoBytes []byte) error {
 		return err
 	}
 	c := *r
-	s.mu.Lock()
 	s.m[r.Hash] = &c
-	s.mu.Unlock()
 	return nil
 }
 
-// Update changes a stored record in place under the store lock. It is a no-op returning false when
-// the record does not exist.
+// Update changes a stored record: read, change and write happen under one lock and one
+// transaction. It is a no-op returning false when the record does not exist.
 func (s *Store) Update(hash string, f func(r *Record)) (bool, error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	r := s.m[hash]
 	if r == nil {
-		s.mu.Unlock()
 		return false, nil
 	}
 	c := *r
 	f(&c)
-	s.m[hash] = &c
-	s.mu.Unlock()
 	buf, err := json.Marshal(&c)
 	if err != nil {
 		return true, err
 	}
-	return true, s.db.Update(func(tx *bolt.Tx) error {
+	if err := s.db.Update(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketTorrents).Put([]byte(hash), buf)
-	})
+	}); err != nil {
+		return true, err
+	}
+	s.m[hash] = &c
+	return true, nil
 }
 
 func (s *Store) InfoBytes(hash string) []byte {
@@ -185,14 +188,30 @@ func (s *Store) InfoBytes(hash string) []byte {
 
 func (s *Store) Delete(hash string) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	delete(s.m, hash)
-	s.mu.Unlock()
 	return s.db.Update(func(tx *bolt.Tx) error {
 		if err := tx.Bucket(bucketInfo).Delete([]byte(hash)); err != nil {
 			return err
 		}
 		return tx.Bucket(bucketTorrents).Delete([]byte(hash))
 	})
+}
+
+// Meta reads a value of the meta bucket (one-time migrations and the like).
+func (s *Store) Meta(key string) []byte {
+	var out []byte
+	_ = s.db.View(func(tx *bolt.Tx) error {
+		if v := tx.Bucket(bucketMeta).Get([]byte(key)); v != nil {
+			out = append([]byte(nil), v...)
+		}
+		return nil
+	})
+	return out
+}
+
+func (s *Store) PutMeta(key string, v []byte) error {
+	return s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(bucketMeta).Put([]byte(key), v) })
 }
 
 // Settings returns the stored settings JSON, or nil.

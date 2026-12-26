@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/main/logo.png",
     "versions": [
       {
+        "version": "1.10.0.0",
+        "changelog": "Abandoned releases are found and replaced automatically. The plugin remembers which tracker page each torrent came from and checks every few hours whether the page got a new torrent, whether the release disappeared, and (built-in engine) what the tracker answers for it (not registered, frozen). A replacement of the same or better quality takes the old one's place, the watched state stays; a worse one is added as another version. Nothing is removed before the replacement is written, nothing that is playing is touched, searches and downloads are limited. A tracker outage is not taken for removed releases.",
+        "targetAbi": "10.9.0.0",
+        "sourceUrl": "https://github.com/D1st3f-PRJCTS/jellyfin-plugin-torr2jelly/releases/download/v1.10.0.0/Torr2Jelly_1.10.0.0.zip",
+        "checksum": "0aa33f3a8e150c76306e2bea451947b0",
+        "timestamp": "2026-12-26T13:37:09Z"
+      },
+      {
         "version": "1.9.0.0",
         "changelog": "Admin page reworked: five tabs (Overview, Add, Library, Requests, Settings), settings in collapsible groups, streaming as one choice — Built-in (recommended) or External TorrServer — with an explicit switch that says what changes. Moving the list from TorrServer is one action; TorrServer's cache is not moved, the engine downloads again what is watched. Download and upload speeds on the overview. Existing External setups stay as they are.",
         "targetAbi": "10.9.0.0",

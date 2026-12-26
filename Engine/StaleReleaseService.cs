@@ -954,7 +954,10 @@ public sealed class StaleReleaseService
     {
         None,
         Replaced,
-        VersionAdded
+        VersionAdded,
+
+        /// <summary>The page's "new" torrent was the torrent itself (its listing only changed size): not stale after all.</summary>
+        NotStale
     }
 
     private sealed class Outcome
@@ -964,6 +967,9 @@ public sealed class StaleReleaseService
 
         /// <summary>No other candidate is tried: the refusal was about the old placement, not about the release.</summary>
         public bool Stop { get; set; }
+
+        /// <summary>The release's own page turned out to list the stale torrent itself (see <see cref="OutcomeKind.NotStale"/>).</summary>
+        public bool SameTorrentSeen { get; set; }
 
         public string? Reason { get; set; }
         public TorrentSearchResult? Picked { get; set; }
@@ -1084,6 +1090,24 @@ public sealed class StaleReleaseService
             var done = target.IsSeries
                 ? await TrySeriesAsync(target, targets, candidate, held, outcome, ct)
                 : await TryMovieAsync(target, candidate, held, config, outcome, ct);
+            if (outcome.SameTorrentSeen && outcome.Kind == OutcomeKind.None)
+            {
+                // The page was never re-uploaded: its re-upload signal goes. Still stale on other signals (the tracker
+                // dropped it), the other candidates are looked at; otherwise there is nothing to replace.
+                lock (_stateLock)
+                {
+                    entry.ReplacedCount = 0;
+                    entry.ReplacedExact = false;
+                    entry.ReuploadTitle = null;
+                    entry.ReuploadSize = null;
+                    if (!StaleSignals.Evaluate(entry, Clock()).Stale)
+                    {
+                        outcome.Kind = OutcomeKind.NotStale;
+                        break;
+                    }
+                }
+            }
+
             if (done || outcome.Stop || outcome.Reason == GrabLimitReason)
             {
                 break;
@@ -1179,6 +1203,11 @@ public sealed class StaleReleaseService
         var lib = target.Library;
         var subject = TorrentGrabMemory.SubjectOf(lib.Imdb, lib.Tmdb);
         var profile = QualityProfile.Current;
+        if (candidate.SameTopic && _grabs?.Recall(release) is { } knownOwn && TorrentHash.Equal(knownOwn.Hash, target.Hash))
+        {
+            return SameTorrentAfterAll(target, release, outcome);
+        }
+
         var remembered = FromMemory(release, held, subject, known =>
             !candidate.SameTopic && known.MainBytes is { } bytes ? profile.CheckSize(bytes, episode: false)?.Rejection : null, out var rememberedDetail);
         if (remembered != null)
@@ -1198,6 +1227,12 @@ public sealed class StaleReleaseService
         if (metadata == null)
         {
             return false;
+        }
+
+        if (candidate.SameTopic && TorrentHash.Equal(metadata.Hash, target.Hash))
+        {
+            _grabs?.Remember(release, metadata, null, episodes: target.IsSeries);
+            return SameTorrentAfterAll(target, release, outcome);
         }
 
         var movie = MovieOf(target);
@@ -1301,6 +1336,31 @@ public sealed class StaleReleaseService
         return true;
     }
 
+    /// <summary>
+    /// The release's own page listed the stale torrent itself after all (its listing only changed size or name): the page
+    /// is recorded as it is listed now, so the next look sees it unchanged, and the candidate is not taken.
+    /// </summary>
+    private bool SameTorrentAfterAll(Target target, TorrentSearchResult release, Outcome outcome)
+    {
+        var key = ReleaseOrigins.TopicKeyOf(release);
+        if (key != null && _origins.Get(target.Hash) is { } origin)
+        {
+            foreach (var topic in origin.Topics.Where(t => string.Equals(t.Key, key, StringComparison.Ordinal)))
+            {
+                topic.Size = release.Size;
+                topic.Title = release.Title;
+                topic.InfoHash = string.IsNullOrWhiteSpace(release.InfoHash) ? topic.InfoHash : TorrentHash.Normalize(release.InfoHash);
+                topic.PublishedUtc = release.PublishDate?.ToUniversalTime() ?? topic.PublishedUtc;
+            }
+
+            _origins.Set(target.Hash, origin);
+        }
+
+        outcome.Recorder.Reject(release, "same_torrent", "сторінка досі роздає цей самий торент");
+        outcome.SameTorrentSeen = true;
+        return false;
+    }
+
     // The refusals of ReplaceMovieStreamAsync that may pass on a later try (recovery of an interrupted write, a write error).
     private static bool IsTemporaryRefusal(string? message) =>
         message != null && (message.Contains("recovery pending", StringComparison.OrdinalIgnoreCase) ||
@@ -1361,6 +1421,11 @@ public sealed class StaleReleaseService
         var seasonMap = candidate.SameTopic ? target.Entry.SeasonMap : null;
         var wanted = target.Episodes;
 
+        if (candidate.SameTopic && _grabs?.Recall(release) is { } knownOwn && TorrentHash.Equal(knownOwn.Hash, target.Hash))
+        {
+            return SameTorrentAfterAll(target, release, outcome);
+        }
+
         var remembered = FromMemory(release, held, null, known =>
         {
             if (!known.HasEpisodes) return null;
@@ -1385,6 +1450,12 @@ public sealed class StaleReleaseService
         if (metadata == null)
         {
             return false;
+        }
+
+        if (candidate.SameTopic && TorrentHash.Equal(metadata.Hash, target.Hash))
+        {
+            _grabs?.Remember(release, metadata, null, episodes: target.IsSeries);
+            return SameTorrentAfterAll(target, release, outcome);
         }
 
         _grabs?.Remember(release, metadata, null, episodes: true);
@@ -1517,6 +1588,15 @@ public sealed class StaleReleaseService
                 _logger.LogInformation("Stale torrent {Hash} of '{Name}': a lower-quality version {New} was added next to it", entry.Hash, entry.Name, outcome.Hash);
                 _notifier?.Publish(NotificationKind.StaleReplaced,
                     $"♻️ Додано версію нижчої якості, бо стара роздача неактуальна: {what}\nСтара: {entry.ReleaseTitle}\nНова: {outcome.Picked?.Title}");
+                return;
+
+            case OutcomeKind.NotStale:
+                entry.State = "ok";
+                entry.FirstStaleUtc = null;
+                entry.NotifiedState = null;
+                entry.Signals = StaleSignals.Evaluate(entry, now).Signals.ToList();
+                entry.NextCheckUtc = now + TimeSpan.FromHours(Math.Max(6, (Plugin.Instance?.Configuration ?? new PluginConfiguration()).StaleCheckIntervalHours));
+                entry.Message = "сторінка роздачі досі роздає цей самий торент (у пошуку змінився лише розмір чи назва)";
                 return;
 
             default:

@@ -523,6 +523,8 @@ public class Proxy : DispatchProxy
 
 public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposable
 {
+    /// <summary>The indexer gives a stable guid and a new random link in every answer, and no info-hash.</summary>
+    public bool UnstableLink, NoSearchHash;
     public string Root = Path.Combine(Path.GetTempPath(), "t2j-discovery-test-" + Guid.NewGuid().ToString("N"));
     public bool SearchFails, MissingIds, WrongActualFile, RemoveFails, Present, WrongSearchHash, ServerUnavailable;
     public bool IgnoreUploadCategory, IgnoreSetCategory, FailFinalCategory;
@@ -621,7 +623,7 @@ public sealed class Fixture : HttpMessageHandler, IHttpClientFactory, IDisposabl
             }
             lock (Searches) Searches.Add(uri.AbsolutePath + Uri.UnescapeDataString(uri.Query));
             if (SearchFails) return new(HttpStatusCode.ServiceUnavailable);
-            var offers = new List<object> { new { title = ReleaseTitle ?? "The Matrix 1999 2160p Remux UKR", size = ReleaseSize ?? 900000000, seeders = 7, protocol = "torrent", indexer = "Test", infoHash = WrongSearchHash ? new string('b', 40) : Metadata.Hash, downloadUrl = "http://indexer.test/download/fixture", imdbId = MissingIds ? (long?)null : 133093, tmdbId = MissingIds ? (int?)null : 603, indexerFlags = new[] { "freeleech" } } };
+            var offers = new List<object> { new { title = ReleaseTitle ?? "The Matrix 1999 2160p Remux UKR", size = ReleaseSize ?? 900000000, seeders = 7, protocol = "torrent", indexer = "Test", infoHash = NoSearchHash ? "" : WrongSearchHash ? new string('b', 40) : Metadata.Hash, downloadUrl = "http://indexer.test/download/fixture" + (UnstableLink ? "?apikey=private-test-key&link=" + Guid.NewGuid().ToString("N") + "&file=x" : ""), guid = UnstableLink ? "http://tracker.test/details/fixture" : null, imdbId = MissingIds ? (long?)null : 133093, tmdbId = MissingIds ? (int?)null : 603, indexerFlags = new[] { "freeleech" } } };
             if (ExtraNonFreeleech) offers.Add(new { title = "The Matrix 1999 1080p UKR", size = 700000000, seeders = 2, protocol = "torrent", indexer = "Test", infoHash = new string('c', 40), downloadUrl = "http://indexer.test/download/other", imdbId = (long?)133093, tmdbId = (int?)603, indexerFlags = Array.Empty<string>() });
             return Json(offers);
         }

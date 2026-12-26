@@ -15,6 +15,7 @@ public static partial class Phase3Tests
         await SiblingFolders(check);
         await ExternalAudioTests(check);
         await RunReview2Async(check);
+        await RunGrabsAsync(check);
     }
 
     private static TorrentGrabMemory Memory(SeriesFixture f, Func<DateTime>? clock = null)
@@ -34,7 +35,18 @@ public static partial class Phase3Tests
         var release = new TorrentSearchResult { DownloadUrl = "http://indexer.test/download/x", Size = 5000, Title = "t" };
         var meta = TorrentMetadata.Read(Fixture.Variant())!;
         check(memory.Recall(release) == null, "grabs: nothing is known before a download");
-        check(TorrentGrabMemory.KeyOf(release) == "http://indexer.test/download/x|5000" && TorrentGrabMemory.KeyOf(new TorrentSearchResult { Size = 1 }) == null, "grabs: the key is the link and the size; no link, no key");
+        check(TorrentGrabMemory.KeyOf(release) == "url:http://indexer.test/download/x|5000" && TorrentGrabMemory.KeyOf(new TorrentSearchResult { Size = 1 }) == null, "grabs: without an id the key is the link and the size; neither, no key");
+        var withId = new TorrentSearchResult { Id = " guid-1 ", Indexer = "Idx", DownloadUrl = "http://indexer.test/download/x?link=aaa", Size = 5000 };
+        check(TorrentGrabMemory.KeyOf(withId) == "id:Idx\u001fguid-1|5000", "grabs: with a stable id the key is the indexer, the id and the size");
+        check(TorrentGrabMemory.KeyOf(new TorrentSearchResult { Id = "guid-1", Indexer = "Other", Size = 5000 }) != TorrentGrabMemory.KeyOf(withId), "grabs: the same id of another indexer is another release");
+        check(TorrentGrabMemory.KeyOf(new TorrentSearchResult { Id = "g", Indexer = "Idx", IdIsGenerated = true, DownloadUrl = "http://i.test/d", Size = 7 }) == "url:http://i.test/d|7", "grabs: a made-up id stands aside for the link");
+        check(TorrentGrabMemory.KeyOf(new TorrentSearchResult { Id = "g", Indexer = "Idx", IdIsGenerated = true, Size = 7 }) == null, "grabs: a made-up id and no link: no key");
+        var idA = new TorrentSearchResult { Id = "guid-1", Indexer = "Idx", DownloadUrl = "http://indexer.test/download/x?link=aaa", Size = 5000 };
+        var idB = new TorrentSearchResult { Id = "guid-1", Indexer = "Idx", DownloadUrl = "http://indexer.test/download/x?link=bbb", Size = 5000 };
+        memory.Remember(idA, TorrentMetadata.Read(Fixture.Variant())!, "ambiguous_files");
+        check(memory.Recall(idB)?.Rejection == "ambiguous_files", "grabs: another link for the same id is the same release");
+        check(memory.Recall(new TorrentSearchResult { Id = "guid-1", Indexer = "Idx", DownloadUrl = idA.DownloadUrl, Size = 5001 }) == null, "grabs: the same id with another size is another release");
+        TorrentSearchResult.IsProxiedLink("http://prowlarr:9696/12/download?link=abc&file=x");
 
         memory.Remember(release, meta, "too_large", mainBytes: 123);
         var known = memory.Recall(release)!;
@@ -211,13 +223,13 @@ public static partial class Phase3Tests
             check(f.Downloads == 1 && c.RejectionDetail == "перевірено раніше" && second.Rejections.Contains("ambiguous_files"), "grabs/movie: the second add does not download it again");
         }
 
-        TorrentSearchResult Same(long size = 900000000) => new() { DownloadUrl = "http://indexer.test/download/fixture", Size = size };
+        TorrentSearchResult Same(Fixture fx, long size = 900000000) => new() { Id = fx.Metadata.Hash, Indexer = "Test", DownloadUrl = "http://indexer.test/download/fixture", Size = size };
 
         // a title refusal holds only for its own movie
         using (var f = new Fixture())
         {
             var grabs = new TorrentGrabMemory(f.Paths, NullLogger<TorrentGrabMemory>.Instance);
-            grabs.Remember(Same(), f.Metadata, "file_title_mismatch", 900000000, subject: TorrentGrabMemory.SubjectOf("tt0000001", 1));
+            grabs.Remember(Same(f), f.Metadata, "file_title_mismatch", 900000000, subject: TorrentGrabMemory.SubjectOf("tt0000001", 1));
             var result = await f.NewService(grabs: grabs).AddAsync(603, default);
             check(f.Downloads == 1 && result.Status == "stream", "grabs/movie: a file_title_mismatch remembered for another movie is ignored; the release is downloaded and taken");
         }
@@ -225,7 +237,7 @@ public static partial class Phase3Tests
         using (var f = new Fixture())
         {
             var grabs = new TorrentGrabMemory(f.Paths, NullLogger<TorrentGrabMemory>.Instance);
-            grabs.Remember(Same(), f.Metadata, "file_title_mismatch", 900000000, subject: TorrentGrabMemory.SubjectOf("tt0133093", 603));
+            grabs.Remember(Same(f), f.Metadata, "file_title_mismatch", 900000000, subject: TorrentGrabMemory.SubjectOf("tt0133093", 603));
             var result = await f.NewService(grabs: grabs).AddAsync(603, default);
             check(f.Downloads == 0 && result.Status == "placeholder" && result.Candidates.Any(c => c.Rejection == "file_title_mismatch" && c.RejectionDetail == "перевірено раніше"), "grabs/movie: the same refusal remembered for this movie holds without a download");
         }
@@ -233,7 +245,7 @@ public static partial class Phase3Tests
         using (var f = new Fixture())
         {
             var grabs = new TorrentGrabMemory(f.Paths, NullLogger<TorrentGrabMemory>.Instance);
-            grabs.Remember(Same(), f.Metadata, "ambiguous_files", 900000000, subject: TorrentGrabMemory.SubjectOf("tt0000001", 1));
+            grabs.Remember(Same(f), f.Metadata, "ambiguous_files", 900000000, subject: TorrentGrabMemory.SubjectOf("tt0000001", 1));
             var result = await f.NewService(grabs: grabs).AddAsync(603, default);
             check(f.Downloads == 0 && result.Rejections.Contains("ambiguous_files"), "grabs/movie: the other lasting refusals hold whatever the movie");
         }
@@ -241,7 +253,7 @@ public static partial class Phase3Tests
         using (var f = new Fixture())
         {
             var grabs = new TorrentGrabMemory(f.Paths, NullLogger<TorrentGrabMemory>.Instance);
-            grabs.Remember(Same(), f.Metadata, null, 900000000);
+            grabs.Remember(Same(f), f.Metadata, null, 900000000);
             f.Present = true; // TorrServer holds it already
             var result = await f.NewService(grabs: grabs).AddAsync(603, default);
             check(f.Downloads == 0 && result.Rejections.Contains("torrent_already_present"), "grabs/movie: a remembered hash that TorrServer holds is torrent_already_present, no download");
@@ -250,7 +262,7 @@ public static partial class Phase3Tests
         using (var f = new Fixture())
         {
             var grabs = new TorrentGrabMemory(f.Paths, NullLogger<TorrentGrabMemory>.Instance);
-            grabs.Remember(Same(), f.Metadata, null, 900000000);
+            grabs.Remember(Same(f), f.Metadata, null, 900000000);
             Plugin.Instance!.Configuration.QualityMaxMovieSizeMb = 100;
             var result = await f.NewService(grabs: grabs).AddAsync(603, default);
             Plugin.Instance.Configuration.QualityMaxMovieSizeMb = 0;

@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Net;
 using System.Reflection;
 using System.Text;
@@ -418,6 +419,11 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
         SearchDelay = TimeSpan.Zero, PollDelay = TimeSpan.FromMilliseconds(1), Clock = () => Now
     };
 
+    /// <summary>Every search answer carries a new random <c>link=</c> in the download links.</summary>
+    public bool UnstableLinks;
+    /// <summary>With unstable links: the releases carry a stable guid (the release page).</summary>
+    public bool LinksHaveGuid = true;
+
     public IApplicationPaths AppPaths => _paths;
 
     private string AddSeries(string folder, string name, int? tmdb, int? tvdb)
@@ -565,6 +571,20 @@ public sealed class SeriesFixture : HttpMessageHandler, IHttpClientFactory, IDis
             }
 
             lock (Searches) Searches.Add(uri.AbsolutePath + Uri.UnescapeDataString(uri.Query));
+            if (UnstableLinks)
+            {
+                // Prowlarr's proxied links: the encrypted part differs in every answer, the guid is the release page.
+                var arr = JsonNode.Parse(JsonSerializer.Serialize(Offers))!.AsArray();
+                foreach (var o in arr)
+                {
+                    var url = o!["downloadUrl"]!.GetValue<string>();
+                    o["downloadUrl"] = url + "?apikey=private-test-key&link=" + Guid.NewGuid().ToString("N") + "&file=x";
+                    if (LinksHaveGuid) o["guid"] = "http://tracker.test/details/" + url[(url.LastIndexOf('/') + 1)..];
+                }
+
+                return Json(arr);
+            }
+
             return Json(Offers);
         }
 

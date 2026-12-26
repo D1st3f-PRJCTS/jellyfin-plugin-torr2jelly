@@ -21,11 +21,44 @@ public sealed class EngineAuthHandler : DelegatingHandler
         _paths = paths;
     }
 
+    // The token file is read again only when it changed (the handler sits on every TorrServer-API call).
+    private static readonly object CacheLock = new();
+    private static (string Path, DateTime WriteTime, string? Token) _cache;
+
+    private string? Token()
+    {
+        DateTime written;
+        try
+        {
+            written = System.IO.File.GetLastWriteTimeUtc(_paths.TokenFile);
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        lock (CacheLock)
+        {
+            if (_cache.Path == _paths.TokenFile && _cache.WriteTime == written && _cache.Token != null)
+            {
+                return _cache.Token;
+            }
+        }
+
+        var token = _paths.TryReadToken();
+        lock (CacheLock)
+        {
+            _cache = (_paths.TokenFile, written, token);
+        }
+
+        return token;
+    }
+
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         if (request.Headers.Authorization == null && IsEngineRequest(request.RequestUri, Plugin.Instance?.Configuration?.Engine))
         {
-            var token = _paths.TryReadToken();
+            var token = Token();
             if (token != null)
             {
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);

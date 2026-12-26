@@ -35,6 +35,8 @@ public class EngineSettingsDto
 
     public string BinaryPath { get; set; } = string.Empty;
 
+    public bool Dht { get; set; }
+
     public bool VpnEnabled { get; set; }
 
     public bool NatPmp { get; set; }
@@ -92,6 +94,9 @@ public class EngineStatusDto
     public string CacheDirectoryEffective { get; set; } = string.Empty;
 
     public StreamBaseStatus StreamBase { get; set; } = new();
+
+    /// <summary>The last (or running) switch between the backends.</summary>
+    public EngineModeSwitchStatus ModeSwitch { get; set; } = new();
 }
 
 public class EngineWireGuardRequest

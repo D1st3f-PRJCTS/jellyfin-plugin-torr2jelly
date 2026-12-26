@@ -46,9 +46,9 @@ public static class EngineConfigBuilder
                 ["mode"] = e.VpnEnabled ? "tunnel" : "direct",
                 ["peer_port"] = e.PeerPort,
 
-                // Every release the plugin adds comes from a private tracker (BEP 27). PEX and LSD are left to the
-                // engine, which never runs them for private torrents.
-                ["dht"] = false,
+                // DHT only for public torrents, and only when the admin wants it: the engine never uses it for a
+                // private torrent (BEP 27). PEX and LSD are left to the engine, which never runs them for private ones.
+                ["dht"] = e.Dht,
                 ["upload_limit_bytes"] = e.UploadLimitKbps * KiB,
                 ["download_limit_bytes"] = e.DownloadLimitKbps * KiB,
                 ["tunnel"] = tunnel

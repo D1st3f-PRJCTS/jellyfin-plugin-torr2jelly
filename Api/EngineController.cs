@@ -78,7 +78,8 @@ public class EngineController : ControllerBase
             WireGuardEndpoint = WireGuardConfig.ReadEndpoint(_paths.WireGuardFile),
             DataDirectoryEffective = _paths.DataDirectory(engine),
             CacheDirectoryEffective = _paths.CacheDirectory(engine),
-            StreamBase = _modes.GetStreamBaseStatus()
+            StreamBase = _modes.GetStreamBaseStatus(),
+            ModeSwitch = _modes.GetSwitchStatus()
         };
     }
 
@@ -98,6 +99,7 @@ public class EngineController : ControllerBase
         PeerPort = e.PeerPort,
         KeepRunningAcrossRestarts = e.KeepRunningAcrossRestarts,
         BinaryPath = e.BinaryPath,
+        Dht = e.Dht,
         VpnEnabled = e.VpnEnabled,
         NatPmp = e.NatPmp,
         NatPmpGateway = e.NatPmpGateway
@@ -185,6 +187,7 @@ public class EngineController : ControllerBase
             engine.PeerPort = dto.PeerPort;
             engine.KeepRunningAcrossRestarts = dto.KeepRunningAcrossRestarts;
             engine.BinaryPath = dto.BinaryPath ?? string.Empty;
+            engine.Dht = dto.Dht;
             engine.VpnEnabled = dto.VpnEnabled;
             engine.NatPmp = dto.NatPmp;
             engine.NatPmpGateway = dto.NatPmpGateway ?? string.Empty;
@@ -227,8 +230,16 @@ public class EngineController : ControllerBase
             return BadRequest(new { error = result.Error });
         }
 
-        _paths.EnsureRoot();
-        EnginePaths.WritePrivateFile(_paths.WireGuardFile, result.Normalized!);
+        try
+        {
+            _paths.EnsureRoot();
+            EnginePaths.WritePrivateFile(_paths.WireGuardFile, result.Normalized!);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+
         _logger.LogInformation("A WireGuard configuration was stored for the embedded engine (peer {Endpoint})", result.Endpoint);
 
         // The engine re-reads the file named in the patch and reconnects only if it changed.
@@ -277,18 +288,22 @@ public class EngineController : ControllerBase
 
     /// <summary>The explicit switch between the external TorrServer and the embedded engine.</summary>
     [HttpPost("Mode")]
-    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status202Accepted)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
-    public async Task<ActionResult<EngineModeReport>> SwitchMode([FromBody] EngineModeRequest request, CancellationToken cancellationToken)
+    public ActionResult<EngineModeSwitchStatus> SwitchMode([FromBody] EngineModeRequest request)
     {
         if (request == null || string.IsNullOrWhiteSpace(request.Mode))
         {
             return BadRequest(new { error = "Name the backend: External or Embedded." });
         }
 
-        // Once started, the switch and its rewrite finish even if the page goes away.
-        var report = await _modes.SwitchAsync(request.Mode, request.AllowMissing, CancellationToken.None);
-        return report.Blocked != null && !report.Switched ? Conflict(report) : Ok(report);
+        // Runs in the background (a library scan can outlast a reverse proxy's timeout); the page polls the status.
+        if (!_modes.StartSwitch(request.Mode, request.AllowMissing))
+        {
+            return Conflict(_modes.GetSwitchStatus());
+        }
+
+        return Accepted(_modes.GetSwitchStatus());
     }
 
     [HttpPost("StreamBase/Rewrite")]

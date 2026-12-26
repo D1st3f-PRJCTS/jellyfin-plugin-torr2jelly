@@ -77,6 +77,12 @@ public class EngineConfiguration
     /// </summary>
     public string BinaryPath { get; set; } = string.Empty;
 
+    /// <summary>
+    /// DHT for public torrents. Private torrents never use it whatever this says (the engine follows BEP 27); off by
+    /// default because the plugin's releases come from private trackers. Applied at the next engine restart.
+    /// </summary>
+    public bool Dht { get; set; } = false;
+
     /// <summary>Route all swarm traffic through the stored WireGuard configuration (fail-closed).</summary>
     public bool VpnEnabled { get; set; } = false;
 

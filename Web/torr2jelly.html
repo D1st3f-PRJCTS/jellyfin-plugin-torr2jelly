@@ -418,7 +418,7 @@
                 <input is="emby-input" type="number" id="t2jePeerPort" label="Peer port (0 = automatic)" min="0" max="65535" step="1">
             </div>
             <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="t2jeKeepRunning"><span data-t2je="keepRunning">Keep the engine running across Jellyfin restarts</span></label>
-            <div class="fieldDescription checkboxFieldDescription" data-t2je="keepRunningDesc">Playback survives a Jellyfin restart; the plugin picks the engine up again. Off: the engine stops with Jellyfin.</div>
+            <div class="fieldDescription checkboxFieldDescription" data-t2je="keepRunningDesc">Works when Jellyfin restarts itself (Dashboard → Restart, after a plugin update): playback goes on and the plugin picks the engine up again. Does not work when the Docker container or the system service is restarted: those stop every process, the engine included. Off: the engine stops with Jellyfin.</div>
 
             <details class="t2je-advanced">
                 <summary class="fieldDescription" data-t2je="advanced">Advanced</summary>
@@ -431,6 +431,9 @@
                     <div class="fieldDescription" data-t2je="binaryDesc">Empty: the engine of this release, downloaded from GitHub and checked against the checksum built into the plugin.</div>
                 </div>
             </details>
+
+            <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="t2jeDht"><span data-t2je="dht">DHT for public torrents</span></label>
+            <div class="fieldDescription checkboxFieldDescription" data-t2je="dhtDesc">Private torrents never use DHT, whatever this says. Off by default: releases from private trackers do not need it. Applied when the engine restarts.</div>
 
             <!-- VPN -->
             <h3 class="sectionTitle" style="font-size:1.05em;margin-top:1em;" data-t2je="vpnTitle">VPN (WireGuard)</h3>
@@ -5283,7 +5286,8 @@
             upload: 'Upload limit (KiB/s, 0 = unlimited)', download: 'Download limit (KiB/s, 0 = unlimited)',
             seedRatio: 'Seed after viewing up to ratio (0 = no seeding)', seedHours: '...or for at most (hours)',
             seedWhileStreaming: 'Seeding limit while a stream plays (KiB/s, 0 = none)', peerPort: 'Peer port (0 = automatic; with VPN and NAT-PMP the VPN assigns it)',
-            keepRunning: 'Keep the engine running across Jellyfin restarts', keepRunningDesc: 'Playback survives a Jellyfin restart; the plugin picks the engine up again. Off: the engine stops with Jellyfin.',
+            keepRunning: 'Keep the engine running across Jellyfin restarts', keepRunningDesc: 'Works when Jellyfin restarts itself (Dashboard → Restart, after a plugin update): playback goes on and the plugin picks the engine up again. Does not work when the Docker container or the system service is restarted: those stop every process, the engine included. Off: the engine stops with Jellyfin.',
+            dht: 'DHT for public torrents', dhtDesc: 'Private torrents never use DHT, whatever this says. Off by default: releases from private trackers do not need it. Applied when the engine restarts.',
             advanced: 'Advanced', dataDir: 'Data folder', dataDirDesc: 'Engine database and state. Empty:',
             binaryPath: 'Engine binary (development)', binaryDesc: 'Empty: the engine of this release, downloaded from GitHub and checked against the checksum built into the plugin.',
             vpnTitle: 'VPN (WireGuard)', vpn: 'Route all torrent traffic through WireGuard', vpnDesc: 'Peers and trackers only see the VPN address. If the tunnel is down there is no torrent traffic at all (streams already cached keep playing).',
@@ -5320,7 +5324,8 @@
             upload: 'Ліміт віддачі (КіБ/с, 0 = без ліміту)', download: 'Ліміт завантаження (КіБ/с, 0 = без ліміту)',
             seedRatio: 'Сідувати після перегляду до ратіо (0 = не сідувати)', seedHours: '...або не довше (годин)',
             seedWhileStreaming: 'Ліміт сідування під час перегляду (КіБ/с, 0 = без)', peerPort: 'Порт для пірів (0 = автоматично; з VPN і NAT-PMP його призначає VPN)',
-            keepRunning: 'Не зупиняти двигун при перезапуску Jellyfin', keepRunningDesc: 'Перегляд переживає перезапуск Jellyfin; плагін знову підхоплює двигун. Вимкнено: двигун зупиняється разом із Jellyfin.',
+            keepRunning: 'Не зупиняти двигун при перезапуску Jellyfin', keepRunningDesc: 'Працює, коли Jellyfin перезапускається сам (Панель → Перезапуск, після оновлення плагіна): перегляд триває, плагін знову підхоплює двигун. Не працює при перезапуску контейнера Docker чи системної служби: вони зупиняють усі процеси, і двигун теж. Вимкнено: двигун зупиняється разом із Jellyfin.',
+            dht: 'DHT для публічних торентів', dhtDesc: 'Приватні торенти DHT не використовують ніколи, хоч би що тут стояло. За замовчуванням вимкнено: релізам із приватних трекерів він не потрібен. Застосовується після перезапуску двигуна.',
             advanced: 'Додатково', dataDir: 'Тека даних', dataDirDesc: 'База і стан двигуна. Порожньо:',
             binaryPath: 'Бінарник двигуна (для розробки)', binaryDesc: 'Порожньо: двигун цього релізу, завантажений з GitHub і перевірений за контрольною сумою, вшитою в плагін.',
             vpnTitle: 'VPN (WireGuard)', vpn: 'Весь торент-трафік через WireGuard', vpnDesc: 'Піри й трекери бачать лише адресу VPN. Якщо тунель лежить, торент-трафіку немає зовсім (уже закешоване грає далі).',
@@ -5350,6 +5355,7 @@
     var lastStatus = null;
     var appliedLang = null;
     var timer = null;
+    var cacheTimer = null;
 
     function section() { return document.getElementById('t2jEngineSection'); }
     function q(id) { return document.getElementById(id); }
@@ -5428,6 +5434,7 @@
         q('t2jePeerPort').value = s.PeerPort;
         q('t2jeKeepRunning').checked = !!s.KeepRunningAcrossRestarts;
         q('t2jeBinaryPath').value = s.BinaryPath || '';
+        q('t2jeDht').checked = !!s.Dht;
         q('t2jeVpn').checked = !!s.VpnEnabled;
         q('t2jeNatPmp').checked = !!s.NatPmp;
         q('t2jeNatPmpGateway').value = s.NatPmpGateway || '';
@@ -5450,6 +5457,7 @@
             PeerPort: Math.round(num('t2jePeerPort')),
             KeepRunningAcrossRestarts: q('t2jeKeepRunning').checked,
             BinaryPath: q('t2jeBinaryPath').value.trim(),
+            Dht: q('t2jeDht').checked,
             VpnEnabled: q('t2jeVpn').checked,
             NatPmp: q('t2jeNatPmp').checked,
             NatPmpGateway: q('t2jeNatPmpGateway').value.trim()
@@ -5525,7 +5533,7 @@
                 var s = r.data.status;
                 q('t2jeCacheResult').textContent = fmt(t().cacheStatus, { state: s.state, done: s.torrents_done, total: s.torrents_total, ok: s.pieces_ok, bad: s.pieces_bad, bytes: bytes(s.bytes_imported) }) +
                     (s.stopped_by === 'budget' ? ' — ' + t().cacheBudget : '') + (s.error ? ' — ' + s.error : '');
-                if (s.state === 'running') { setTimeout(refreshCacheImport, 5000); }
+                if (s.state === 'running' && !cacheTimer) { cacheTimer = setTimeout(function () { cacheTimer = null; refreshCacheImport(); }, 5000); }
             }
         } catch (e) { /* ignore */ }
     }
@@ -5535,7 +5543,10 @@
         try { await fn(); } finally { btn.disabled = false; }
     }
 
-    function stop() { if (timer) { clearInterval(timer); timer = null; } }
+    function stop() {
+        if (timer) { clearInterval(timer); timer = null; }
+        if (cacheTimer) { clearTimeout(cacheTimer); cacheTimer = null; }
+    }
 
     function bind() {
         q('t2jeSaveBtn').addEventListener('click', function () {
@@ -5591,9 +5602,21 @@
                     allowMissing = true;
                 }
                 var r = await call('POST', 'Mode', { Mode: target, AllowMissing: allowMissing });
-                if (!r.ok || !r.data || !r.data.Switched) { q('t2jeSwitchResult').textContent = errorOf(r); return; }
-                q('t2jeSwitchResult').textContent = fmt(tr.switched, { strm: r.data.StrmFiles });
-                toast(q('t2jeSwitchResult').textContent);
+                if (!r.ok) { q('t2jeSwitchResult').textContent = errorOf(r); return; }
+                // The switch runs on the server; follow it through the status.
+                var sw = r.data || {};
+                for (var i = 0; i < 900 && sw.State === 'running'; i++) {
+                    await new Promise(function (res) { setTimeout(res, 2000); });
+                    var st = await call('GET', 'Status');
+                    if (st.ok && st.data) { sw = st.data.ModeSwitch || {}; }
+                }
+                var rep = sw.Report || {};
+                if (sw.State === 'done') {
+                    q('t2jeSwitchResult').textContent = fmt(tr.switched, { strm: rep.StrmFiles });
+                    toast(q('t2jeSwitchResult').textContent);
+                } else {
+                    q('t2jeSwitchResult').textContent = rep.Blocked || sw.Error || sw.State || '';
+                }
                 if (window.t2jCheckStatus) { try { window.t2jCheckStatus(); } catch (e) { } }
                 await refresh(true);
             });

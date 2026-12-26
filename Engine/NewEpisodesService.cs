@@ -828,6 +828,8 @@ public sealed class NewEpisodesService
                 .ToList();
 
             var category = _engine.GetCategoryNameForPath(item.Dir) ?? string.Empty;
+            // From the add to the placement the automatic sync must not lay the new torrent out as a series of its own.
+            using var reservation = _engine.ReservePlacement(metadata.Hash);
             var torrent = await _torr.AddTorrentFileAsync(bytes!, Truncate(release.Title, 200), null, category, true, ct);
             if (torrent == null || !TorrentHash.Equal(torrent.Hash, metadata.Hash))
             {

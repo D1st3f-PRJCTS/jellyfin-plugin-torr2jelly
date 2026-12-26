@@ -795,6 +795,8 @@ public sealed class UkrUpgradeService
                 continue;
             }
 
+            // From the add to the placement the automatic sync must not lay the new torrent out as an item of its own.
+            using var reservation = _engine.ReservePlacement(metadata.Hash);
             var torrent = await UploadAsync(data!, metadata.Hash, release.Title, category, ct);
             if (torrent == null)
             {
@@ -1001,6 +1003,8 @@ public sealed class UkrUpgradeService
             .ToHashSet();
 
         var category = _engine.GetCategoryNameForPath(target.Folder) ?? string.Empty;
+        // From the add to the placement the automatic sync must not lay the new torrent out as a series of its own.
+        using var reservation = _engine.ReservePlacement(meta.Hash);
         var torrent = await UploadAsync(bytes, meta.Hash, picked.Title, category, ct);
         if (torrent == null)
         {

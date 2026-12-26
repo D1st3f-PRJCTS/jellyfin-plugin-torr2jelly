@@ -1028,8 +1028,10 @@ public sealed class NewEpisodesService
                 return;
             }
 
+            // A state goes only into a series that is nothing but the plugin's placeholder, inside a category folder: a
+            // real series of the user's (videos, no plugin streams), one without ids or not watched, is never written.
             var status = StatusLine(state);
-            if (status == null)
+            if (status == null || !_engine.IsPlaceholderOnlyFolder(item.Dir))
             {
                 return;
             }

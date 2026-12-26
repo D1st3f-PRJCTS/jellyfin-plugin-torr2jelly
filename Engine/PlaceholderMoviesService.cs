@@ -260,8 +260,9 @@ public sealed class PlaceholderMoviesService
         {
             var filled = state.State is "added" or "exists";
             var status = filled ? null : StatusLine(state);
-            if (!filled && status == null)
+            if (!filled && (status == null || !_engine.IsPlaceholderOnlyFolder(placeholder.Folder)))
             {
+                // A state goes only into a folder that is nothing but the placeholder, never into a real item's.
                 return;
             }
 

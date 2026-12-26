@@ -75,7 +75,6 @@ public sealed class NewEpisodesService
     private const int MaxPassesPerSeries = 8;
     private static readonly TimeSpan RetryMissing = TimeSpan.FromHours(6);
     private static readonly TimeSpan RetryStale = TimeSpan.FromHours(24);
-    private static readonly TimeSpan StaleAfter = TimeSpan.FromDays(7);
     private static readonly TimeSpan RecheckEnded = TimeSpan.FromDays(14);
     private static readonly TimeSpan RetryError = TimeSpan.FromHours(1);
 
@@ -294,6 +293,19 @@ public sealed class NewEpisodesService
         }
 
         var airing = await _tmdb.GetSeriesStateAsync(tmdbId.Value, ct);
+        if (EpisodeCoverage.LooksAbsolute(real.Concat(elsewhere), airing))
+        {
+            // An anime pack numbered 1..N across TMDb's seasons: compared season by season it would look like most of
+            // the series is missing, and every check would search the trackers (and wake the pack in TorrServer).
+            var count = EpisodeCoverage.AbsoluteCount(real.Concat(elsewhere));
+            var total = EpisodeCoverage.AiredTotal(airing);
+            state.MissingSinceUtc = null;
+            var recheck = airing.Ended ? now + RecheckEnded : now + Interval(config);
+            return count >= total
+                ? Rest(state, "complete", $"абсолютна нумерація: усі {total} серій є", recheck)
+                : Rest(state, "disabled", $"абсолютна нумерація: є серії 1–{count}, TMDb рахує {total} по сезонах; автопошук для такої нумерації вимкнено", recheck);
+        }
+
         var have = Episodes(real.Concat(elsewhere));
         var firstSeason = real.Count == 0 ? 1 : Math.Max(1, real.Concat(elsewhere).Max(f => f.Season));
         var missing = new SortedSet<(int Season, int Episode)>();
@@ -375,7 +387,7 @@ public sealed class NewEpisodesService
 
         state.Message = outcome.Reason;
         var waited = now - (state.MissingSinceUtc ?? now);
-        state.NextCheckUtc = now + (outcome.Transient ? RetryError : waited >= StaleAfter ? RetryStale : RetryMissing);
+        state.NextCheckUtc = now + (outcome.Transient ? RetryError : EpisodeCoverage.RetryAfter(waited));
         return true;
     }
 
@@ -853,7 +865,7 @@ public sealed class NewEpisodesService
     /// <summary>The episodes a torrent holds, numbered the way a sync would name them.</summary>
     internal static HashSet<(int Season, int Episode)> EpisodesInside(TorrentMetadata metadata)
     {
-        var videos = metadata.Files.Where(f => EpisodeMatcher.IsVideoFile(f.Path)).OrderBy(f => f.Path, StringComparer.Ordinal).ToList();
+        var videos = metadata.Files.Where(f => EpisodeMatcher.IsVideoFile(f.Path)).OrderBy(f => f.Path, NaturalOrder.Instance).ToList();
         var infos = videos.Select(f => EpisodeMatcher.ParseEpisodeInfo(f.Path, 0)).ToList();
         EpisodeMatcher.AssignFallbackEpisodeNumbers(infos);
         var set = new HashSet<(int, int)>();

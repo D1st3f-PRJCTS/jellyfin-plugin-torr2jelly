@@ -1,0 +1,426 @@
+package engine
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"net"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/anacrolix/torrent/tracker"
+	trHttp "github.com/anacrolix/torrent/tracker/http"
+	"github.com/anacrolix/torrent/tracker/udp"
+
+	"t2j-stream/internal/compat"
+	"t2j-stream/internal/logging"
+	"t2j-stream/internal/netswitch"
+	"t2j-stream/internal/store"
+)
+
+// A probe asks the trackers of a stored torrent, which the client does not hold, whether they
+// still know it: one "started" announce per tracker, and a "stopped" right after an accepted one
+// so no peer is left behind. Nothing is downloaded (downloaded=0, uploaded=0, left honest), so a
+// private tracker records no download, and the announce carries the client's own identity (peer
+// id, key, User-Agent, peer port) over the engine's network (the tunnel in tunnel mode).
+
+// Probe notes: why a probe did not run.
+const (
+	ProbeActive      = "active"
+	ProbeTooSoon     = "too soon"
+	ProbeNoInfo      = "no info"
+	ProbeNoTrackers  = "no trackers"
+	ProbeNetworkDown = "network down"
+)
+
+const (
+	probeAnnounceTimeout = 15 * time.Second
+	probeStoppedTimeout  = 5 * time.Second
+	probeTotalTimeout    = 90 * time.Second
+	probeParallelHosts   = 4
+	errNotPrivateHost    = "not in private_tracker_hosts"
+)
+
+// probeHostGap is the least time between two requests to one tracker host.
+var probeHostGap = 2 * time.Second
+
+// ProbeResult is the answer to a probe request. RetryAfter is in seconds (with "too soon").
+type ProbeResult struct {
+	Hash       string                 `json:"hash"`
+	Probed     bool                   `json:"probed"`
+	Trackers   []compat.TrackerStatus `json:"trackers"`
+	RetryAfter int64                  `json:"retry_after"`
+	Note       string                 `json:"note"`
+}
+
+// probeState serialises probes (one at a time, engine-wide) and spaces requests to a host.
+type probeState struct {
+	mu     sync.Mutex // held for a whole probe
+	closed bool
+
+	hostMu   sync.Mutex
+	lastHost map[string]time.Time
+}
+
+// probeTarget is one tracker of the torrent, in its place in the tiers.
+type probeTarget struct {
+	url  string // as stored (may carry a passkey: never logged or returned)
+	host string
+	tier int
+	nth  int
+	skip string // set: not asked, the reason
+}
+
+type probeOutcome struct {
+	ok                bool
+	err               string
+	result            string // metric: ok, failure (the tracker refused), error
+	seeders, leechers int
+}
+
+// Probe announces a stored torrent to its trackers once (see above) and records the answers.
+// ErrNotFound for an unknown torrent.
+func (e *Engine) Probe(hashStr string) (*ProbeResult, error) {
+	h, ok := ParseHash(hashStr)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	hash := h.HexString()
+	e.probe.mu.Lock()
+	defer e.probe.mu.Unlock()
+	if e.probe.closed {
+		return nil, errors.New("shutting down")
+	}
+	rec := e.meta(hash)
+	if rec == nil {
+		return nil, ErrNotFound
+	}
+	res := &ProbeResult{Hash: hash, Trackers: trackerStatus(rec.TrackerState)}
+	if res.Trackers == nil {
+		res.Trackers = []compat.TrackerStatus{}
+	}
+	if e.isActive(hash) {
+		res.Note = ProbeActive
+		return res, nil
+	}
+	if !rec.HasInfo || rec.Size <= 0 {
+		res.Note = ProbeNoInfo
+		return res, nil
+	}
+	now := time.Now()
+	if rec.ProbedAt > 0 {
+		if wait := time.Unix(rec.ProbedAt, 0).Add(e.conf().ProbeMinInterval).Sub(now); wait > 0 {
+			res.Note = ProbeTooSoon
+			res.RetryAfter = int64(math.Ceil(wait.Seconds()))
+			return res, nil
+		}
+	}
+	targets := e.probeTargets(rec)
+	if len(targets) == 0 {
+		res.Note = ProbeNoTrackers
+		return res, nil
+	}
+	if _, down := e.socks.Network().(netswitch.Down); down {
+		// Every tracker would fail for a reason of ours, not theirs: record nothing.
+		res.Note = ProbeNetworkDown
+		return res, nil
+	}
+
+	outcomes := make([]probeOutcome, len(targets))
+	ctx, cancel := e.waitCtx(context.Background(), probeTotalTimeout)
+	defer cancel()
+	e.probeAll(ctx, hash, rec, targets, outcomes)
+	select {
+	case <-e.stop:
+		// Cut short by the shutdown: the answers say nothing about the trackers.
+		return nil, errors.New("shutting down")
+	default:
+	}
+
+	at := now.Unix()
+	var newState []store.TrackerState
+	e.updateRecord(hash, func(r *store.Record) {
+		newState = mergeProbe(r.TrackerState, targets, outcomes, at)
+		r.TrackerState = newState
+		r.ProbedAt = at
+	})
+	if newState == nil {
+		// Removed while probing.
+		return nil, ErrNotFound
+	}
+	res.Probed = true
+	res.Trackers = trackerStatus(newState)
+	return res, nil
+}
+
+func (e *Engine) isActive(hash string) bool {
+	h, _ := ParseHash(hash)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.active[h] != nil
+}
+
+// probeTargets lists the torrent's own trackers in tier order. Those the client would not use are
+// marked: a private torrent's trackers outside private_tracker_hosts (when that is set) are not
+// asked; wss trackers (no WebTorrent here) are left out.
+func (e *Engine) probeTargets(rec *store.Record) []probeTarget {
+	allow := e.conf().PrivateTrackerHosts
+	var out []probeTarget
+	for ti, tier := range rec.Trackers {
+		seen := map[string]int{}
+		for _, tr := range tier {
+			if _, ok := trackerKind(tr); !ok {
+				continue
+			}
+			u, err := url.Parse(tr)
+			if err != nil || u.Hostname() == "" {
+				continue
+			}
+			host := strings.ToLower(u.Hostname())
+			t := probeTarget{url: tr, host: host, tier: ti, nth: seen[host]}
+			seen[host]++
+			if rec.Private && len(allow) > 0 && !hostInList(tr, allow) {
+				t.skip = errNotPrivateHost
+			}
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// probeAll asks the targets: hosts in parallel, the trackers of one host one after another.
+func (e *Engine) probeAll(ctx context.Context, hash string, rec *store.Record, targets []probeTarget, out []probeOutcome) {
+	byHost := map[string][]int{}
+	var hosts []string
+	var names []string
+	for i, t := range targets {
+		if t.skip != "" {
+			continue
+		}
+		if _, ok := byHost[t.host]; !ok {
+			hosts = append(hosts, t.host)
+		}
+		byHost[t.host] = append(byHost[t.host], i)
+		if kind, _ := trackerKind(t.url); kind == "udp-name" {
+			names = append(names, t.url)
+		}
+	}
+	if len(names) > 0 {
+		e.resolveNames(names)
+	}
+	left := rec.Size - e.cache.TorrentBytes(mustHash(hash))
+	if left < 0 {
+		left = 0
+	}
+	req := e.probeRequest(hash, left)
+	sem := make(chan struct{}, probeParallelHosts)
+	var wg sync.WaitGroup
+	for _, host := range hosts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				for _, i := range byHost[host] {
+					out[i] = e.probeDone(hash, targets[i], probeOutcome{err: "timeout", result: "error"})
+				}
+				return
+			}
+			defer func() { <-sem }()
+			for _, i := range byHost[host] {
+				out[i] = e.probeOne(ctx, hash, targets[i], req)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func mustHash(s string) [20]byte {
+	h, _ := ParseHash(s)
+	return h
+}
+
+// probeRequest is the announce the client itself would send, but for the totals: none.
+func (e *Engine) probeRequest(hash string, left int64) tracker.AnnounceRequest {
+	pid := e.cl.PeerID()
+	return tracker.AnnounceRequest{
+		InfoHash: mustHash(hash),
+		PeerId:   pid,
+		Left:     left,
+		// The client's own key (anacrolix derives it from the peer id), so the tracker sees the
+		// same peer it sees from the client's announces.
+		Key:     int32(binary.BigEndian.Uint32(pid[16:20])),
+		NumWant: 0,
+		Port:    uint16(e.socks.Port()),
+	}
+}
+
+// probeOne sends "started" to one tracker and, when accepted, "stopped".
+func (e *Engine) probeOne(ctx context.Context, hash string, t probeTarget, req tracker.AnnounceRequest) probeOutcome {
+	target := t.url
+	network := ""
+	switch kind, _ := trackerKind(t.url); kind {
+	case "udp-name":
+		r, ok := e.cachedUDP(t.url)
+		if !ok {
+			return e.probeDone(hash, t, probeOutcome{err: "host not resolved", result: "error"})
+		}
+		target, network = r, "udp4"
+	case "udp":
+		if ip, err := netip.ParseAddr(t.host); err == nil && ip.Is4() {
+			network = "udp4"
+		}
+	}
+	cl, err := tracker.NewClient(target, tracker.NewClientOpts{
+		Http:         trHttp.NewClientOpts{Proxy: noProxy, DialContext: e.socks.DialContext},
+		UdpNetwork:   network,
+		ListenPacket: e.socks.ListenPacket,
+		Slogger:      e.log.With("component", "probe"),
+	})
+	if err != nil {
+		return e.probeDone(hash, t, probeOutcome{err: probeErrText(err), result: "error"})
+	}
+	defer cl.Close()
+	opt := tracker.AnnounceOpt{UserAgent: e.HTTPUserAgent()}
+
+	e.waitHost(ctx, t.host)
+	req.Event = tracker.Started
+	actx, cancel := context.WithTimeout(ctx, probeAnnounceTimeout)
+	resp, err := cl.Announce(actx, req, opt)
+	cancel()
+	if err != nil {
+		o := probeOutcome{err: probeErrText(err), result: "error"}
+		if reason, ok := failureReason(err); ok {
+			o.err, o.result = reason, "failure"
+		}
+		return e.probeDone(hash, t, o)
+	}
+	o := probeOutcome{ok: true, result: "ok", seeders: int(resp.Seeders), leechers: int(resp.Leechers)}
+	// Take the peer back off the tracker, unless the client picked the torrent up meanwhile: its
+	// own announces own the peer now, and a "stopped" would take it off.
+	if !e.isActive(hash) {
+		e.waitHost(context.Background(), t.host)
+		req.Event = tracker.Stopped
+		sctx, cancel := context.WithTimeout(context.Background(), probeStoppedTimeout)
+		if _, err := cl.Announce(sctx, req, opt); err != nil {
+			e.log.Debug("probe: stopped not accepted", "hash", hash, "tracker", trimSecret(t.url), "err", probeErrText(err))
+		}
+		cancel()
+	}
+	return e.probeDone(hash, t, o)
+}
+
+func (e *Engine) probeDone(hash string, t probeTarget, o probeOutcome) probeOutcome {
+	e.M.TrackerProbes.WithLabelValues(t.host, o.result).Inc()
+	e.log.Info("tracker probe", "hash", hash, "tracker", trimSecret(t.url), "tier", t.tier,
+		"result", o.result, "seeders", o.seeders, "leechers", o.leechers, "err", o.err)
+	return o
+}
+
+// waitHost keeps requests to one host probeHostGap apart.
+func (e *Engine) waitHost(ctx context.Context, host string) {
+	e.probe.hostMu.Lock()
+	if e.probe.lastHost == nil {
+		e.probe.lastHost = map[string]time.Time{}
+	}
+	next := e.probe.lastHost[host].Add(probeHostGap)
+	now := time.Now()
+	if next.Before(now) {
+		next = now
+	}
+	e.probe.lastHost[host] = next
+	e.probe.hostMu.Unlock()
+	if d := time.Until(next); d > 0 {
+		select {
+		case <-time.After(d):
+		case <-ctx.Done():
+		}
+	}
+}
+
+// failureReason is the tracker's own refusal: the HTTP "failure reason" or the UDP error message,
+// verbatim.
+func failureReason(err error) (string, bool) {
+	var ue udp.ErrorResponse
+	if errors.As(err, &ue) {
+		return ue.Message, true
+	}
+	const p = "tracker gave failure reason: "
+	msg := err.Error()
+	if i := strings.Index(msg, p); i >= 0 {
+		if s, err := strconv.Unquote(msg[i+len(p):]); err == nil {
+			return s, true
+		}
+		return msg[i+len(p):], true
+	}
+	return "", false
+}
+
+// probeErrText describes a failed request without the URL (it may carry a passkey).
+func probeErrText(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	var ne net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.Is(err, netswitch.ErrDown):
+		return "network down"
+	}
+	msg := logging.Redact(err.Error())
+	if len(msg) > 200 {
+		msg = msg[:200] + "…"
+	}
+	return msg
+}
+
+// mergeProbe builds the new tracker state from the probe, carrying over from the old state of the
+// same tracker (tier, host, nth) the failure count and the last OK answer.
+func mergeProbe(old []store.TrackerState, targets []probeTarget, out []probeOutcome, at int64) []store.TrackerState {
+	key := func(tier int, host string, nth int) string { return fmt.Sprintf("%d|%s|%d", tier, host, nth) }
+	prev := map[string]store.TrackerState{}
+	for _, s := range old {
+		prev[key(s.Tier, s.Host, s.Nth)] = s
+	}
+	st := make([]store.TrackerState, 0, len(targets))
+	for i, t := range targets {
+		p := prev[key(t.tier, t.host, t.nth)]
+		s := store.TrackerState{Host: t.host, Tier: t.tier, Nth: t.nth, At: at,
+			Seeders: p.Seeders, Leechers: p.Leechers, LastOK: p.LastOK, Fails: p.Fails}
+		switch o := out[i]; {
+		case t.skip != "":
+			s.Error = t.skip
+		case o.ok:
+			s.OK, s.Fails, s.LastOK = true, 0, at
+			s.Seeders, s.Leechers = o.seeders, o.leechers
+		default:
+			s.Error = o.err
+			s.Fails++
+		}
+		st = append(st, s)
+	}
+	return st
+}
+
+func trackerStatus(st []store.TrackerState) []compat.TrackerStatus {
+	if len(st) == 0 {
+		return nil
+	}
+	out := make([]compat.TrackerStatus, len(st))
+	for i, s := range st {
+		out[i] = compat.TrackerStatus{Host: s.Host, Tier: s.Tier, OK: s.OK, Error: s.Error, At: s.At,
+			Fails: s.Fails, Seeders: s.Seeders, Leechers: s.Leechers, LastOK: s.LastOK}
+	}
+	return out
+}

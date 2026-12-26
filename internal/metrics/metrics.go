@@ -22,6 +22,7 @@ type Metrics struct {
 	PortChanges    *prometheus.CounterVec // labels: result
 	SettingsSets   prometheus.Counter
 	WriteErrors    prometheus.Counter
+	TrackerProbes  *prometheus.CounterVec // labels: host, result (ok|failure|error)
 }
 
 // New creates the metrics. gauges are callbacks read at scrape time.
@@ -82,6 +83,11 @@ func New(g Gauges) *Metrics {
 		Help: "Piece writes that failed; the torrent pauses downloading until the disk has room.",
 	})
 	r.MustRegister(m.WriteErrors)
+	m.TrackerProbes = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "t2j_tracker_probes_total",
+		Help: "Tracker probes (one-off announces of stored torrents) by tracker host and result: ok, failure (the tracker refused), error (no answer).",
+	}, []string{"host", "result"})
+	r.MustRegister(m.TrackerProbes)
 	r.MustRegister(m.StreamTTFB, m.StreamStalls, m.StreamStallTime, m.StreamsActive, m.StreamsTotal,
 		m.StreamBytes, m.StreamStartError, m.TorrentLoads, m.TorrentUnloads, m.PortChanges, m.SettingsSets)
 

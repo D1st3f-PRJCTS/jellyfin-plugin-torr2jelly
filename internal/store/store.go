@@ -49,6 +49,30 @@ type Record struct {
 	LastWatched int64 `json:"last_watched,omitempty"`
 	// Unix time the seeding policy runs out (0: no seeding owed).
 	SeedUntil int64 `json:"seed_until,omitempty"`
+
+	// What the trackers answered to the last probe (one-off announce of a stored torrent), and
+	// when it ran (unix seconds; 0: never).
+	TrackerState []TrackerState `json:"tracker_state,omitempty"`
+	ProbedAt     int64          `json:"probed_at,omitempty"`
+}
+
+// TrackerState is the last probe of one tracker of a torrent.
+type TrackerState struct {
+	// Host name of the tracker (never the URL: it may carry a passkey) and its tier.
+	Host string `json:"host"`
+	Tier int    `json:"tier"`
+	// Nth tracker on the same host in the same tier (0 for nearly all), to tell them apart.
+	Nth int `json:"nth,omitempty"`
+	// OK: the tracker accepted the announce. Error: its failure reason, or what went wrong.
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+	// Unix time of this probe; Fails: probes in a row that were not OK.
+	At    int64 `json:"at"`
+	Fails int   `json:"fails,omitempty"`
+	// Swarm size from the last OK answer, and when that was (0: never).
+	Seeders  int   `json:"seeders,omitempty"`
+	Leechers int   `json:"leechers,omitempty"`
+	LastOK   int64 `json:"last_ok,omitempty"`
 }
 
 type Store struct {

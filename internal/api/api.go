@@ -111,6 +111,8 @@ type torrentsReq struct {
 	Poster   string `json:"poster"`
 	Data     string `json:"data"`
 	SaveToDB bool   `json:"save_to_db"`
+	// probe: "announce" (the default) is the only mode.
+	Mode string `json:"mode"`
 }
 
 func (s *Server) torrents(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +122,7 @@ func (s *Server) torrents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Action {
-	case "add", "set", "rem", "drop", "wipe":
+	case "add", "set", "rem", "drop", "wipe", "probe":
 		if !s.authorized(w, r) {
 			return
 		}
@@ -190,6 +192,24 @@ func (s *Server) torrents(w http.ResponseWriter, r *http.Request) {
 			s.e.Remove(st.Hash)
 		}
 		w.WriteHeader(http.StatusOK)
+	case "probe":
+		// Not in TorrServer: announce a stored torrent to its trackers once (engine.Probe).
+		if !needHash() {
+			return
+		}
+		if req.Mode != "" && req.Mode != "announce" {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown mode: %q", req.Mode))
+			return
+		}
+		res, err := s.e.Probe(req.Hash)
+		switch {
+		case errors.Is(err, engine.ErrNotFound):
+			w.WriteHeader(http.StatusNotFound)
+		case err != nil:
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+		default:
+			writeJSON(w, http.StatusOK, res)
+		}
 	default:
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown action: %q", req.Action))
 	}

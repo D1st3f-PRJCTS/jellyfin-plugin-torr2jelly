@@ -61,6 +61,7 @@ type Engine struct {
 	// Guarded by mu: the last warning about rule-owed seeders over the limit.
 	ruledWarnAt time.Time
 	ci          cacheImport
+	probe       probeState
 	linger      time.Duration
 	conns       int
 
@@ -232,6 +233,11 @@ func (e *Engine) Start() {
 func (e *Engine) Close() {
 	close(e.stop)
 	e.wg.Wait()
+	// A probe under way ends at once (its context follows e.stop) and records nothing; wait for
+	// it, and let no new one start.
+	e.probe.mu.Lock()
+	e.probe.closed = true
+	e.probe.mu.Unlock()
 	type stat struct {
 		hash   string
 		du, dd int64

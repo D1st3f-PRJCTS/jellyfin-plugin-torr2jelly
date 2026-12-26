@@ -93,6 +93,8 @@ type Config struct {
 	Readahead int64
 	// Most streams at once (503 beyond); 0 is no limit.
 	MaxStreams int
+	// Least time between two tracker probes of one torrent.
+	ProbeMinInterval time.Duration
 	// The first and last ProtectEdges bytes of a file being streamed are fetched early and never
 	// evicted while it is streamed (container indexes of MKV/MP4).
 	ProtectEdges int64
@@ -163,18 +165,19 @@ func Load() (*Config, error) {
 		SeedMaxIncomplete:       10,
 		// UNIT3D trackers count a hit-and-run when a torrent is seeded for less than 7 days
 		// (UTOPIA): seed for the time there, whatever the ratio.
-		SeedRules:       []SeedRule{{TrackerHost: "utp.to", Ratio: 0, Hours: 168}},
-		MaxStreams:      32,
-		SeedResume:      true,
-		Linger:          60 * time.Second,
-		LingerMax:       time.Hour,
-		Readahead:       64 << 20,
-		ProtectEdges:    16 << 20,
-		MetadataTimeout: 60 * time.Second,
-		StallThreshold:  2 * time.Second,
-		EchoVersion:     "t2j-stream/" + Version,
-		LogLevel:        "info",
-		LogFormat:       "json",
+		SeedRules:        []SeedRule{{TrackerHost: "utp.to", Ratio: 0, Hours: 168}},
+		MaxStreams:       32,
+		ProbeMinInterval: 10 * time.Minute,
+		SeedResume:       true,
+		Linger:           60 * time.Second,
+		LingerMax:        time.Hour,
+		Readahead:        64 << 20,
+		ProtectEdges:     16 << 20,
+		MetadataTimeout:  60 * time.Second,
+		StallThreshold:   2 * time.Second,
+		EchoVersion:      "t2j-stream/" + Version,
+		LogLevel:         "info",
+		LogFormat:        "json",
 	}
 	var errs []string
 	str := func(key string, dst *string) {
@@ -281,6 +284,7 @@ func Load() (*Config, error) {
 	boolean("T2J_SEED_RESUME", &c.SeedResume)
 	duration("T2J_LINGER", &c.Linger)
 	duration("T2J_LINGER_MAX", &c.LingerMax)
+	duration("T2J_PROBE_MIN_INTERVAL", &c.ProbeMinInterval)
 	size("T2J_READAHEAD", &c.Readahead)
 	size("T2J_PROTECT_EDGES", &c.ProtectEdges)
 	duration("T2J_METADATA_TIMEOUT", &c.MetadataTimeout)
@@ -329,6 +333,9 @@ func (c *Config) Validate() error {
 	}
 	if c.LingerMax < c.Linger {
 		c.LingerMax = c.Linger
+	}
+	if c.ProbeMinInterval <= 0 {
+		c.ProbeMinInterval = 10 * time.Minute
 	}
 	switch {
 	case c.Tunnel.NATPMPInterval <= 0:

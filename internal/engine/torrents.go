@@ -486,6 +486,7 @@ func (e *Engine) statusFiles(hash string, withFiles bool) *compat.TorrentStatus 
 		st.Timestamp = rec.Timestamp
 		st.TorrentSize = rec.Size
 		st.LoadedSize = e.cache.TorrentBytes(h)
+		st.Trackers = trackerStatus(rec.TrackerState)
 	}
 	if a != nil {
 		e.fillLive(st, a)

@@ -33,8 +33,8 @@ type trackerReq struct {
 
 // fakeHTTPTracker answers by path prefix: /ok/ accepts (5 seeders, 3 leechers), /refuse/ gives a
 // failure reason, /http500/ an HTTP error, /flip/ accepts or refuses as flipRefuse says, /block/
-// never answers, /echo/ and /echo500/ quote the request back. hook, when set, runs before the
-// answer.
+// never answers "started", /slow/ answers it late, /echo/ and /echo500/ quote the request back.
+// hook, when set, runs before the answer.
 type fakeHTTPTracker struct {
 	srv        *httptest.Server
 	mu         sync.Mutex
@@ -78,7 +78,22 @@ func newFakeHTTPTracker(t *testing.T) *fakeHTTPTracker {
 				ok(7)
 			}
 		case strings.HasPrefix(p, "/block/"):
-			<-r.Context().Done()
+			// "started" never answered; "stopped" accepted.
+			if tr.q.Get("event") == "started" {
+				<-r.Context().Done()
+				return
+			}
+			ok(5)
+		case strings.HasPrefix(p, "/slow/"):
+			// "started" answered too late for the announce timeout; "stopped" accepted.
+			if tr.q.Get("event") == "started" {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(3 * time.Second):
+				}
+				return
+			}
+			ok(5)
 		case strings.HasPrefix(p, "/echo/"):
 			// Quotes the request back, passkey and all, at length.
 			b, _ := bencode.Marshal(map[string]any{"failure reason": "Invalid passkey " + tr.q.Get("passkey") +
@@ -227,7 +242,11 @@ func TestProbeAnnouncesStartedThenStopped(t *testing.T) {
 		t.Errorf("accepting tracker got %v", ev)
 	}
 	if ev := events(ft.requests("/refuse/")); strings.Join(ev, ",") != "started" {
-		t.Errorf("refusing tracker got %v", ev)
+		t.Errorf("refusing tracker got %v (no stopped after an explicit refusal)", ev)
+	}
+	// No proper answer: the tracker may hold the peer, so stopped, and once more when that fails too.
+	if ev := events(ft.requests("/http500/")); strings.Join(ev, ",") != "started,stopped,stopped" {
+		t.Errorf("failing tracker got %v", ev)
 	}
 	r := ft.requests("/ok/")[0]
 	pid := e.cl.PeerID()
@@ -482,6 +501,10 @@ func TestProbeCutByShutdownRecordsNothing(t *testing.T) {
 	if r := st.Get(hash); r.ProbedAt != 0 || r.TrackerState != nil {
 		t.Errorf("cut probe recorded %+v", r)
 	}
+	// The "started" may have reached the tracker: it still gets its "stopped".
+	if ev := events(ft.requests("/block/")); strings.Join(ev, ",") != "started,stopped" {
+		t.Errorf("tracker got %v", ev)
+	}
 	if _, err := e.Probe(hash); err == nil {
 		t.Error("probe after Close")
 	}
@@ -514,6 +537,26 @@ func TestProbeNoStoppedWhenLoadedMeanwhile(t *testing.T) {
 		if ev == "stopped" {
 			t.Error("stopped sent for a torrent the client now holds")
 		}
+	}
+}
+
+// A "started" that times out may still have reached the tracker: it gets a "stopped".
+func TestProbeStoppedAfterTimeout(t *testing.T) {
+	ft := newFakeHTTPTracker(t)
+	e, st, _ := probeEngine(t, nil)
+	old := probeAnnounceTimeout
+	probeAnnounceTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { probeAnnounceTimeout = old })
+	hash := putSynth(t, st, mkSynth(t, "Timeout.mkv", 1, 16384, false), [][]string{{ft.url("/slow/announce")}}, false)
+	res, err := e.Probe(hash)
+	if err != nil || !res.Probed {
+		t.Fatalf("probe %+v %v", res, err)
+	}
+	if tr := res.Trackers[0]; tr.OK || tr.Error != "timeout" || tr.Fails != 1 {
+		t.Errorf("timed-out tracker %+v", tr)
+	}
+	if ev := events(ft.requests("/slow/")); strings.Join(ev, ",") != "started,stopped" {
+		t.Errorf("tracker got %v", ev)
 	}
 }
 

@@ -27,8 +27,9 @@ import (
 )
 
 // A probe asks the trackers of a stored torrent, which the client does not hold, whether they
-// still know it: one "started" announce per tracker, and a "stopped" right after an accepted one
-// so no peer is left behind. Nothing is downloaded (downloaded=0, uploaded=0, left honest), so a
+// still know it: one "started" announce per tracker, then a "stopped" so no peer is left behind
+// (after every "started" the tracker may have taken, that is all but an explicit refusal).
+// Nothing is downloaded (downloaded=0, uploaded=0, left honest), so a
 // private tracker records no download, and the announce carries the client's own identity (peer
 // id, key, User-Agent, peer port) over the engine's network (the tunnel in tunnel mode).
 
@@ -42,17 +43,20 @@ const (
 )
 
 const (
-	probeAnnounceTimeout = 15 * time.Second
-	probeStoppedTimeout  = 5 * time.Second
-	probeTotalTimeout    = 90 * time.Second
-	probeParallelHosts   = 4
-	probeErrMax          = 200 // runes of an error text kept
-	probeTokenMin        = 8   // URL parts longer than this are cut out of tracker texts
-	errNotPrivateHost    = "not in private_tracker_hosts"
+	probeStoppedTimeout = 5 * time.Second
+	probeTotalTimeout   = 90 * time.Second
+	probeParallelHosts  = 4
+	probeErrMax         = 200 // runes of an error text kept
+	probeTokenMin       = 8   // URL parts longer than this are cut out of tracker texts
+	errNotPrivateHost   = "not in private_tracker_hosts"
 )
 
-// probeHostGap is the least time between two requests to one tracker host.
-var probeHostGap = 2 * time.Second
+var (
+	// Least time between two requests to one tracker host.
+	probeHostGap = 2 * time.Second
+	// One announce.
+	probeAnnounceTimeout = 15 * time.Second
+)
 
 // ProbeResult is the answer to a probe request. RetryAfter is in seconds (with "too soon").
 type ProbeResult struct {
@@ -170,6 +174,15 @@ func (e *Engine) isActive(hash string) bool {
 	return e.active[h] != nil
 }
 
+func (e *Engine) stopping() bool {
+	select {
+	case <-e.stop:
+		return true
+	default:
+		return false
+	}
+}
+
 // probeTargets lists the torrent's own trackers in tier order. Those the client would not use are
 // marked: a private torrent's trackers outside private_tracker_hosts are not asked; wss trackers
 // (no WebTorrent here) are left out. A private torrent without private_tracker_hosts gets none:
@@ -270,7 +283,7 @@ func (e *Engine) probeRequest(hash string, left int64) tracker.AnnounceRequest {
 	}
 }
 
-// probeOne sends "started" to one tracker and, when accepted, "stopped".
+// probeOne sends "started" to one tracker, then "stopped" unless the tracker refused.
 func (e *Engine) probeOne(ctx context.Context, hash string, t probeTarget, req tracker.AnnounceRequest) probeOutcome {
 	target := t.url
 	network := ""
@@ -303,26 +316,48 @@ func (e *Engine) probeOne(ctx context.Context, hash string, t probeTarget, req t
 	actx, cancel := context.WithTimeout(ctx, probeAnnounceTimeout)
 	resp, err := cl.Announce(actx, req, opt)
 	cancel()
-	if err != nil {
-		o := probeOutcome{err: probeErrText(err, t.url), result: "error"}
-		if reason, ok := failureReason(err); ok {
-			o.err, o.result = scrubTracker(reason, t.url), "failure"
-		}
-		return e.probeDone(hash, t, o)
+	var o probeOutcome
+	reason, refused := failureReason(err)
+	switch {
+	case err == nil:
+		o.ok, o.result, o.seeders, o.leechers = true, "ok", int(resp.Seeders), int(resp.Leechers)
+	case refused:
+		o.err, o.result = scrubTracker(reason, t.url), "failure"
+	default:
+		o.err, o.result = probeErrText(err, t.url), "error"
 	}
-	o := probeOutcome{ok: true, result: "ok", seeders: int(resp.Seeders), leechers: int(resp.Leechers)}
-	// Take the peer back off the tracker, unless the client picked the torrent up meanwhile: its
-	// own announces own the peer now, and a "stopped" would take it off.
-	if !e.isActive(hash) {
-		e.waitHost(context.Background(), t.host)
-		req.Event = tracker.Stopped
-		sctx, cancel := context.WithTimeout(context.Background(), probeStoppedTimeout)
-		if _, err := cl.Announce(sctx, req, opt); err != nil {
-			e.log.Debug("probe: stopped not accepted", "hash", hash, "tracker", trimSecret(t.url), "err", probeErrText(err, t.url))
-		}
-		cancel()
+	if !refused {
+		// Accepted, or the tracker may have taken the "started" without our hearing back.
+		e.sendStopped(hash, t, cl, req, opt)
 	}
 	return e.probeDone(hash, t, o)
+}
+
+// sendStopped takes the probe's peer back off a tracker, with one retry when there was no
+// answer. Not when the client picked the torrent up meanwhile: its announces own the peer now.
+func (e *Engine) sendStopped(hash string, t probeTarget, cl tracker.Client, req tracker.AnnounceRequest, opt tracker.AnnounceOpt) {
+	req.Event = tracker.Stopped
+	for attempt := 1; attempt <= 2; attempt++ {
+		if e.isActive(hash) {
+			return
+		}
+		e.waitHost(context.Background(), t.host)
+		sctx, cancel := context.WithTimeout(context.Background(), probeStoppedTimeout)
+		_, err := cl.Announce(sctx, req, opt)
+		cancel()
+		if err == nil {
+			return
+		}
+		if _, refused := failureReason(err); refused {
+			// An answer: the tracker holds no peer of ours.
+			return
+		}
+		e.log.Debug("probe: stopped not answered", "hash", hash, "tracker", trimSecret(t.url),
+			"attempt", attempt, "err", probeErrText(err, t.url))
+		if e.stopping() {
+			return
+		}
+	}
 }
 
 func (e *Engine) probeDone(hash string, t probeTarget, o probeOutcome) probeOutcome {
@@ -356,6 +391,9 @@ func (e *Engine) waitHost(ctx context.Context, host string) {
 // failureReason is the tracker's own refusal: the HTTP "failure reason" or the UDP error message,
 // as sent.
 func failureReason(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
 	var ue udp.ErrorResponse
 	if errors.As(err, &ue) {
 		return ue.Message, true
